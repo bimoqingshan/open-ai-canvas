@@ -266,6 +266,9 @@ func (s *Service) maybeStartPlaybackTranscode(resource *model.Resource) {
 		claimed, err := s.repo.ClaimPlaybackTranscodeWithLease(resource.ID, owner, playbackLeaseTTL)
 		if err != nil || !claimed {
 			<-playbackTranscodePending
+			if err != nil {
+				log.Printf("playback transcode claim failed: resource=%s error_type=%T", sanitizeDiagnosticIdentifier(resource.ID), err)
+			}
 			return
 		}
 		resource.PlaybackStatus = model.PlaybackStatusProcessing
@@ -291,7 +294,7 @@ func (s *Service) launchPlaybackTranscode(parent context.Context, userID, resour
 	if s.transcodeClosed {
 		s.transcodeMu.Unlock()
 		<-playbackTranscodePending
-		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+		s.releasePlaybackTranscodeLease(resourceID, owner)
 		return
 	}
 	if s.transcodeCancels == nil {
@@ -357,7 +360,7 @@ func (s *Service) runPlaybackTranscodeBounded(ctx context.Context, cancelJob con
 	case playbackTranscodeSlots <- struct{}{}:
 		defer func() { <-playbackTranscodeSlots }()
 	case <-ctx.Done():
-		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
+		s.releasePlaybackTranscodeLease(resourceID, owner)
 		return
 	}
 	if owner != "" {
@@ -461,8 +464,12 @@ func (s *Service) persistTerminalPlayback(ctx context.Context, userID, resourceI
 			break
 		}
 	}
+	s.releasePlaybackTranscodeLease(resourceID, owner)
+}
+
+func (s *Service) releasePlaybackTranscodeLease(resourceID, owner string) {
 	if err := s.repo.ReleasePlaybackTranscodeLease(resourceID, owner); err != nil {
-		log.Printf("playback transcode release failed: resource=%s error=%v", resourceID, err)
+		log.Printf("playback transcode release failed: resource=%s error_type=%T", sanitizeDiagnosticIdentifier(resourceID), err)
 	}
 }
 

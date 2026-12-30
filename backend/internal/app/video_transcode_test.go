@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,6 +190,60 @@ func newPlaybackTerminalFixture(t *testing.T) (*Service, *gorm.DB, string) {
 		t.Fatal(err)
 	}
 	return s, db, filepath.Join(dir, resource.ID+".mp4")
+}
+
+func TestPlaybackLeaseLogsOnlyDatabaseFailures(t *testing.T) {
+	s, db, _ := newPlaybackTerminalFixture(t)
+	// 只需通过可执行文件探测，租约冲突、抢占失败和停机分支都不应启动 ffmpeg。
+	bin := t.TempDir()
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	resource := model.Resource{ID: "video", Kind: "video", Provider: "local", Status: model.ResourceStatusReady, ObjectKey: "private.mp4"}
+	dir := filepath.Join(s.dataDir, "resources")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moov := append([]byte{0, 0, 0, 32, 'm', 'o', 'o', 'v'}, stsdBoxWithFourcc("hvc1")...)
+	if err := os.WriteFile(filepath.Join(dir, resource.ObjectKey), moov, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	s.maybeStartPlaybackTranscode(&resource)
+	if strings.Contains(logs.String(), "playback transcode") || resource.PlaybackStatus != "" {
+		t.Fatalf("an existing lease should be a quiet skip: %s", logs.String())
+	}
+	if err := s.repo.ReleasePlaybackTranscodeLease(resource.ID, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER block_claim BEFORE UPDATE ON resources WHEN NEW.playback_status = 'processing'
+		BEGIN SELECT RAISE(ABORT, 'private database message'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.maybeStartPlaybackTranscode(&resource)
+	if resource.PlaybackStatus != "" || !strings.Contains(logs.String(), "playback transcode claim failed: resource=video error_type=") {
+		t.Fatalf("missing claim failure: %s", logs.String())
+	}
+	if err := db.Exec(`DROP TRIGGER block_claim`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER block_release BEFORE UPDATE ON resources WHEN NEW.playback_status = ''
+		BEGIN SELECT RAISE(ABORT, 'private database message'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.closePlaybackTranscodes()
+	s.maybeStartPlaybackTranscode(&resource)
+	if !strings.Contains(logs.String(), "playback transcode release failed: resource=video error_type=") || strings.Contains(logs.String(), "private") {
+		t.Fatalf("missing release failure or leaked private details: %s", logs.String())
+	}
 }
 
 func TestPlaybackTranscodePublishesRealH264(t *testing.T) {
