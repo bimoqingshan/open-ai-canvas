@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import type { AccountFileStorageUsage } from "../../src/services/api/resources";
 import type { WalletHistoryEntry, WalletHistoryType, WalletSummary } from "../../src/services/api/wallet";
 
 const dom = new Window({ url: "https://canvas.example/" });
@@ -31,6 +32,7 @@ const { MemoryRouter } = await import("react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { WorkspaceWalletModal } = await import("../../src/components/layout/workspace-wallet-modal");
 const { apiClient } = await import("../../src/services/api/request");
+const { accountFileStorageUsageQueryKey } = await import("../../src/lib/account-storage-usage");
 
 afterAll(() => dom.happyDOM.abort());
 
@@ -60,7 +62,10 @@ const income: WalletHistoryEntry = {
     createdAt,
 };
 
-async function renderWallet(initialTab: "income" | "history" | "topup" = "history", loadProducts?: () => unknown[], creditsEnabled = true) {
+const GB = 1024 ** 3;
+const initialUsage = { usedBytes: 0, totalBytes: GB, baseBytes: GB, purchasedBytes: 0, overLimit: false, readOnly: false };
+
+async function renderWallet(initialTab: "income" | "history" | "topup" = "history", loadProducts?: () => unknown[], creditsEnabled = true, loadUsage: () => AccountFileStorageUsage | Promise<AccountFileStorageUsage> = () => initialUsage) {
     const requests: WalletRequest[] = [];
     apiClient.defaults.adapter = async (request) => {
         const response = (data: unknown) => ({ status: 200, statusText: "OK", headers: {}, config: request, data: { code: 0, data } });
@@ -96,7 +101,7 @@ async function renderWallet(initialTab: "income" | "history" | "topup" = "histor
             case "/resources/storage-grants":
                 return response({ grants: [] });
             case "/resources/storage-usage":
-                return response({ usage: { usedBytes: 0, totalBytes: 1024 ** 3, baseBytes: 1024 ** 3, purchasedBytes: 0, overLimit: false, readOnly: false } });
+                return response({ usage: await loadUsage() });
             default:
                 throw new Error(`Unexpected request ${request.url}`);
         }
@@ -118,6 +123,7 @@ async function renderWallet(initialTab: "income" | "history" | "topup" = "histor
     });
     return {
         requests,
+        queryClient,
         close: async () => {
             await act(async () => root.unmount());
             queryClient.clear();
@@ -169,6 +175,71 @@ test("wallet only navigates visible tabs when credits are disabled", async () =>
         await navigate(".wallet-topup-nav", "End", 1);
         await navigate(".wallet-topup-nav", "ArrowRight", 0);
         expect(modal.requests).toHaveLength(0);
+    } finally {
+        await modal.close();
+    }
+});
+
+test("扩容页加载时不显示零容量，读取后展示使用量、基础与已购容量", async () => {
+    const usage = Promise.withResolvers<AccountFileStorageUsage>();
+    const modal = await renderWallet("topup", undefined, false, () => usage.promise);
+    try {
+        const panel = document.querySelector(".wallet-topup-storage")!;
+        expect(panel.textContent).toContain("正在统计容量");
+        expect(panel.querySelector('[role="progressbar"]')).toBeNull();
+        await act(async () => {
+            usage.resolve({ ...initialUsage, usedBytes: 2 * GB, totalBytes: 10 * GB, baseBytes: 4 * GB, purchasedBytes: 6 * GB });
+            await Bun.sleep(10);
+        });
+        expect(panel.textContent).toContain("已用 2.0 GB / 10 GB");
+        expect(panel.textContent).toContain("基础 4 GB + 已购 6 GB");
+        expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
+        expect(modal.requests).toHaveLength(0);
+    } finally {
+        await modal.close();
+    }
+});
+
+test("容量刷新失败隐藏旧统计，重试不重载套餐或钱包，超额后仍可清理素材", async () => {
+    let loads = 0;
+    let productLoads = 0;
+    const modal = await renderWallet(
+        "topup",
+        () => {
+            productLoads++;
+            return [{ id: "storage", name: "扩容套餐", kind: "storage", enabled: true, canPurchase: true, storageBytes: 2 * GB, storageDurationDays: 30, currency: "CNY", amountFen: 1000, saleStrategy: "unlimited" }];
+        },
+        true,
+        () => {
+            if (++loads === 1) return initialUsage;
+            if (loads === 2) throw new Error("容量查询失败");
+            return { ...initialUsage, usedBytes: 2 * GB, overLimit: true, readOnly: true };
+        },
+    );
+    try {
+        await act(async () => modal.requests[0]!.reply([]));
+        await act(async () => Bun.sleep(10));
+        const panel = document.querySelector(".wallet-topup-storage")!;
+        expect(panel.textContent).toContain("已用 0 B / 1.0 GB");
+        expect(panel.textContent).toContain("基础 1 GB");
+        await act(async () => {
+            await modal.queryClient.invalidateQueries({ queryKey: accountFileStorageUsageQueryKey });
+            await Bun.sleep(10);
+        });
+        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("容量暂不可用");
+        expect(panel.querySelector('[role="progressbar"]')).toBeNull();
+        expect(panel.textContent).not.toContain("已用");
+        await clickButton("重试加载账号容量");
+        await act(async () => Bun.sleep(10));
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+        expect(panel.textContent).toContain("已用 2.0 GB / 1.0 GB");
+        expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("100");
+        expect(panel.textContent).toContain("只读状态");
+        expect(panel.querySelector("button")?.textContent).toContain("清理素材");
+        expect(document.querySelector('.wallet-topup-card[aria-pressed="true"]')?.textContent).toContain("扩容套餐");
+        expect(loads).toBe(3);
+        expect(productLoads).toBe(1);
+        expect(modal.requests).toHaveLength(1);
     } finally {
         await modal.close();
     }

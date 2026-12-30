@@ -11,6 +11,7 @@ import { formatCredits } from "@/constant/credits";
 import { currentLocale, translate } from "@/i18n";
 import { accountStorageMeter, accountStorageStateMessage, formatStorageCapacity, formatStorageDate, formatStorageDuration } from "@/lib/account-storage-usage";
 import { estimatePaymentCharge, type PaymentOption } from "@/lib/payment-options";
+import { progressFillStyle } from "@/lib/progress-fill";
 import { cn } from "@/lib/utils";
 import { formatPaymentAmount, type TopupProduct, type TopupProductKind } from "@/services/api/payments";
 import type { AccountFileStorageUsage } from "@/services/api/resources";
@@ -173,15 +174,45 @@ function TopupGroup({
     );
 }
 
-function StorageSummary({ usage, grants, onCleanAssets }: { usage?: AccountFileStorageUsage; grants: UserStorageGrant[]; onCleanAssets: () => void }) {
+function StorageSummary({ usage, grants, onRetry, onCleanAssets }: { usage?: AccountFileStorageUsage; grants: UserStorageGrant[]; onRetry?: () => void; onCleanAssets: () => void }) {
     const { t } = useTranslation();
     const meter = accountStorageMeter(usage);
     const stateMessage = accountStorageStateMessage(meter);
     const activeGrants = grants.filter((grant) => storageGrantActive(grant));
-    if (!stateMessage && !activeGrants.length) return null;
 
     return (
         <div className="wallet-topup-storage">
+            {usage ? (
+                <div className="wallet-topup-storage-usage">
+                    <span>
+                        <Trans i18nKey="account.wallet.topup.used" values={{ used: meter.usedLabel, total: meter.totalLabel }} components={{ b: <b /> }} />
+                    </span>
+                    <span
+                        className={cn("wallet-topup-storage-track", meter.tone !== "ok" && `is-${meter.tone}`)}
+                        role="progressbar"
+                        aria-label={t("account.layout.storage.progress")}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={meter.percent}
+                        aria-valuetext={`${meter.usedLabel} / ${meter.totalLabel}`}
+                    >
+                        <span style={progressFillStyle(meter.percent)} />
+                    </span>
+                    <span>{meter.purchasedLabel ? t("account.wallet.topup.basePurchased", { base: meter.baseLabel, purchased: meter.purchasedLabel }) : t("account.wallet.topup.base", { size: meter.baseLabel })}</span>
+                </div>
+            ) : onRetry ? (
+                <div className="wallet-topup-storage-alert" role="alert">
+                    <CircleAlert aria-hidden="true" />
+                    <span>{t("account.layout.storage.unavailable")}</span>
+                    <Button size="small" aria-label={t("account.layout.storage.retryLabel")} onClick={onRetry}>
+                        {t("common.retry")}
+                    </Button>
+                </div>
+            ) : (
+                <div className="wallet-topup-storage-usage" role="status">
+                    {t("account.layout.storage.counting")}
+                </div>
+            )}
             {stateMessage ? (
                 <div className={cn("wallet-topup-storage-alert", meter.state === "read_only" && "is-read-only")} role="status">
                     <CircleAlert aria-hidden="true" />
@@ -253,6 +284,7 @@ export function WalletTopupPanel({
     creating,
     onPay,
     storageUsage,
+    onRetryStorage,
     storageGrants,
     membership,
     membershipError,
@@ -275,6 +307,7 @@ export function WalletTopupPanel({
     creating: boolean;
     onPay: () => void;
     storageUsage?: AccountFileStorageUsage;
+    onRetryStorage?: () => void;
     storageGrants: UserStorageGrant[];
     membership?: MembershipStatus;
     membershipError?: string;
@@ -339,7 +372,7 @@ export function WalletTopupPanel({
                     onSelectProduct={onSelectProduct}
                     belowCards={activeKind === "membership" && (membershipError ? <p role="alert">{membershipError}</p> : membership && <MembershipSchedule state={membership} selected={selectedProduct} />)}
                 >
-                    {activeKind === "storage" ? <StorageSummary usage={storageUsage} grants={storageGrants} onCleanAssets={onCleanAssets} /> : null}
+                    {activeKind === "storage" ? <StorageSummary usage={storageUsage} grants={storageGrants} onRetry={onRetryStorage} onCleanAssets={onCleanAssets} /> : null}
                 </TopupGroup>
             </div>
 

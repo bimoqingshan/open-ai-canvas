@@ -327,7 +327,8 @@ export function WorkspaceWalletModal({
                             onSelectOption={setSelectedOptionKey}
                             creating={payment.creating}
                             onPay={() => void startPayment()}
-                            storageUsage={storageQuery.data}
+                            storageUsage={storageQuery.isError ? undefined : storageQuery.data}
+                            onRetryStorage={storageQuery.isError && !storageQuery.isFetching ? () => void storageQuery.refetch() : undefined}
                             storageGrants={grantsQuery.data?.grants || []}
                             onCleanAssets={() => {
                                 onClose();

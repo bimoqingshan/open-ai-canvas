@@ -603,6 +603,46 @@
     margin-bottom: 8px;
 }
 
+.wallet-topup-storage-usage {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    color: var(--wallet-topup-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.wallet-topup-storage-usage b {
+    color: var(--wallet-topup-ink);
+    font-weight: 600;
+}
+
+.wallet-topup-storage-track {
+    flex: 1 1 120px;
+    min-width: 80px;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--wallet-topup-border);
+}
+
+.wallet-topup-storage-track > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--wallet-topup-storage-ink);
+}
+
+.wallet-topup-storage-track.is-warn > span {
+    background: var(--status-warning);
+}
+
+.wallet-topup-storage-track.is-critical > span {
+    background: var(--status-error);
+}
+
 .wallet-topup-storage-alert {
     display: flex;
     align-items: center;
