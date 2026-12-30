@@ -715,6 +715,86 @@ func (s *Service) ExternalCLITask(user *model.User, id string) (*ExternalCLITask
 	return &view, nil
 }
 
+type ExternalCLIResourceQuery struct {
+	Kind     string `form:"kind" json:"kind"`
+	Page     *int   `form:"page" json:"page"`
+	PageSize *int   `form:"pageSize" json:"pageSize"`
+}
+
+type externalCLIResourceView struct {
+	ID         string               `json:"id"`
+	Kind       string               `json:"kind"`
+	Status     model.ResourceStatus `json:"status"`
+	MimeType   string               `json:"mimeType"`
+	Size       int64                `json:"size"`
+	Width      int                  `json:"width"`
+	Height     int                  `json:"height"`
+	DurationMs int64                `json:"durationMs"`
+	CreatedAt  time.Time            `json:"createdAt"`
+}
+
+func externalCLIResource(r *model.Resource) externalCLIResourceView {
+	return externalCLIResourceView{
+		ID: r.ID, Kind: r.Kind, Status: r.Status, MimeType: r.MimeType, Size: r.Size,
+		Width: r.Width, Height: r.Height, DurationMs: r.DurationMs, CreatedAt: r.CreatedAt,
+	}
+}
+
+var externalResourceKinds = []string{"image", "video", "audio", "file"}
+
+func (s *Service) ExternalCLIListResources(user *model.User, req ExternalCLIResourceQuery) (map[string]any, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	kinds := externalResourceKinds
+	if kind := strings.TrimSpace(req.Kind); kind != "" {
+		if !slices.Contains(kinds, kind) {
+			return nil, BadAuthRequest("kind 必须是 image、video、audio 或 file")
+		}
+		kinds = []string{kind}
+	}
+	page, pageSize := 1, 20
+	if req.Page != nil {
+		page = *req.Page
+	}
+	if req.PageSize != nil {
+		pageSize = *req.PageSize
+	}
+	if page < 1 || page > 100000 || pageSize < 1 || pageSize > 50 {
+		return nil, BadAuthRequest("page 必须为 1–100000，pageSize 必须为 1–50")
+	}
+	rows, total, err := s.repo.UserResourcesPage(user.ID, kinds, page, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]externalCLIResourceView, len(rows))
+	for i := range rows {
+		items[i] = externalCLIResource(&rows[i])
+	}
+	return map[string]any{
+		"items": items, "page": page, "pageSize": pageSize,
+		"total": total, "hasMore": int64(page*pageSize) < total,
+	}, nil
+}
+
+func (s *Service) ExternalCLIGetResource(user *model.User, id string) (map[string]any, error) {
+	if user == nil {
+		return nil, Unauthorized("请先登录")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, BadAuthRequest("缺少 resourceId")
+	}
+	resource, err := s.Resource(user.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	if resource.Status == model.ResourceStatusDeleted || !slices.Contains(externalResourceKinds, resource.Kind) {
+		return nil, NotFound("资源不存在")
+	}
+	return map[string]any{"resource": externalCLIResource(resource)}, nil
+}
+
 type ExternalCLICanvasQuery struct {
 	Query    string `form:"q" json:"q"`
 	Page     *int   `form:"page" json:"page"`

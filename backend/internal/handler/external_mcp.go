@@ -351,7 +351,8 @@ func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.U
 func isExternalMCPWriteTool(name string, rawArgs json.RawMessage) bool {
 	switch name {
 	case "linghua_whoami", "linghua_list_models", "linghua_get_model", "linghua_list_tasks", "linghua_get_task",
-		"linghua_cancel_task", "linghua_list_assets", "linghua_list_canvases", "linghua_get_canvas",
+		"linghua_cancel_task", "linghua_list_assets", "linghua_list_resources", "linghua_get_resource",
+		"linghua_list_canvases", "linghua_get_canvas",
 		"linghua_list_dramas", "linghua_get_drama", "linghua_get_drama_episode",
 		"linghua_list_drama_cast", "linghua_list_skills", "linghua_get_skill":
 		return false
@@ -492,6 +493,28 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 		}
 		task, err := svc.CancelTask(c.Request.Context(), user.ID, args.TaskID)
 		return map[string]any{"task": task}, err
+
+	case "linghua_list_resources":
+		if err := requireScope(service.ExternalScopeRead); err != nil {
+			return nil, err
+		}
+		var args service.ExternalCLIResourceQuery
+		if err := decode(&args); err != nil {
+			return nil, err
+		}
+		return svc.ExternalCLIListResources(user, args)
+
+	case "linghua_get_resource":
+		if err := requireScope(service.ExternalScopeRead); err != nil {
+			return nil, err
+		}
+		var args struct {
+			ResourceID string `json:"resourceId"`
+		}
+		if err := decode(&args); err != nil {
+			return nil, err
+		}
+		return svc.ExternalCLIGetResource(user, args.ResourceID)
 
 	case "linghua_list_assets":
 		if err := requireScope(service.ExternalScopeRead); err != nil {
@@ -996,6 +1019,24 @@ func externalMCPTools() []mcpToolDef {
 				"taskId": map[string]any{"type": "string"},
 			}, "taskId"),
 			scope: service.ExternalScopeGenerate,
+		},
+		{
+			Name:        "linghua_list_resources",
+			Description: "List your uploaded and generated files, including files outside the asset library. Use a ready item's id as resourceId.",
+			InputSchema: mcpObjSchema(map[string]any{
+				"kind":     map[string]any{"type": "string", "enum": []string{"image", "video", "audio", "file"}},
+				"page":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100000},
+				"pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Defaults to 20."},
+			}),
+			scope: service.ExternalScopeRead,
+		},
+		{
+			Name:        "linghua_get_resource",
+			Description: "Inspect the status, MIME type, size in bytes, dimensions and duration in milliseconds of a file by resourceId.",
+			InputSchema: mcpObjSchema(map[string]any{
+				"resourceId": map[string]any{"type": "string"},
+			}, "resourceId"),
+			scope: service.ExternalScopeRead,
 		},
 		{
 			Name:        "linghua_list_assets",

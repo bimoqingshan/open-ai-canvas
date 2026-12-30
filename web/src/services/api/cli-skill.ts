@@ -7,7 +7,7 @@ export const EXTERNAL_SCOPE_OPTIONS: Array<{
     label: string;
     description: string;
 }> = [
-    { value: "read", label: "基础读取 (read)", description: "查看账号状态、积分余额、模型目录、任务进度与资源下载" },
+    { value: "read", label: "基础读取 (read)", description: "查看账号状态、积分余额、模型目录和任务进度，查询及下载个人云端文件" },
     { value: "generate", label: "内容生成 (generate)", description: "发起图片、视频、文本、音频生成任务及取消任务" },
     { value: "assets", label: "素材管理 (assets)", description: "上传本地文件或导入远程 URL 到个人资源存储" },
     { value: "canvas", label: "画布与节点 (canvas)", description: "创建/读取画布项目，增删改节点与连线" },

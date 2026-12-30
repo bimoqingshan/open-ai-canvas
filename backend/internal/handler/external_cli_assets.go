@@ -145,7 +145,7 @@ func renderExternalSkillMarkdown(origin string, brandName string) string {
 	return fmt.Sprintf(`---
 name: linghua-tv
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 description: Operate %s creative workspace via the linghua CLI to list available AI models, generate images, videos, text, and audio, upload/download assets, inspect canvas projects, and pull platform skills. Use whenever the user asks to generate visual/video/audio media with %s, check credits/models, upload reference images, or inspect their %s assets, canvases, or skills.
 ---
 
@@ -314,6 +314,8 @@ for edits and approvals. Filter linghua_list_drama_cast by kind
 # Assets
 linghua asset list --kind image --limit 20 --json
 linghua asset upload ./local-ref.png --json
+linghua resource list --kind image --page 1 --limit 20 --json
+linghua resource get <resourceId> --json
 linghua asset download <resourceId> --out ./downloaded.png
 
 # Platform Skills
@@ -324,6 +326,11 @@ linghua skill pull <skillId> --dir ~/.agents/skills/<skill-slug> --json
 # Check this built-in skill without writing files. Add --offline for local inspection only.
 linghua skill status --json
 `+"```"+`
+
+Use linghua_list_resources (kind, page, pageSize) or linghua_get_resource (resourceId)
+to inspect uploaded and generated files, including files outside the asset library.
+Use a ready resource's id as resourceId for matching media references and downloads.
+An asset library entry's own id identifies the asset, not its file.
 
 The built-in Skill includes SKILL.md, scripts/linghua.mjs and references/api.md.
 Use `+"`node <skill-directory>/scripts/linghua.mjs`"+` if the CLI is outside PATH.
@@ -382,6 +389,8 @@ Response envelope:
 | GET | `+"`/api/linghua/cli/assets?page=1&pageSize=20&kind=&q=`"+` | `+"`read`"+` | List user workspace assets |
 | POST | `+"`/api/linghua/cli/assets/upload`"+` | `+"`assets`"+` | Multipart upload (`+"`file`"+`, optional `+"`kind`"+`) returning `+"`resource.id`"+` |
 | GET | `+"`/api/linghua/cli/resources/:id/file`"+` | `+"`read`"+` | Download resource binary file |
+| GET | `+"`/api/linghua/cli/resources?kind=image&page=1&pageSize=20`"+` | `+"`read`"+` | List own files by kind (image, video, audio or file), up to 50 per page |
+| GET | `+"`/api/linghua/cli/resources/:id`"+` | `+"`read`"+` | Inspect status, MIME type, size in bytes, dimensions and duration in milliseconds |
 | GET | `+"`/api/linghua/cli/canvases?q=keyword&page=1&pageSize=20`"+` | `+"`canvas`"+` | Search titles. Any filter enables pagination with items, page, pageSize (max 50), total and hasMore. Omit parameters for the original list. |
 | POST | `+"`/api/linghua/cli/canvases`"+` | `+"`canvas`"+` | Create a canvas project with optional initial nodes/connections |
 | GET / DELETE | `+"`/api/linghua/cli/canvases/:id`"+` | `+"`canvas`"+` | Fetch (full by default, mode=summary or nodeId for partial reads) or delete a canvas |

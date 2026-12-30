@@ -48,7 +48,7 @@ const MCP_TOOL_GROUPS = [
     },
     {
         group: "素材管理 (read / assets)",
-        tools: "linghua_list_assets, linghua_import_asset_url",
+        tools: "linghua_list_assets, linghua_list_resources, linghua_get_resource, linghua_import_asset_url",
     },
     {
         group: "画布与节点编辑 (canvas)",
@@ -382,7 +382,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 />
                                 <CodeSnippet
                                     label="素材上传下载与平台技能拉取"
-                                    code={`# 素材管理\nlinghua asset upload ./character.png\nlinghua asset list --kind image --limit 10\nlinghua asset download <resourceId> --out ./file.png\n\n# 同步平台技能到本地 Agent\nlinghua skill list --scope public --q "分镜"\nlinghua skill get <skillId>\nlinghua skill pull <skillId>`}
+                                    code={`# 素材管理\nlinghua asset upload ./character.png\nlinghua asset list --kind image --limit 10\n\n# 查找云端文件，包括未加入素材库的文件。用文件的 id 查询详情或下载\nlinghua resource list --kind image --limit 10 --json\nlinghua resource get <resourceId> --json\nlinghua asset download <resourceId> --out ./file.png\n\n# 同步平台技能到本地 Agent\nlinghua skill list --scope public --q "分镜"\nlinghua skill get <skillId>\nlinghua skill pull <skillId>`}
                                 />
                             </div>
                         </div>

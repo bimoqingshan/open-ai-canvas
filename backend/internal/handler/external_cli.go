@@ -356,6 +356,39 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"resource": resource})
 	})
 
+	group.GET("/resources", func(c *gin.Context) {
+		user, _, err := currentExternalCLIActor(c, svc, service.ExternalScopeRead)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		var query service.ExternalCLIResourceQuery
+		if err := c.ShouldBindQuery(&query); err != nil {
+			failService(c, service.BadAuthRequest("分页参数无效"))
+			return
+		}
+		result, err := svc.ExternalCLIListResources(user, query)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, result)
+	})
+
+	group.GET("/resources/:id", func(c *gin.Context) {
+		user, _, err := currentExternalCLIActor(c, svc, service.ExternalScopeRead)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		result, err := svc.ExternalCLIGetResource(user, c.Param("id"))
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, result)
+	})
+
 	group.GET("/resources/:id/file", func(c *gin.Context) {
 		user, _, err := currentExternalCLIActor(c, svc, service.ExternalScopeRead)
 		if err != nil {

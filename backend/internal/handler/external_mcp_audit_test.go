@@ -69,6 +69,18 @@ func TestExternalMCPErrorsReturnStructuredAppError(t *testing.T) {
 	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_get_model", json.RawMessage(`{}`))
 	assertAppError("model detail requires an ID", err, http.StatusBadRequest)
 
+	for _, tool := range []string{"linghua_list_resources", "linghua_get_resource"} {
+		if isExternalMCPWriteTool(tool, nil) {
+			t.Errorf("%s should remain available in read-only mode", tool)
+		}
+		_, err = dispatchExternalMCPTool(c, svc, user, token, tool, json.RawMessage(`{}`))
+		assertAppError(tool+" requires read", err, http.StatusForbidden)
+	}
+	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_get_resource", json.RawMessage(`{}`))
+	assertAppError("resource detail requires an ID", err, http.StatusBadRequest)
+	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_list_resources", json.RawMessage(`{"pageSize":0}`))
+	assertAppError("invalid resource page size", err, http.StatusBadRequest)
+
 	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_list_dramas", json.RawMessage(`{bad`))
 	assertAppError("invalid json args", err, http.StatusBadRequest)
 

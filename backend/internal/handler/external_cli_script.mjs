@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const CLI_VERSION = "1.3.0";
+const CLI_VERSION = "1.4.0";
 const DEFAULT_ORIGIN = "__LINGHUA_DEFAULT_ORIGIN__";
 const CONFIG_DIR = path.join(os.homedir(), ".config", "linghua");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
@@ -582,6 +582,34 @@ async function handleTask(sub, positionals, flags) {
         return;
     }
     throw new Error(`未知 task 子命令: ${sub}`);
+}
+
+async function handleResource(sub, positionals, flags) {
+    const detail = sub === "get";
+    if (detail && (positionals.length !== 1 || !positionals[0] || flags.kind || flags.page || flags.limit)) {
+        throw new Error("用法: linghua resource get <resourceId>");
+    }
+    if (!detail && ((sub && sub !== "list") || positionals.length)) {
+        throw new Error("用法: linghua resource list [--kind image|video|audio|file] [--page 1] [--limit 20]");
+    }
+    const params = new URLSearchParams();
+    if (flags.kind) params.set("kind", flags.kind);
+    if (flags.page) params.set("page", flags.page);
+    if (flags.limit) params.set("pageSize", flags.limit);
+    const query = params.toString();
+    const suffix = detail ? "/" + encodeURIComponent(positionals[0]) : query ? "?" + query : "";
+    const data = await apiRequest(resolveAuth(flags), "/api/linghua/cli/resources" + suffix);
+    printOutput(data, Boolean(flags.json), (resp) => {
+        const rows = detail ? [resp.resource] : resp.items;
+        if (!rows.length) process.stdout.write("暂无资源。\n");
+        for (const r of rows) {
+            const fields = [r.id, r.kind, r.status, r.mimeType, r.size + " bytes"];
+            if (r.width && r.height) fields.push(r.width + "×" + r.height);
+            if (r.durationMs) fields.push(r.durationMs + " ms");
+            fields.push(r.createdAt);
+            process.stdout.write(fields.join(" | ") + "\n");
+        }
+    });
 }
 
 async function handleAsset(sub, positionals, flags) {
@@ -1344,6 +1372,8 @@ function printHelp() {
   linghua asset list [--kind image|video|audio] [--q <词>]
   linghua asset upload <filePath> [--kind image|video|audio]
   linghua asset download <resourceId> --out <filePath>
+  linghua resource list [--kind image|video|audio|file] [--page 1] [--limit 20]   查询云端文件，含未加入素材库的文件
+  linghua resource get <resourceId>   查看文件状态、大小、尺寸和时长
   linghua canvas list [--q <标题关键词>] [--page <页码>] [--limit <每页条数，最多50>]
   linghua canvas create "<名称>" | delete <canvasId>
   linghua canvas get <canvasId> [--mode summary|full 或 --node <nodeId>] [--out <file.json>]
@@ -1414,6 +1444,10 @@ async function main() {
         case "asset":
         case "assets":
             await handleAsset(sub, rest, flags);
+            break;
+        case "resource":
+        case "resources":
+            await handleResource(sub, rest, flags);
             break;
         case "canvas":
         case "canvases":

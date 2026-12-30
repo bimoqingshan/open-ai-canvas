@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -176,6 +178,89 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("expected 1 canvas, got %d", len(items))
 	}
+
+	t.Run("resource discovery", func(t *testing.T) {
+		srv := httptest.NewServer(router)
+		defer srv.Close()
+		home, run := externalCLIProcess(t, srv.URL, readToken)
+		var pngData bytes.Buffer
+		if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 16, 9))); err != nil {
+			t.Fatal(err)
+		}
+		filename := filepath.Join(home, "reference.png")
+		if err := os.WriteFile(filename, pngData.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		upload, err := externalCLICommand(t, home, fullToken, "asset", "upload", filename, "--json").Output()
+		if err != nil {
+			t.Fatalf("CLI upload failed: %v", err)
+		}
+		var uploaded struct{ Resource model.Resource }
+		if err := json.Unmarshal(upload, &uploaded); err != nil || uploaded.Resource.ID == "" {
+			t.Fatalf("missing uploaded resource: %v", err)
+		}
+		id := uploaded.Resource.ID
+		if err := db.Create(&[]model.Resource{
+			{ID: "older", UserID: owner, Kind: "image", Status: model.ResourceStatusReady, CreatedAt: time.Now().Add(-time.Hour)},
+			{ID: "newer", UserID: owner, Kind: "video", MimeType: "video/mp4", DurationMs: 1200, Status: model.ResourceStatusReady},
+			{ID: "private", UserID: other, Kind: "image", Status: model.ResourceStatusReady},
+			{ID: "deleted", UserID: owner, Kind: "image", Status: model.ResourceStatusDeleted},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Items   []model.Resource
+			Total   int
+			HasMore bool
+		}
+		out := run("resource", "list", "--kind", "image", "--limit", "1", "--json")
+		if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != id || page.Total != 2 || !page.HasMore || strings.Contains(out, "objectKey") {
+			t.Fatalf("unexpected filtered resource page: %v %s", err, out)
+		}
+		if detail := run("resource", "get", id); !strings.Contains(detail, "16×9") || !strings.Contains(detail, "image/png") {
+			t.Fatalf("missing uploaded image metadata: %s", detail)
+		}
+		download := filepath.Join(home, "download.png")
+		run("asset", "download", page.Items[0].ID, "--out", download, "--json")
+		if got, err := os.ReadFile(download); err != nil || !bytes.Equal(got, pngData.Bytes()) {
+			t.Fatalf("download by discovered resource ID differs from upload: %v", err)
+		}
+		node, err := externalCLICommand(t, home, fullToken, "canvas", "add-node", "canvas-1", "--type", "image", "--ref", page.Items[0].ID, "--json").Output()
+		var added struct {
+			Node struct{ Metadata struct{ AssetID string } }
+		}
+		if err != nil || json.Unmarshal(node, &added) != nil || added.Node.Metadata.AssetID == "" {
+			t.Fatalf("canvas could not use discovered image: %v %s", err, node)
+		}
+		const base = "/api/linghua/cli/resources"
+		for path, want := range map[string]int{
+			"/private": 404, "/deleted": 404, "?kind=other": 400, "?pageSize=51": 400, "?page=0": 400,
+		} {
+			rec, _ := doJSON(http.MethodGet, base+path, "", readToken, "")
+			if rec.Code != want {
+				t.Errorf("%s: got %d, want %d", path, rec.Code, want)
+			}
+		}
+		call := func(tool, args string) map[string]any {
+			t.Helper()
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args)
+			rec, rpc := doJSON(http.MethodPost, "/api/linghua/mcp", "", readToken, body)
+			result, ok := rpc["result"].(map[string]any)
+			if rec.Code != http.StatusOK || !ok || result["isError"] != false {
+				t.Fatalf("%s failed: %s", tool, rec.Body.String())
+			}
+			return result["structuredContent"].(map[string]any)
+		}
+		second := call("linghua_list_resources", `{"kind":"image","page":2,"pageSize":1}`)
+		rows := second["items"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != "older" || second["hasMore"] != false {
+			t.Fatalf("unexpected MCP resource page: %+v", second)
+		}
+		resource := call("linghua_get_resource", `{"resourceId":"newer"}`)["resource"].(map[string]any)
+		if resource["durationMs"] != float64(1200) || resource["status"] != "ready" || resource["userId"] != nil || resource["endpoint"] != nil {
+			t.Fatalf("unexpected MCP resource metadata: %+v", resource)
+		}
+	})
 
 	// 6. Another user cannot revoke or delete owner's token.
 	rec, _ = doJSON(http.MethodPost, "/api/linghua/cli/tokens/"+readTokenID+"/revoke", other, "", "")
@@ -486,8 +571,8 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("mcp tools/list failed: %d %s", listRec.Code, listRec.Body.String())
 	}
 	mcpTools := listRes["result"].(map[string]any)["tools"].([]any)
-	if len(mcpTools) != 30 {
-		t.Fatalf("expected 30 MCP tools for all-scopes token, got %d", len(mcpTools))
+	if len(mcpTools) != 32 {
+		t.Fatalf("expected 32 MCP tools for all-scopes token, got %d", len(mcpTools))
 	}
 
 	// tools/list filters out unauthorized tools for narrower token (fullToken has no drama scope!)

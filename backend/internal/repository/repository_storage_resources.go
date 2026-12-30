@@ -403,6 +403,30 @@ func (r *Repository) Resources(userID string, limit int) ([]model.Resource, erro
 	return resources, err
 }
 
+func (r *Repository) UserResourcesPage(userID string, kinds []string, page, pageSize int) ([]model.Resource, int64, error) {
+	query := r.db.Model(&model.Resource{}).Where("user_id = ? AND kind IN ? AND status <> ?", userID, kinds, model.ResourceStatusDeleted)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.Resource
+	if err := query.Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	resolved, err := r.resolveResourceObjectsMap(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range rows {
+		resource := resolved[rows[i].ID]
+		if resource == nil {
+			return nil, 0, ErrResourceObjectUnavailable
+		}
+		rows[i] = *resource
+	}
+	return rows, total, nil
+}
+
 // PlaybackPendingVideos 返回本地存储、就绪但尚无播放副本判定结果的视频
 // （H.264 需标记 none、H.265 需触发转码）。
 func (r *Repository) PlaybackPendingVideos(limit int) ([]model.Resource, error) {
