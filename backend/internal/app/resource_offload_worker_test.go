@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,8 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
 
 func TestResourceOffloadRedactsInitialAndRetryErrors(t *testing.T) {
@@ -168,6 +171,99 @@ func TestCancelResourceOffloadPreservesSharedOSSObject(t *testing.T) {
 	svc.processResourceOffloadJob(context.Background(), &orphanJob, "worker-1", map[string]bool{})
 	if deleteCalls != 1 {
 		t.Fatalf("expected unreferenced OSS object to be deleted once, got %d DELETE calls", deleteCalls)
+	}
+}
+
+func TestResourceOffloadSwitchMissRetriesOnLookupError(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(&model.SystemSetting{}, &model.StorageLocation{}, &model.Resource{}, &model.ResourceOffloadJob{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+	res := model.Resource{
+		ID: "video", UserID: "user-1", Kind: "video", MimeType: "video/mp4", Size: 4,
+		Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "local/video.mp4",
+	}
+	if err := db.Create(&res).Error; err != nil {
+		t.Fatal(err)
+	}
+	localPath := filepath.Join(svc.dataDir, "resources", res.ObjectKey)
+	if err := os.MkdirAll(filepath.Dir(localPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localPath, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/bucket/remote/video.mp4" {
+			t.Errorf("unexpected object request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if data, err := io.ReadAll(r.Body); err != nil || string(data) != "data" {
+			t.Errorf("uploaded body = %q, err = %v", data, err)
+		}
+		// 上传期间开始转码，让切换事务读到真实冲突，保留本地资源。
+		if err := db.Model(&model.Resource{}).Where("id = ?", res.ID).Update("playback_status", model.PlaybackStatusProcessing).Error; err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("ETag", `"video-etag"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	setting, err := json.Marshal(ossSettingValue{
+		Enabled: true, Provider: "s3", Region: "us-east-1", Endpoint: server.URL,
+		Bucket: "bucket", AccessKeyID: "ak", AccessKeySecret: "sk", PathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.StorageLocation{ID: "loc", Scope: "platform", Provider: "s3", ValueJSON: string(setting), Active: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ResourceOffloadJob{
+		ID: "job", ResourceID: res.ID, UserID: res.UserID, Size: res.Size, LocalObjectKey: res.ObjectKey,
+		TargetProvider: "s3", TargetEndpoint: server.URL, TargetBucket: "bucket", TargetStorageSettingID: "loc",
+		TargetObjectKey: "remote/video.mp4", Status: model.ResourceOffloadStatusPending, NextAttemptAt: time.Now(),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	job, err := svc.repo.ClaimNextResourceOffloadJobForLocalOwner("", "worker", time.Minute)
+	if err != nil || job == nil {
+		t.Fatalf("claim offload job: %v", err)
+	}
+
+	// 仅让切换事务锁定读取之后的那次复查失败，任务表仍可写入。
+	failNextLookup := false
+	if err := db.Callback().Query().Before("gorm:query").Register("test:offload_switch_lookup", func(tx *gorm.DB) {
+		if tx.Statement.Table != "resources" {
+			return
+		}
+		if _, locked := tx.Statement.Clauses["FOR"]; locked {
+			failNextLookup = true
+		} else if failNextLookup {
+			failNextLookup = false
+			tx.AddError(errors.New("temporary resource lookup failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.processResourceOffloadJob(context.Background(), job, "worker", map[string]bool{})
+
+	var stored model.ResourceOffloadJob
+	if err := db.First(&stored, "id = ?", job.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != model.ResourceOffloadStatusPending || stored.LastErrorCode != "switch_check_failed" {
+		t.Fatalf("status = %s, code = %q, error = %q", stored.Status, stored.LastErrorCode, stored.LastError)
+	}
+	if stored.LeaseOwner != "" || stored.LeaseExpiresAt != nil || !stored.NextAttemptAt.After(time.Now()) {
+		t.Fatalf("lease = %q, expires = %v, next attempt = %v", stored.LeaseOwner, stored.LeaseExpiresAt, stored.NextAttemptAt)
+	}
+	if data, err := os.ReadFile(localPath); err != nil || string(data) != "data" {
+		t.Fatalf("local fallback after retry = %q, err = %v", data, err)
 	}
 }
 
