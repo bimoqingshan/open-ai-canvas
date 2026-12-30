@@ -5,6 +5,13 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 工作流多结果与生成前检查
+
+- `backend/internal/app/workflow_provider.go` 与 `workflow_provider_values.go` 按类型和位置绑定参考素材，`workflow_provider_outputs.go` 按顺序收集产物。`resource_generated.go` 只保存一次首项，`project_workflow.go` 按任务类型取主结果，`external_cli.go` 输出完整列表。
+- `web/src/lib/generation-result-media.ts` 统一新旧结果字段，`web/src/services/project-asset-sync.ts` 按序归档。任务详情和工作流测试复用 `web/src/components/generation-media-preview.tsx`。
+- `backend/internal/app/provider.go` 的 `validateGenerationMediaMetadata` 供新建、重试和执行阶段共用。`backend/internal/auth/email.go` 根据 SMTP 服务器对邮件正文的确认判断投递结果。
+- `web/src/pages/teams/members.tsx` 通过 `WorkspacePage` 保留成员页纵向滚动。
+
 ## 官方素材、生成模板与后台管理
 
 - `backend/internal/app/official_assets.go` 在新建和换源时检查资源归属，跨用户引用复用 `backend/internal/repository/canvas_official_resource.go` 的发布状态判断。
