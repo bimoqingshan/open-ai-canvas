@@ -2,12 +2,10 @@ import { describe, expect, test } from "bun:test";
 
 import {
     applyCanvasSelectionStrategy,
-    canvasSelectionHitsBounds,
     createCanvasSelectionBounds,
     createCanvasSelectionSpatialIndexCache,
     offsetSelectedNodeBounds,
     resolveCanvasPointerIntent,
-    resolveCanvasSelectionHitMode,
     resolveCanvasSelectionPreviewDelta,
     resolveCanvasSelectionStrategy,
     selectedNodesWorldBounds,
@@ -24,20 +22,37 @@ describe("canvas selection semantics", () => {
         expect(resolveCanvasSelectionStrategy({ altKey: true, ctrlKey: true, metaKey: true, shiftKey: true })).toBe("subtract");
     });
 
-    test("uses containment from left to right and intersection from right to left", () => {
-        expect(resolveCanvasSelectionHitMode(0, 100)).toBe("contain");
-        expect(resolveCanvasSelectionHitMode(100, 0)).toBe("intersect");
-        expect(createCanvasSelectionBounds(100, 80, 0, 20)).toEqual({ left: 0, top: 20, right: 100, bottom: 80 });
+    test("双向框选都命中局部重叠的节点，仅贴边或没有面积时不选中", () => {
+        const partial = node("partial", 99, 79);
+        const index = createCanvasSelectionSpatialIndexCache().get([partial, node("right", 100, 20), node("below", 0, 80)]);
+        expect(index.query(createCanvasSelectionBounds(0, 20, 100, 80))).toEqual([partial]);
+        expect(index.query(createCanvasSelectionBounds(100, 80, 0, 20))).toEqual([partial]);
+        expect(index.query(createCanvasSelectionBounds(0, 90, 120, 90))).toEqual([]);
     });
 
-    test("distinguishes fully contained nodes from partially intersecting nodes", () => {
-        const selection = { left: 0, top: 0, right: 100, bottom: 100 };
-        const contained = { left: 10, top: 10, right: 90, bottom: 90 };
-        const partial = { left: 80, top: 80, right: 120, bottom: 120 };
+    test("展开分组按包含可见子项的外框命中，只返回最外层分组", () => {
+        const frame = { ...node("group", 0, 0), type: CanvasNodeType.Frame };
+        const nested = { ...frame, id: "nested", parentId: frame.id };
+        const child = { ...node("child", 150, 70), parentId: nested.id };
+        const index = createCanvasSelectionSpatialIndexCache().get([child, nested, frame]);
+        expect(index.query(createCanvasSelectionBounds(300, 150, 330, 180))).toEqual([frame]);
+        expect(index.query(createCanvasSelectionBounds(-10, -10, 350, 250))).toEqual([frame]);
+        expect(index.query(createCanvasSelectionBounds(310, 150, 330, 180))).toEqual([]);
+        expect(frame.width).toBe(160);
+    });
 
-        expect(canvasSelectionHitsBounds(selection, contained, "contain")).toBe(true);
-        expect(canvasSelectionHitsBounds(selection, partial, "contain")).toBe(false);
-        expect(canvasSelectionHitsBounds(selection, partial, "intersect")).toBe(true);
+    test("隐藏的子项不扩展命中范围，展开或解除分组后重建索引", () => {
+        const frame = { ...node("group", 0, 0), type: CanvasNodeType.Frame };
+        const batch = { ...node("batch", 0, 0, { isBatchRoot: true, imageBatchExpanded: false }), parentId: frame.id };
+        const child = { ...node("child", 150, 70, { batchRootId: batch.id }), parentId: frame.id };
+        const expanded = { ...batch, metadata: { ...batch.metadata, imageBatchExpanded: true } };
+        const collapsed = { ...frame, metadata: { frame: { collapsed: true, expandedWidth: 160, expandedHeight: 90 } } };
+        const cache = createCanvasSelectionSpatialIndexCache();
+        const outside = createCanvasSelectionBounds(180, 100, 200, 120);
+        expect(cache.get([frame, batch, child]).query(outside)).toEqual([]);
+        expect(cache.get([collapsed, expanded, child]).query(outside)).toEqual([]);
+        expect(cache.get([frame, expanded, child]).query(outside)).toEqual([frame]);
+        expect(cache.get([expanded, child]).query(outside)).toEqual([child]);
     });
 
     test("applies all four selection strategies against the gesture-start snapshot", () => {

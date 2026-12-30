@@ -445,7 +445,7 @@ function syncSelection(rect: Rect, selection: SelectionBox, theme: CanvasTheme) 
         height: Math.abs(selection.currentWorldY - selection.startWorldY),
         fill: theme.canvas.selectionFill,
         stroke: theme.node.label,
-        opacity: selection.hitMode === "intersect" ? 0.82 : 0.68,
+        opacity: 0.82,
     });
 }
 

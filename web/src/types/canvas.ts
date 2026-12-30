@@ -795,7 +795,6 @@ export type ConnectionHandle = {
 };
 
 export type CanvasSelectionStrategy = "replace" | "add" | "toggle" | "subtract";
-export type CanvasSelectionHitMode = "contain" | "intersect";
 
 export type SelectionBox = {
     startWorldX: number;
@@ -803,7 +802,6 @@ export type SelectionBox = {
     currentWorldX: number;
     currentWorldY: number;
     strategy: CanvasSelectionStrategy;
-    hitMode: CanvasSelectionHitMode;
     initialSelectedNodeIds: string[];
 };
 

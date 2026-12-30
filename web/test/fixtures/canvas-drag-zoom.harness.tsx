@@ -386,7 +386,8 @@ function connectionQuery(nodes: CanvasNodeData[], entries: CanvasDisplayConnecti
 
 test("拖框预览可见连线，抬手才提交，命中节点时不选连线", async () => {
     const from = { id: "from", type: CanvasNodeType.Text, title: "起点", position: { x: 0, y: 0 }, width: 100, height: 100 };
-    const to = { ...from, id: "to", position: { x: 800, y: 0 } };
+    const group = { ...from, id: "group", type: CanvasNodeType.Frame, position: { x: 830, y: 0 } };
+    const to = { ...from, id: "to", position: { x: 800, y: 0 }, parentId: group.id };
     const targets = [to, { ...to, id: "to-2", position: { x: 800, y: 40 } }];
     const entries = targets.map((target, i) => ({ connection: { id: i ? "b" : "a", fromNodeId: from.id, toNodeId: target.id }, from, to: target }));
     const query = connectionQuery([from, ...targets], entries);
@@ -396,7 +397,7 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
         const containerRef = useRef<HTMLDivElement>(null);
         const controller = useCanvasSelectionController({
             containerRef,
-            nodesRef: useRef([from, ...targets]),
+            nodesRef: useRef([from, ...targets, group]),
             viewportRef: useRef({ x: 0, y: 0, k: 1 }),
             selectedNodeIdsRef: useRef(nodes),
             edgeSelection: {
@@ -421,6 +422,8 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
         });
         return (
             <div ref={containerRef} data-canvas-viewport onPointerDown={controller.handleCanvasMouseDown}>
+                <div data-node-id={group.id} />
+                <div data-node-id={to.id} onPointerDown={(event) => controller.handleNodeMouseDown(event, to.id)} />
                 <svg>
                     {entries.map((entry) => (
                         <ConnectionPath key={entry.connection.id} {...entry} active={false} onSelect={noop} />
@@ -465,6 +468,30 @@ test("拖框预览可见连线，抬手才提交，命中节点时不选连线",
         });
         expect(nodes).toEqual(new Set(["from"]));
         expect(edges.size).toBe(0);
+        const frame = viewport.querySelector<HTMLElement>('[data-node-id="group"]')!;
+        const child = viewport.querySelector<HTMLElement>('[data-node-id="to"]')!;
+        // 只擦过分组外的子节点，两种拖动方向都应选中整组，且不选连线。
+        for (const [start, end, previous] of [
+            [770, 810, from.id],
+            [810, 770, to.id],
+        ] as const) {
+            act(() => viewport.dispatchEvent(pointer("pointerdown", start, -10)));
+            act(() => {
+                window.dispatchEvent(pointer("pointermove", end, 60));
+                flushFrames();
+            });
+            expect(nodes).toEqual(new Set([previous]));
+            expect(frame.dataset.canvasSelectionPreview).toBe("include");
+            expect(child.dataset.canvasSelectionPreview).toBe(previous === to.id ? "remove" : undefined);
+            act(() => window.dispatchEvent(pointer("pointerup", end, 60)));
+            expect(nodes).toEqual(new Set(["group"]));
+            expect(frame.dataset.canvasSelectionPreview).toBeUndefined();
+            expect(child.dataset.canvasSelectionPreview).toBeUndefined();
+            expect(edges.size).toBe(0);
+            act(() => child.dispatchEvent(pointer("pointerdown", 810, 30)));
+            act(() => window.dispatchEvent(pointer("pointerup", 810, 30)));
+            expect(nodes).toEqual(new Set(["to"]));
+        }
     } finally {
         await act(() => root.unmount());
         host.remove();
@@ -1937,7 +1964,7 @@ function worldFixture(nodes: CanvasNodeData[]) {
     const containerRef = { current: host };
     const interactionChannel = createCanvasInteractionChannel();
     const selection = new Set<string>();
-    const box: SelectionBox = { startWorldX: 0, startWorldY: 0, currentWorldX: 900, currentWorldY: 500, strategy: "replace", hitMode: "intersect", initialSelectedNodeIds: [] };
+    const box: SelectionBox = { startWorldX: 0, startWorldY: 0, currentWorldX: 900, currentWorldY: 500, strategy: "replace", initialSelectedNodeIds: [] };
     type Options = Partial<ComponentProps<typeof CanvasProjectWorldLayers>> & { previewNodeId?: string | null };
     function World({ previewNodeId = null, ...options }: Options) {
         const scale = options.viewportScale ?? 1;

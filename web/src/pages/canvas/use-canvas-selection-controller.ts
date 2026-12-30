@@ -5,16 +5,8 @@ import { snapCanvasNodeDragOffset } from "@/lib/canvas/canvas-grid-snap";
 import { applyCanvasEdgeSelectionPreview } from "@/lib/canvas/canvas-connection-selection";
 import { calculateNodeAlignment, createNodeAlignmentContext, sameStringSet, type NodeAlignmentContext } from "@/lib/canvas/canvas-project-domain";
 import { applyFrameDrop, buildCanvasFrameDropIndex, findFrameDropTargetFromIndex, isFrameNode } from "@/lib/canvas/canvas-frame";
-import {
-    applyCanvasSelectionStrategy,
-    canvasSelectionHitsBounds,
-    createCanvasSelectionBounds,
-    createCanvasSelectionSpatialIndexCache,
-    resolveCanvasSelectionHitMode,
-    resolveCanvasSelectionPreviewDelta,
-    resolveCanvasSelectionStrategy,
-} from "@/lib/canvas/canvas-selection";
-import { canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
+import { applyCanvasSelectionStrategy, createCanvasSelectionBounds, createCanvasSelectionSpatialIndexCache, resolveCanvasSelectionPreviewDelta, resolveCanvasSelectionStrategy } from "@/lib/canvas/canvas-selection";
+import type { CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import type { CanvasNodeData, Position, SelectionBox, ViewportTransform } from "@/types/canvas";
 
 import { useCanvasEdgePan, type CanvasEdgePanViewport } from "./use-canvas-edge-pan";
@@ -259,7 +251,6 @@ export function useCanvasSelectionController({
                 currentWorldX: world.x,
                 currentWorldY: world.y,
                 strategy,
-                hitMode: "contain",
                 initialSelectedNodeIds: Array.from(initialSelection),
             };
             selectionGestureRef.current = { phase: "pending", initialSelection, initialEdges: selectedConnectionIds, selection: nextSelectionBox };
@@ -466,35 +457,26 @@ export function useCanvasSelectionController({
 
     const updateSelectionPreview = useCallback(
         (world: Position, commit: boolean) => {
-            let gesture = selectionGestureRef.current;
+            const gesture = selectionGestureRef.current;
             if (gesture.phase === "idle") return false;
-            let selection = gesture.selection;
+            const { startWorldX, startWorldY } = gesture.selection;
             if (gesture.phase === "pending") {
                 const threshold = 4 / viewportRef.current.k;
-                if (Math.hypot(world.x - selection.startWorldX, world.y - selection.startWorldY) < threshold) return false;
-                selection = { ...selection, currentWorldX: world.x, currentWorldY: world.y, hitMode: resolveCanvasSelectionHitMode(selection.startWorldX, world.x) };
-                gesture = { ...gesture, phase: "selecting", selection };
-                selectionGestureRef.current = gesture;
-                // React only learns that a gesture exists. All subsequent geometry
-                // and node feedback stays outside React until pointer-up.
-                setSelectionBox(selection);
+                if (Math.hypot(world.x - startWorldX, world.y - startWorldY) < threshold) return false;
             }
-            const bounds = createCanvasSelectionBounds(selection.startWorldX, selection.startWorldY, world.x, world.y);
-            selection = { ...selection, currentWorldX: world.x, currentWorldY: world.y, hitMode: resolveCanvasSelectionHitMode(selection.startWorldX, world.x) };
+            const selection = { ...gesture.selection, currentWorldX: world.x, currentWorldY: world.y };
             selectionGestureRef.current = { ...gesture, phase: "selecting", selection };
+            // 仅在开始框选时触发 React 更新，移动时直接预览，松手再提交。
+            if (gesture.phase === "pending") setSelectionBox(selection);
             applyCanvasSelectionPreview(containerRef.current, selection);
-            const queryBounds = { ...bounds, right: Math.max(bounds.right, bounds.left + 0.01), bottom: Math.max(bounds.bottom, bounds.top + 0.01) };
-            const hitNodeIds = new Set(
-                selectionSpatialIndexCacheRef.current
-                    .get(nodesRef.current)
-                    .query(queryBounds)
-                    .filter((node) => canvasSelectionHitsBounds(queryBounds, canvasNodeBounds(node), selection.hitMode))
-                    .map((node) => node.id),
-            );
+            const bounds = createCanvasSelectionBounds(startWorldX, startWorldY, world.x, world.y);
+            const hits = selectionSpatialIndexCacheRef.current.get(nodesRef.current).query(bounds);
+            const hitNodeIds = new Set(hits.map((node) => node.id));
             applyCanvasNodeSelectionPreview(containerRef.current, resolveCanvasSelectionPreviewDelta(gesture.initialSelection, hitNodeIds, selection.strategy));
             if (edgeSelection && gesture.initialEdges) {
                 const selectingNodes = hitNodeIds.size || (selection.strategy !== "replace" && gesture.initialSelection.size);
-                const edges = selectingNodes ? new Set<string>() : applyCanvasSelectionStrategy(gesture.initialEdges, edgeSelection.query(queryBounds), selection.strategy);
+                const edgeBounds = { ...bounds, right: Math.max(bounds.right, bounds.left + 0.01), bottom: Math.max(bounds.bottom, bounds.top + 0.01) };
+                const edges = selectingNodes ? new Set<string>() : applyCanvasSelectionStrategy(gesture.initialEdges, edgeSelection.query(edgeBounds), selection.strategy);
                 if (commit) edgeSelection.commit(edges);
                 else applyCanvasEdgeSelectionPreview(containerRef.current, edges);
             }

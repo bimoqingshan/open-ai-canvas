@@ -1,5 +1,6 @@
+import { isFrameNode } from "@/lib/canvas/canvas-frame";
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds, type CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
-import type { CanvasNodeData, CanvasSelectionHitMode, CanvasSelectionStrategy } from "@/types/canvas";
+import type { CanvasNodeData, CanvasSelectionStrategy } from "@/types/canvas";
 
 type SelectionModifiers = {
     altKey: boolean;
@@ -38,6 +39,21 @@ export type CanvasSelectionSpatialIndexCache = {
     get: (nodes: CanvasNodeData[]) => CanvasSpatialIndex<CanvasNodeData>;
 };
 
+// 仅在建索引时合并可见子项的包围盒，不改变分组实际尺寸或点选范围。
+function selectionNodeBounds(node: CanvasNodeData, children: Map<string, CanvasNodeData[]>): CanvasSpatialBounds {
+    const bounds = canvasNodeBounds(node);
+    const members = children.get(node.id);
+    if (!members) return bounds;
+    for (const member of members) {
+        const child = selectionNodeBounds(member, children);
+        bounds.left = Math.min(bounds.left, child.left);
+        bounds.top = Math.min(bounds.top, child.top);
+        bounds.right = Math.max(bounds.right, child.right);
+        bounds.bottom = Math.max(bounds.bottom, child.bottom);
+    }
+    return bounds;
+}
+
 /** Reuses the selectable-node index until the immutable node array changes. */
 export function createCanvasSelectionSpatialIndexCache(): CanvasSelectionSpatialIndexCache {
     let source: CanvasNodeData[] | null = null;
@@ -47,16 +63,21 @@ export function createCanvasSelectionSpatialIndexCache(): CanvasSelectionSpatial
         get(nodes) {
             if (source === nodes) return index;
             const nodeById = new Map(nodes.map((node) => [node.id, node]));
-            const hiddenBatchChildIds = new Set(
-                nodes.flatMap((node) => {
-                    const rootId = node.metadata?.batchRootId;
-                    const root = rootId ? nodeById.get(rootId) : undefined;
-                    return root && !root.metadata?.imageBatchExpanded ? [node.id] : [];
-                }),
-            );
-            index = buildCanvasSpatialIndex(
-                nodes.filter((node) => !hiddenBatchChildIds.has(node.id) && !(node.parentId && nodeById.get(node.parentId)?.metadata?.frame?.collapsed)).map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node })),
-            );
+            const roots: CanvasNodeData[] = [];
+            const children = new Map<string, CanvasNodeData[]>();
+            for (const node of nodes) {
+                const batchRoot = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
+                if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) continue;
+                const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+                if (!isFrameNode(parent)) {
+                    roots.push(node);
+                } else if (!parent.metadata?.frame?.collapsed) {
+                    const members = children.get(parent.id);
+                    if (members) members.push(node);
+                    else children.set(parent.id, [node]);
+                }
+            }
+            index = buildCanvasSpatialIndex(roots.map((node) => ({ id: node.id, bounds: selectionNodeBounds(node, children), value: node })));
             source = nodes;
             return index;
         },
@@ -70,10 +91,6 @@ export function resolveCanvasSelectionStrategy(modifiers: SelectionModifiers): C
     return "replace";
 }
 
-export function resolveCanvasSelectionHitMode(startWorldX: number, currentWorldX: number): CanvasSelectionHitMode {
-    return currentWorldX >= startWorldX ? "contain" : "intersect";
-}
-
 export function createCanvasSelectionBounds(startWorldX: number, startWorldY: number, currentWorldX: number, currentWorldY: number): CanvasSpatialBounds {
     return {
         left: Math.min(startWorldX, currentWorldX),
@@ -81,13 +98,6 @@ export function createCanvasSelectionBounds(startWorldX: number, startWorldY: nu
         right: Math.max(startWorldX, currentWorldX),
         bottom: Math.max(startWorldY, currentWorldY),
     };
-}
-
-export function canvasSelectionHitsBounds(selectionBounds: CanvasSpatialBounds, nodeBounds: CanvasSpatialBounds, hitMode: CanvasSelectionHitMode): boolean {
-    if (hitMode === "contain") {
-        return nodeBounds.left >= selectionBounds.left && nodeBounds.top >= selectionBounds.top && nodeBounds.right <= selectionBounds.right && nodeBounds.bottom <= selectionBounds.bottom;
-    }
-    return nodeBounds.right > selectionBounds.left && nodeBounds.left < selectionBounds.right && nodeBounds.bottom > selectionBounds.top && nodeBounds.top < selectionBounds.bottom;
 }
 
 export function applyCanvasSelectionStrategy(initialSelection: Iterable<string>, hitNodeIds: Iterable<string>, strategy: CanvasSelectionStrategy): Set<string> {
