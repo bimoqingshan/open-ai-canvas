@@ -378,32 +378,32 @@ func resolveWorkflowFieldValue(field WorkflowField, files map[string]string, inp
 		if field.ImageOrder > 0 {
 			index = field.ImageOrder - 1
 		}
-		var media providerMedia
+		var kind string
 		switch strings.ReplaceAll(strings.ReplaceAll(source, "_", ""), "-", "") {
 		case "referenceimage", "image", "referenceimages":
 			if index < 0 || index >= len(input.ReferenceImages) {
 				return nil, false, nil
 			}
-			media = input.ReferenceImages[index]
+			kind = "image"
 		case "referencevideo", "video", "referencevideos":
 			if index < 0 || index >= len(input.ReferenceVideos) {
 				return nil, false, nil
 			}
-			media = input.ReferenceVideos[index]
+			kind = "video"
 		case "referenceaudio", "audio", "referenceaudios":
 			if index < 0 || index >= len(input.ReferenceAudios) {
 				return nil, false, nil
 			}
-			media = input.ReferenceAudios[index]
+			kind = "audio"
 		case "mask":
 			if input.Mask == nil {
 				return nil, false, nil
 			}
-			media = *input.Mask
+			kind = "mask"
 		default:
 			return nil, false, fmt.Errorf("不支持的工作流字段来源：%s", field.Source)
 		}
-		name := files[media.ID]
+		name := files[workflowMediaFileKey(kind, index)]
 		if name == "" {
 			return nil, false, errors.New("工作流参考素材尚未上传")
 		}
@@ -433,6 +433,13 @@ func resolveWorkflowFieldValue(field WorkflowField, files map[string]string, inp
 		return field.Value, true, nil
 	}
 	return nil, false, nil
+}
+
+func workflowMediaFileKey(kind string, index int) string {
+	if kind == "mask" {
+		return "mask"
+	}
+	return kind + ":" + strconv.Itoa(index)
 }
 
 func firstNonNilWorkflowValue(values ...interface{}) interface{} {

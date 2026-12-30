@@ -1200,18 +1200,19 @@ func buildExternalCLITaskView(task model.Task) ExternalCLITaskView {
 		}
 		view.Outputs = append(view.Outputs, out)
 	}
-	if images, ok := payload["images"].([]any); ok {
-		for _, item := range images {
-			if m, ok := item.(map[string]any); ok {
-				appendResourceOutput("image", m)
+	for _, kind := range []string{"image", "video", "audio"} {
+		items, _ := payload[kind+"s"].([]any)
+		if len(items) == 0 {
+			if primary, ok := payload[kind].(map[string]any); ok {
+				appendResourceOutput(kind, primary)
+			}
+			continue
+		}
+		for _, item := range items {
+			if media, ok := item.(map[string]any); ok {
+				appendResourceOutput(kind, media)
 			}
 		}
-	}
-	if video, ok := payload["video"].(map[string]any); ok {
-		appendResourceOutput("video", video)
-	}
-	if audio, ok := payload["audio"].(map[string]any); ok {
-		appendResourceOutput("audio", audio)
 	}
 	if len(view.Outputs) == 0 {
 		if resID := strings.TrimSpace(stringValue(payload["resourceId"])); resID != "" {

@@ -121,7 +121,7 @@ func TestRunningHubVideoPollRecoversFromTransientGatewayFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["mode"] != "video" || pollCalls != 2 {
+	if result["mode"] != "video" || result["video"] == nil || result["videos"] != nil || pollCalls != 2 {
 		t.Fatalf("result = %#v, poll calls = %d", result, pollCalls)
 	}
 }
@@ -133,6 +133,9 @@ func TestRunningHubDownloadStreamsVideoToStagedFileWhenWorkerContextPresent(t *t
 		case "/ok.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write([]byte("streamed-video-bytes"))
+		case "/one.mp4", "/two.mp4", "/one.wav", "/two.wav":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("\x00" + r.URL.Path))
 		default:
 			http.NotFound(w, r)
 		}
@@ -168,17 +171,37 @@ func TestRunningHubDownloadStreamsVideoToStagedFileWhenWorkerContextPresent(t *t
 		t.Fatalf("staged file = %q, err=%v", string(raw), readErr)
 	}
 
-	// Verify cleanup on downstream URL download error (no leaked temp files in staging dir).
-	if _, err := svc.downloadWorkflowVideoOutputs(ctx, []string{server.URL + "/ok.mp4", server.URL + "/missing.mp4"}, "task-rh-stream", fastVideoPollPolicy()); err == nil {
-		t.Fatal("expected error when second URL returns 404")
+	urls := []string{server.URL + "/one.mp4", server.URL + "/one.wav", server.URL + "/two.mp4", server.URL + "/two.wav"}
+	multiple, err := svc.downloadWorkflowVideoOutputs(ctx, urls, "task-rh-stream", fastVideoPollPolicy())
+	if err != nil {
+		t.Fatal(err)
 	}
-	entries, readDirErr := os.ReadDir(svc.mediaStagingDir())
-	if readDirErr == nil {
-		for _, e := range entries {
-			if e.Name() != filepathBase(staged.path) {
-				t.Fatalf("unexpected leaked staged temp file: %s", e.Name())
+	for kind, extension := range map[string]string{"video": ".mp4", "audio": ".wav"} {
+		pair := runningHubOutputPair(t, multiple, kind)
+		for i, prefix := range []string{"/one", "/two"} {
+			file, ok := pair[i][generatedMediaTempFileKey].(stagedGeneratedMediaFile)
+			if !ok || pair[i]["dataUrl"] != nil {
+				t.Fatalf("%s output %d was not staged: %v", kind, i, pair[i])
+			}
+			data, err := os.ReadFile(file.path)
+			if err != nil || string(data) != "\x00"+prefix+extension {
+				t.Fatalf("%s output %d = %q, err = %v", kind, i, data, err)
+			}
+			if err := os.Remove(file.path); err != nil {
+				t.Fatal(err)
 			}
 		}
+	}
+
+	// 批次末项失败时清理本次所有暂存文件，但不能删除此前其他请求的成功结果。
+	for _, invalid := range []string{server.URL + "/missing.mp4", "data:audio/wav;base64,!!!"} {
+		if _, err := svc.downloadWorkflowVideoOutputs(ctx, append(urls, invalid), "task-rh-stream", fastVideoPollPolicy()); err == nil {
+			t.Fatalf("expected download failure for %s", invalid)
+		}
+	}
+	entries, readDirErr := os.ReadDir(svc.mediaStagingDir())
+	if readDirErr != nil || len(entries) != 1 || entries[0].Name() != filepathBase(staged.path) {
+		t.Fatalf("unexpected staged files after failed downloads: %v, err = %v", entries, readDirErr)
 	}
 }
 

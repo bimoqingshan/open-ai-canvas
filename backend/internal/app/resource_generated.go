@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -187,6 +188,15 @@ func (s *Service) persistGeneratedMediaResultModeContext(ctx context.Context, us
 	if !ok {
 		return nil, errors.New("生成结果格式无效")
 	}
+	// RunningHub 的单数主结果与列表首项相同。深拷贝后只落库列表，避免重复扣额度或消费同一个暂存文件。
+	var primaryKinds []string
+	for _, kind := range []string{"video", "audio"} {
+		items, _ := normalizedMap[kind+"s"].([]any)
+		if len(items) > 1 && normalizedMap[kind] != nil && reflect.DeepEqual(normalizedMap[kind], items[0]) {
+			delete(normalizedMap, kind)
+			primaryKinds = append(primaryKinds, kind)
+		}
+	}
 	var created []*model.Resource
 	value, err := s.persistGeneratedMediaValueModeContext(ctx, userID, normalizedMap, skipInvalidDataURL, enforceQuota, stagedMarkerKey, stagedByToken, &created)
 	if err != nil {
@@ -195,7 +205,11 @@ func (s *Service) persistGeneratedMediaResultModeContext(ctx context.Context, us
 		}
 		return nil, err
 	}
-	return value.(map[string]interface{}), nil
+	stored := value.(map[string]interface{})
+	for _, kind := range primaryKinds {
+		stored[kind] = stored[kind+"s"].([]any)[0]
+	}
+	return stored, nil
 }
 
 func cloneAndNormalizeGeneratedValue(value interface{}) (interface{}, error) {

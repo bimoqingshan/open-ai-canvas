@@ -412,3 +412,13 @@ func TestTaskOutputResourceReadsPersistedMedia(t *testing.T) {
 		t.Fatalf("unexpected task output resource: id=%q mediaType=%q", id, mediaType)
 	}
 }
+
+func TestTaskOutputResourceSelectsPrimaryMediaByTaskType(t *testing.T) {
+	const raw = `{"images":[{"storageKey":"resource:poster"}],"video":{"storageKey":"resource:first"},"videos":[{"storageKey":"resource:first"},{"storageKey":"resource:second"}],"audios":[{"storageKey":"resource:voice"},{"storageKey":"resource:music"}]}`
+	for kind, want := range map[string]string{"video": "first", "image": "poster", "audio": "voice"} {
+		id, actual := taskOutputResource(raw, "canvas_"+kind)
+		if id != want || actual != kind {
+			t.Fatalf("%s task returned %s/%s, want %s", kind, actual, id, want)
+		}
+	}
+}

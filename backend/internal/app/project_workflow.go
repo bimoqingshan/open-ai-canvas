@@ -528,8 +528,9 @@ func (s *Service) RegisterTaskOutputFromTask(task model.Task) error {
 }
 
 func taskOutputMediaType(taskType string) string {
-	if strings.Contains(strings.ToLower(taskType), "video") {
-		return "video"
+	switch kind := capabilityFromTaskType(taskType); kind {
+	case "video", "audio":
+		return kind
 	}
 	return "image"
 }
@@ -554,6 +555,14 @@ func findTaskOutputResource(value any, mediaType string) (string, string) {
 			}
 		}
 	case map[string]any:
+		// 混合工作流的封面和伴音也是资源，按任务类型选主结果，不依赖 map 遍历顺序。
+		for _, key := range []string{mediaType, mediaType + "s"} {
+			if child, ok := item[key]; ok {
+				if id, kind := findTaskOutputResource(child, mediaType); id != "" {
+					return id, kind
+				}
+			}
+		}
 		for _, key := range []string{"resourceId", "storageKey", "url", "dataUrl", "resultUrl", "outputUrl"} {
 			if raw, ok := item[key].(string); ok {
 				text := strings.TrimSpace(raw)
@@ -565,7 +574,10 @@ func findTaskOutputResource(value any, mediaType string) (string, string) {
 				}
 			}
 		}
-		for _, child := range item {
+		for key, child := range item {
+			if key == mediaType || key == mediaType+"s" {
+				continue
+			}
 			if id, kind := findTaskOutputResource(child, mediaType); id != "" {
 				return id, kind
 			}

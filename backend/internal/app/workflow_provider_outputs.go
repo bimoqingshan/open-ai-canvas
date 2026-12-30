@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -159,8 +161,20 @@ func (s *Service) downloadWorkflowVideoOutputs(ctx context.Context, urls []strin
 }
 
 func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []string, taskID string, policy *videoPollPolicy) (map[string]interface{}, error) {
-	images := make([]map[string]interface{}, 0)
-	var video, audio map[string]interface{}
+	var images, videos, audios []map[string]any
+	appendOutput := func(mimeType string, value map[string]any) {
+		if value == nil {
+			return
+		}
+		switch {
+		case strings.HasPrefix(mimeType, "image/"):
+			images = append(images, value)
+		case strings.HasPrefix(mimeType, "video/"):
+			videos = append(videos, value)
+		case strings.HasPrefix(mimeType, "audio/"):
+			audios = append(audios, value)
+		}
+	}
 	stagedPaths := make([]string, 0)
 	cleanupStagedOnError := true
 	defer func() {
@@ -178,18 +192,7 @@ func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []
 			if err != nil {
 				return nil, err
 			}
-			if item := workflowOutputValue(mimeType, data); item != nil {
-				switch value := item.(type) {
-				case map[string]interface{}:
-					if strings.HasPrefix(mimeType, "image/") {
-						images = append(images, value)
-					} else if strings.HasPrefix(mimeType, "video/") {
-						video = value
-					} else if strings.HasPrefix(mimeType, "audio/") {
-						audio = value
-					}
-				}
-			}
+			appendOutput(mimeType, workflowOutputValue(mimeType, data))
 			continue
 		}
 		if !isPublicMediaURL(rawURL) {
@@ -220,29 +223,11 @@ func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []
 				continue
 			}
 			stagedPaths = append(stagedPaths, tempPath)
-			value := map[string]interface{}{
+			appendOutput(mimeType, map[string]any{
 				generatedMediaTempFileKey: newStagedGeneratedMediaFile(tempPath),
 				"mimeType":                mimeType,
 				"bytes":                   size,
-			}
-			switch {
-			case strings.HasPrefix(mimeType, "image/"):
-				images = append(images, value)
-			case strings.HasPrefix(mimeType, "video/"):
-				if video != nil {
-					if prev, ok := video[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
-						removeStagedTempFile(prev.path, s.allowedStagedMediaDirs()...)
-					}
-				}
-				video = value
-			case strings.HasPrefix(mimeType, "audio/"):
-				if audio != nil {
-					if prev, ok := audio[generatedMediaTempFileKey].(stagedGeneratedMediaFile); ok {
-						removeStagedTempFile(prev.path, s.allowedStagedMediaDirs()...)
-					}
-				}
-				audio = value
-			}
+			})
 			continue
 		}
 		var data []byte
@@ -259,33 +244,28 @@ func (s *Service) downloadWorkflowOutputsWithPolicy(ctx context.Context, urls []
 			return nil, fmt.Errorf("下载 RunningHub 产物失败：%w", err)
 		}
 		mimeType = runningHubOutputMimeType(rawURL, mimeType)
-		item := workflowOutputValue(mimeType, data)
-		if item == nil {
-			continue
-		}
-		value := item.(map[string]interface{})
-		switch {
-		case strings.HasPrefix(mimeType, "image/"):
-			images = append(images, value)
-		case strings.HasPrefix(mimeType, "video/"):
-			video = value
-		case strings.HasPrefix(mimeType, "audio/"):
-			audio = value
-		}
+		appendOutput(mimeType, workflowOutputValue(mimeType, data))
 	}
 	result := map[string]interface{}{"mode": "image"}
 	if len(images) > 0 {
 		result["images"] = images
 	}
-	if video != nil {
+	// 主结果与列表首项共享同一个对象，持久化时只消费一份暂存文件。
+	if len(videos) > 0 {
 		result["mode"] = "video"
-		result["video"] = video
+		result["video"] = videos[0]
+		if len(videos) > 1 {
+			result["videos"] = videos
+		}
 	}
-	if audio != nil {
+	if len(audios) > 0 {
 		result["mode"] = "audio"
-		result["audio"] = audio
+		result["audio"] = audios[0]
+		if len(audios) > 1 {
+			result["audios"] = audios
+		}
 	}
-	if len(images) == 0 && video == nil && audio == nil {
+	if len(images) == 0 && len(videos) == 0 && len(audios) == 0 {
 		return nil, errors.New("RunningHub 返回的产物类型不受支持")
 	}
 	cleanupStagedOnError = false
@@ -314,7 +294,7 @@ func runningHubOutputMimeType(rawURL string, declared string) string {
 	return declared
 }
 
-func workflowOutputValue(mimeType string, data []byte) interface{} {
+func workflowOutputValue(mimeType string, data []byte) map[string]any {
 	mimeType = strings.TrimSpace(strings.Split(mimeType, ";")[0])
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
@@ -406,10 +386,14 @@ func runningHubOutputURLs(value interface{}) []string {
 				visit(child)
 			}
 		case map[string]interface{}:
-			for key, child := range item {
-				lowerKey := strings.ToLower(strings.TrimSpace(key))
-				if lowerKey == "fileurl" || lowerKey == "file_url" || lowerKey == "url" || lowerKey == "downloadurl" || lowerKey == "download_url" || lowerKey == "src" || lowerKey == "output" || lowerKey == "outputs" || lowerKey == "results" || lowerKey == "files" || lowerKey == "data" || lowerKey == "images" || lowerKey == "videos" || lowerKey == "audio" || lowerKey == "audios" || lowerKey == "result" {
-					visit(child)
+			// 有些网关既返回列表又返回其中某项的地址。先取列表，避免别名抢占首项；
+			// 同一字段的大小写变体也要有稳定顺序。
+			keys := slices.Sorted(maps.Keys(item))
+			for _, field := range []string{"videos", "audios", "images", "outputs", "results", "files", "data", "output", "result", "audio", "fileurl", "file_url", "url", "downloadurl", "download_url", "src"} {
+				for _, key := range keys {
+					if strings.EqualFold(strings.TrimSpace(key), field) {
+						visit(item[key])
+					}
 				}
 			}
 		}

@@ -151,20 +151,30 @@ func (s *Service) runRunningHubWorkflow(ctx context.Context, input canvasGenerat
 	if err := validateWorkflowMediaInputs(workflowFields, input); err != nil {
 		return nil, err
 	}
+	// 客户端的素材 ID 可能缺失或重复，字段映射按媒体类型和来源位置取文件。
 	files := map[string]string{}
-	for _, media := range append(append(append([]providerMedia{}, input.ReferenceImages...), input.ReferenceVideos...), input.ReferenceAudios...) {
-		name, err := s.uploadRunningHubMedia(ctx, root, input.Config, media)
-		if err != nil {
-			return nil, err
+	for _, group := range []struct {
+		kind  string
+		items []providerMedia
+	}{
+		{"image", input.ReferenceImages},
+		{"video", input.ReferenceVideos},
+		{"audio", input.ReferenceAudios},
+	} {
+		for index, media := range group.items {
+			name, err := s.uploadRunningHubMedia(ctx, root, input.Config, media)
+			if err != nil {
+				return nil, err
+			}
+			files[workflowMediaFileKey(group.kind, index)] = name
 		}
-		files[media.ID] = name
 	}
 	if input.Mask != nil {
 		name, err := s.uploadRunningHubMedia(ctx, root, input.Config, *input.Mask)
 		if err != nil {
 			return nil, err
 		}
-		files[input.Mask.ID] = name
+		files[workflowMediaFileKey("mask", 0)] = name
 	}
 	nodeInfo, err := runningHubNodeInfoWithWorkflow(workflowFields, files, input, mappingWorkflow)
 	if err != nil {
