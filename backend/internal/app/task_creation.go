@@ -63,7 +63,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if taskType == "text" && !replay {
 		return nil, BadAuthRequest(textGenerationTypeMessage)
 	}
-	if err := validateTaskGenerationModes(normalizedInput, replay); err != nil {
+	if err := validateTaskGenerationModes(normalizedInput, taskType, replay); err != nil {
 		return nil, err
 	}
 	layeredGeneration, err := taskInputRequestsLayeredGeneration(normalizedInput)
@@ -697,10 +697,13 @@ func containsNonDataMediaDataURL(input map[string]any) bool {
 }
 
 // 新建和重试都在选价前检查显式模式，避免格式错误时静默按普通视频或单张图执行。
-func validateTaskGenerationModes(input map[string]any, replayOnly bool) error {
+func validateTaskGenerationModes(input map[string]any, taskType string, replayOnly bool) error {
 	metadata, _ := input["metadata"].(map[string]any)
 	if !replayOnly {
 		mode, _ := input["mode"].(string)
+		if err := validateGenerationMediaMetadata(mode, taskType, metadata); err != nil {
+			return err
+		}
 		if _, _, err := generationPromptTemplate(mode, metadata); err != nil {
 			return err
 		}

@@ -78,7 +78,7 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 		return nil, err
 	}
 	// 手动重试会进入生成队列，即使原始输入带有回放标记。
-	if err := validateTaskGenerationModes(billingInput, false); err != nil {
+	if err := validateTaskGenerationModes(billingInput, task.Type, false); err != nil {
 		return nil, err
 	}
 	if err := s.requireTaskGenerationFeatures(userID, task.ProjectID, task.Type, task.Operation, task.WorkbenchKind, billingInput); err != nil {

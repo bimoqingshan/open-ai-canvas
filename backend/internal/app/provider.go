@@ -157,6 +157,9 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 	if input.Mode == "" && strings.HasPrefix(taskType, "video_") {
 		input.Mode = "video"
 	}
+	if err := validateGenerationMediaMetadata(input.Mode, taskType, input.Metadata); err != nil {
+		return nil, err
+	}
 	promptTemplateOperation, variables, err := generationPromptTemplate(input.Mode, input.Metadata)
 	if err != nil {
 		return nil, err
@@ -619,6 +622,26 @@ func withSystemPrompt(config providerConfig, prompt string) string {
 
 func metadataString(metadata map[string]interface{}, key string) string {
 	return strings.TrimSpace(stringField(metadata, key))
+}
+
+// 持久化任务也要在执行前检查，避免读取时把格式错误的画风或首尾帧当作未设置。
+func validateGenerationMediaMetadata(mode, taskType string, metadata map[string]any) error {
+	if mode == "" {
+		mode = capabilityFromTaskType(taskType)
+	}
+	var fields []string
+	switch mode {
+	case "image":
+		fields = []string{"styleProfileJson"}
+	case "video":
+		fields = []string{"videoEditOperation", "videoOperation", "videoStartFrameNodeId", "videoEndFrameNodeId"}
+	}
+	for _, key := range fields {
+		if _, err := optionalJSONString(metadata, key); err != nil {
+			return BadAuthRequest("生成参数 metadata." + key + " 必须是字符串")
+		}
+	}
+	return nil
 }
 
 // 创建、重试与执行持久化任务都从 JSON 读取变量。视频始终使用输入框正文。

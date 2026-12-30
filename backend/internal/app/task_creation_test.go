@@ -61,6 +61,12 @@ func TestTaskGenerationModesRejectMalformedCreateAndRetry(t *testing.T) {
 	for _, tc := range []struct{ name, mode, raw, field string }{
 		{"draft string", "video", `{"metadata":{"videoDraft":"true"}}`, "metadata.videoDraft"},
 		{"draft number", "video", `{"metadata":{"videoDraft":0}}`, "metadata.videoDraft"},
+		{"style object", "image", `{"metadata":{"styleProfileJson":{"presetId":"style"}}}`, "metadata.styleProfileJson"},
+		{"edit operation number", "video", `{"metadata":{"videoEditOperation":1}}`, "metadata.videoEditOperation"},
+		{"legacy operation boolean", "video", `{"metadata":{"videoOperation":false}}`, "metadata.videoOperation"},
+		{"first frame object", "video", `{"metadata":{"videoStartFrameNodeId":{}}}`, "metadata.videoStartFrameNodeId"},
+		{"last frame array", "video", `{"metadata":{"videoEndFrameNodeId":[]}}`, "metadata.videoEndFrameNodeId"},
+		{"implicit video mode", "video", `{"mode":"","metadata":{"videoEndFrameNodeId":123}}`, "metadata.videoEndFrameNodeId"},
 		{"image template string", "image", `{"metadata":{"promptTemplateOperation":"storyboard_first_frame","promptTemplateVariables":"invalid"}}`, "metadata.promptTemplateVariables"},
 		{"text template array", "text", `{"metadata":{"promptTemplateOperation":"skill_draft","promptTemplateVariables":[]}}`, "metadata.promptTemplateVariables"},
 		{"layering string", "image", `{"layering":"enabled"}`, "layering"},
@@ -108,12 +114,30 @@ func TestTaskGenerationModesRejectMalformedCreateAndRetry(t *testing.T) {
 	}
 }
 
+func TestTaskGenerationModesRejectMalformedStoredMediaMetadata(t *testing.T) {
+	for _, tc := range []struct{ taskType, raw, field string }{
+		{"canvas_image", `{"mode":"image","metadata":{"styleProfileJson":{},"styleExecutionPlan":{}}}`, "styleProfileJson"},
+		{"canvas_video", `{"mode":"video","metadata":{"videoEditOperation":false}}`, "videoEditOperation"},
+		{"canvas_video", `{"mode":"video","metadata":{"videoOperation":1}}`, "videoOperation"},
+		{"canvas_video", `{"mode":"video","metadata":{"videoStartFrameNodeId":[]}}`, "videoStartFrameNodeId"},
+		{"video_generate", `{"metadata":{"videoEndFrameNodeId":123}}`, "videoEndFrameNodeId"},
+	} {
+		_, err := (&Service{}).processCanvasGenerationTask(t.Context(), "user", "", tc.taskType, "湖面", tc.raw)
+		var appErr *AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "metadata."+tc.field) {
+			t.Fatalf("worker accepted or misreported %s: %v", tc.field, err)
+		}
+	}
+}
+
 func TestTaskGenerationModesPreserveDraftRetryBinding(t *testing.T) {
 	svc, db, _, _ := creationTestService(t)
 	for _, raw := range []string{
 		`{"mode":"video","metadata":{"videoDraft":true}}`,
 		`{"mode":"video","metadata":{"videoDraft":false,"videoDraftSourceTaskId":"original","videoDraftProviderTaskId":"bound","videoDraftRouteId":"route"}}`,
 		`{"mode":"video","metadata":{"promptTemplateOperation":"storyboard_video","promptTemplateVariables":[]}}`,
+		`{"mode":"video","metadata":{"videoOperation":null,"videoEditOperation":null,"videoStartFrameNodeId":null,"videoEndFrameNodeId":null}}`,
+		`{"mode":"video","metadata":{"source":"drama_production","videoEditOperation":"image_to_video","videoStartFrameNodeId":"first-frame","videoEndFrameNodeId":""}}`,
 	} {
 		task := model.Task{ID: newID(), UserID: "user", Type: "canvas_video", Status: model.TaskStatusFailed, InputJSON: raw}
 		if err := db.Create(&task).Error; err != nil {
@@ -136,6 +160,7 @@ func TestTaskGenerationModesPreserveLegacyWorkflows(t *testing.T) {
 	}{
 		{`{}`, false},
 		{`{"metadata":{"promptTemplateVariables":"unused"}}`, false},
+		{`{"metadata":{"styleProfileJson":null,"styleExecutionPlan":"outdated"}}`, false},
 		{`{"metadata":{"promptTemplateOperation":"storyboard_first_frame","promptTemplateVariables":null}}`, false},
 		{`{"layering":null,"metadata":{"videoDraft":null,"layeredGeneration":null}}`, false},
 		{`{"metadata":{"videoDraft":false,"layeredGeneration":{"enabled":false}}}`, false},
