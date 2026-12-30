@@ -21,7 +21,7 @@ func TestAdminAnalyticsAggregateChannelWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := db.AutoMigrate(&model.ApiCallLog{}, &model.Task{}, &model.User{}); err != nil {
+	if err := db.AutoMigrate(&model.ApiCallLog{}, &model.Task{}, &model.User{}, &model.CreditAccount{}); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 7, 2, 8, 0, 0, 100_000_000, time.FixedZone("UTC+8", 8*3600))

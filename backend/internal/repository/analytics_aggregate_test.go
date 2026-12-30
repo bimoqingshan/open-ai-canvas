@@ -12,6 +12,29 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestTotalCreditBalanceDistinguishesUnavailableFromZero(t *testing.T) {
+	repo := openRegressionRepo(t)
+	if _, err := repo.TotalCreditBalance(); err == nil {
+		t.Fatal("missing credit_accounts table must not be treated as a zero balance")
+	}
+	if err := repo.db.AutoMigrate(&model.CreditAccount{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.TotalCreditBalance(); err != nil || got != 0 {
+		t.Fatalf("empty accounts: got %d, %v", got, err)
+	}
+	accounts := []model.CreditAccount{
+		{ID: "first", UserID: "u1", AvailableMicrocredits: 10, GiftAvailableMicrocredits: 10, ReservedMicrocredits: 50},
+		{ID: "second", UserID: "u2", ImageAvailableMicrocredits: 20, VideoAvailableMicrocredits: 30, VideoReservedMicrocredits: 40},
+	}
+	if err := repo.db.Create(&accounts).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.TotalCreditBalance(); err != nil || got != 60 {
+		t.Fatalf("available credits: got %d, %v, want 60", got, err)
+	}
+}
+
 func TestAnalyticsAggregateSQLite(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
