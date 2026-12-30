@@ -42,6 +42,7 @@ Selected post-change upstream references for this integration
   Canvas gesture focus                        925a02f90
   Keyframe fallback and reconciliation UI     cef5600a0, 6af28a9c3
   Canvas summaries and node lookup          f4562b5c4
+  Canvas search and drama lookup            f4562b5c4, c774aad13
   Drama fallback health and lock ordering   cef5600a0, ddf2fdad8
   Admin search and payment navigation        f3abdfec5, 6af28a9c3
   Canvas node search and keyboard controls   e92840941
@@ -52,10 +53,11 @@ Selected post-change upstream references for this integration
   Task references during asset deletion      a343082c4
 
 Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
+51e5f98ea (dependency ordering for fan and ring layouts),
 934669839 (provider error handling,
 payments, plugin retries, video playback, task results, drama and Agent
 compaction), 759b4e197 (project activity checks, drama revisions and workbench
-updates), b444217fb (canvas, model
+updates), b444217fb (canvas, skill market loading, model
 channels, Agent queues, drama import and e-commerce drafts), cf59e0225 (provider
 adapters), 3dcf8e6c5 (storage checks), 81b86bce5, 3c7e3fa78, 3bea4f7c4,
 d07bf9889 and b8ab98843 (canvas), 7ab0e098c (media), 205e4e9a5 (referral codes),

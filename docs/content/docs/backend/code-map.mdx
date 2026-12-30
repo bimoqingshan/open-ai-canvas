@@ -75,6 +75,8 @@ description: 从产品功能快速定位主要代码入口
 - `backend/internal/app/drama_orchestrator.go` 判断分集是否占用制作窗口，与 `drama_segment_video.go` 共用参考图排队条件。选段完成后仍需满足审阅要求。
 - `bindDramaRunningTask` 在派单事务内校验分镜与角色版本。失败作业通过 `drama_billing.go` 的 `taskSettlement` 一次判定费用和重发资格，`drama_error_ux.go` 仅处理待办提示。
 - `backend/internal/app/canvas_transfer_import.go` 和 `canvas_transfer_commit.go` 共用 `checkCanvasTransferCapacity`。
+- `backend/internal/app/external_cli.go` 的 `ExternalCLIListCanvases` 为 CLI 和 MCP 共用画布查询。带条件时复用 `UserCanvasProjectsPage`，从摘要读取节点数和连线数。短剧集号读取与设定类型筛选在 `external_cli_canvas_drama.go`，写入仍按 ID 定位。
+- `backend/internal/app/payment.go` 的 `recordPaymentQuery` 处理查单记录保存错误，`applyPaymentQueryResult` 校验商户订单号并继续履约已确认的付款或关单。`payment_worker.go` 按错误类型和原因码记录补查失败。
 - CLI 与 MCP 通过 `backend/internal/app/external_cli.go` 读取画布摘要或单节点。`external_cli_canvas_batch.go` 按顺序应用操作，`external_cli_canvas_drama.go` 同步提示词，`external_cli_canvas_media.go` 负责素材绑定、配额与事务。`backend/internal/canvas/user_data.go` 在持锁后复核批量编辑的基线版本。
 - `web/src/components/canvas/use-canvas-interaction-preferences.ts` 按账号保存交互偏好。`canvas-node-prompt-references.tsx` 复用行内素材的原图预览。
 - `web/src/components/canvas/` 下的 `canvas-create-menu.tsx` 处理节点筛选和键盘导航，`use-reference-reorder.ts` 管理参考图拖动手势，`canvas-mini-map.tsx` 区分点按与拖动。世界引擎与在线剪辑共用 `CanvasFullscreenLayer`。

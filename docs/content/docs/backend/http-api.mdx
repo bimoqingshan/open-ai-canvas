@@ -103,6 +103,26 @@ linghua skill status --target codex --offline
 
 `skill status` 默认检查用户目录下的 `.agents`、`.claude`、`.codex` 和 `.cursor` 中的 `skills/linghua-tv/SKILL.md`，只读比较站点内置版本和文件内容。结果区分未安装、缺少版本、过期、一致、本地更新和同版本内容不同。网络出错会明确报错，`--offline` 只读取本地安装信息。检查不会覆盖本地修改，也不检查项目目录或平台技能库。使用 `skill install-self` 时默认安装到 agents 和 claude，显式传 `--target all` 才会覆盖四处。
 
+## 灵画 CLI 与 MCP 画布搜索和短剧查询
+
+画布查询需要 `canvas` 权限，短剧查询需要 `drama` 权限。两者都只读取当前账号的数据。
+
+| 操作 | HTTP | MCP 工具与参数 |
+| --- | --- | --- |
+| 按画布标题搜索 | `GET /api/linghua/cli/canvases?q=分镜&page=1&pageSize=20` | `linghua_list_canvases` 可选 `q`、`page`、`pageSize` |
+| 读取单集 | `GET /api/linghua/cli/dramas/:id/episodes/:episodeId` | `linghua_get_drama_episode` 传入 `dramaId` 和字符串 `episodeId` |
+| 筛选设定 | `GET /api/linghua/cli/dramas/:id/cast?kind=scene` | `linghua_list_drama_cast` 传入 `dramaId`，可选 `kind` |
+
+画布列表无参数时沿用 `{ items }` 响应，最多 500 条。传入非空标题关键词、页码或每页条数后，按最近更新时间倒序返回 `{ items, page, pageSize, total, hasMore }`。默认第 1 页，每页 20 条，上限 50 条。CLI 的 `--limit` 对应 `pageSize`。
+
+读取单集优先匹配 ID。未匹配时可按从 1 开始的集号查找，例如 `episodeId` 传 `"2"`。编辑和审批仍使用返回的 `episode.id`。设定类型支持 `character`（角色）、`scene`（场景）、`prop`（道具），省略时返回全部类型，响应仍为 `{ cast }`。
+
+```bash
+linghua canvas list --q "分镜" --page 1 --limit 20 --json
+linghua drama episode get <dramaId> 2 --json
+linghua drama cast list <dramaId> --kind scene --json
+```
+
 ## 灵画 CLI 与 MCP 画布节点
 
 以下操作沿用个人画布的 `canvas` 权限。默认读取仍返回完整画布。需要精简上下文时，按下表选择读取范围。
