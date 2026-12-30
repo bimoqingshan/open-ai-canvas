@@ -84,6 +84,33 @@ description: 信封、错误码与 OpenAPI
 游客提交个人操作返回 401，未公开作品或当前不可用的创作过程返回 404。个人活动列表隐藏已下架的作品和失效的创作过程。
 ## 灵画 CLI 与 MCP 画布节点
 
+以下操作沿用个人画布的 `canvas` 权限。默认读取仍返回完整画布。需要精简上下文时，按下表选择读取范围。
+
+| 范围 | HTTP | MCP 工具与参数 |
+| --- | --- | --- |
+| 摘要 | `GET /api/linghua/cli/canvases/:id?mode=summary` | `linghua_get_canvas` 传 `canvasId` 和 `mode: "summary"` |
+| 单节点 | `GET /api/linghua/cli/canvases/:id?nodeId=shot01` | `linghua_get_canvas` 传 `canvasId` 和 `nodeId` |
+| 完整 | `GET /api/linghua/cli/canvases/:id` | `linghua_get_canvas` 只传 `canvasId` |
+
+读取结果的 `canvas.revision` 与内容来自同一份快照。摘要最多列出 120 个节点和 200 条连线，用 `truncatedNodes`、`truncatedConnections` 表示截断情况。单节点读取返回 `canvas.node`，不能同时指定 `nodeId` 与 `mode`。
+
+`POST /api/linghua/cli/canvases/:id/batch` 按顺序处理 1–25 项操作。MCP 工具 `linghua_batch_canvas` 在同一请求体中另传 `canvasId`。下面的请求在版本 3 的画布中新建两个节点并连线。
+
+```json
+{
+  "expectedRevision": 3,
+  "operations": [
+    {"type":"create_node","node":{"id":"shot01","type":"text","content":"开场"}},
+    {"type":"create_node","node":{"id":"picture01","type":"image","prompt":"雨夜街头"}},
+    {"type":"create_connection","connection":{"fromNodeId":"shot01","toNodeId":"picture01"}}
+  ]
+}
+```
+
+还可使用 `update_node`（`nodeId` 和 `patch`）、`delete_node`（`nodeId`）、`delete_connection`（`connectionId`）。成功时返回 `revision`、`nodeCount`、`edgeCount` 和按输入顺序排列的 `results`。任一操作失败则整批回滚。缺少 `expectedRevision` 返回 428，版本过期返回 409 和 `canvas_field_conflict`。重新读取并核对修改后再提交。
+
+创建或更新媒体节点时传入 `resourceId`，服务端校验资源归属、就绪状态与媒体类型，在同一事务内复用或创建素材并写入 `assetId`。更新时省略 `resourceId` 保留绑定，传空字符串解除绑定，素材库文件仍保留。
+
 `PATCH /api/linghua/cli/canvases/:id/nodes/:nodeId` 和 MCP 工具 `linghua_update_canvas_node` 更新图片、视频或音频节点时，传入的 `prompt` 会同步到编辑框及已有生成配置。省略该字段保留原值，传入空字符串清空提示词。仅修改提示词会保留模型参数和参考素材。
 
 ## 画布双模式迁移
