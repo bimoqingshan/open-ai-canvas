@@ -525,6 +525,9 @@ func runH264Transcode(ctx context.Context, src string, dst string) (string, erro
 		log.Printf("playback transcode ffmpeg failed: src=%s err=%s", filepath.Base(src), clipText(msg, 800))
 		return "", errors.New("ffmpeg 转码失败，请检查视频格式是否有效")
 	}
+	if probeVideoCodec(tmpDst) != videoCodecH264 {
+		return "", errors.New("ffmpeg 转码输出不是有效的 H.264 播放副本")
+	}
 	keepTmp = true
 	return tmpDst, nil
 }

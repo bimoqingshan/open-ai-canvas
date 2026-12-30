@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,67 @@ func newPlaybackTerminalFixture(t *testing.T) (*Service, *gorm.DB, string) {
 		t.Fatal(err)
 	}
 	return s, db, filepath.Join(dir, resource.ID+".mp4")
+}
+
+func TestPlaybackTranscodePublishesRealH264(t *testing.T) {
+	requireFFmpegTools(t)
+	s, _, dst := newPlaybackTerminalFixture(t)
+	src := filepath.Join(s.dataDir, "source.mp4")
+	writeTestVideo(t, src, 96, 64, nil)
+	s.runPlaybackTranscode(context.Background(), "user", "video", src, "worker")
+	got, err := s.repo.Resource("video")
+	if err != nil || got.PlaybackStatus != model.PlaybackStatusReady || got.PlaybackObjectKey != "video.mp4" || got.PlaybackLeaseOwner != "" {
+		t.Fatalf("playback after ffmpeg: %+v, %v", got, err)
+	}
+	if probeVideoCodec(dst) != videoCodecH264 || probeVideoCodec(src) != videoCodecH264 {
+		t.Fatal("expected both the playback copy and the original to remain readable")
+	}
+}
+
+func TestPlaybackTranscodeChecksOutputBeforePublishing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ffmpeg fixture uses a POSIX shell script")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nfor output; do :; done\ncp \"$TRANSCODE_OUTPUT\" \"$output\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, codec := range []string{"empty", "hvc1", "avc1"} {
+		t.Run(codec, func(t *testing.T) {
+			s, _, dst := newPlaybackTerminalFixture(t)
+			var output []byte
+			if codec != "empty" {
+				output = append([]byte{0, 0, 0, 32, 'm', 'o', 'o', 'v'}, stsdBoxWithFourcc(codec)...)
+			}
+			fixture := filepath.Join(s.dataDir, "output.mp4")
+			if err := os.WriteFile(fixture, output, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TRANSCODE_OUTPUT", fixture)
+			s.runPlaybackTranscode(context.Background(), "user", "video", "source.mp4", "worker")
+			got, err := s.repo.Resource("video")
+			if err != nil || got.PlaybackLeaseOwner != "" || got.Status != model.ResourceStatusReady {
+				t.Fatalf("unexpected resource or lease after transcode: %+v, %v", got, err)
+			}
+			if files, err := filepath.Glob(dst + ".tmp.*"); err != nil || len(files) != 0 {
+				t.Fatalf("leftover transcode files: %v, %v", files, err)
+			}
+			if codec == "avc1" {
+				if got.PlaybackStatus != model.PlaybackStatusReady || got.PlaybackObjectKey != "video.mp4" || probeVideoCodec(dst) != videoCodecH264 {
+					t.Fatalf("valid playback was not published: %+v", got)
+				}
+				return
+			}
+			if got.PlaybackStatus != model.PlaybackStatusFailed || got.PlaybackObjectKey != "" || !strings.Contains(got.PlaybackError, "H.264") {
+				t.Fatalf("invalid playback was not rejected: %+v", got)
+			}
+			if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid playback file was published: %v", err)
+			}
+		})
+	}
 }
 
 func TestPlaybackTerminalRetriesLookup(t *testing.T) {
