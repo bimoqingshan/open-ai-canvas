@@ -18,6 +18,24 @@ function videoNode(overrides: Partial<CanvasNodeData> = {}, metadata: CanvasNode
 }
 
 describe("canvas video node sizing", () => {
+    test("非默认的已保存视频框在恢复、首帧和原视频加载时都保持位置和尺寸", () => {
+        const saved = videoNode({ width: 240, height: 135, position: { x: 38, y: -120 } }, { videoPreview: { content: "p.png", width: 225, height: 400 } });
+        const nodes = [saved, videoNode({ width: 170, height: 300, metadata: { size: "16:9" } })];
+        expect(resetInterruptedGeneration(nodes)).toBe(nodes);
+        expect(fitVideoNodeToSource(saved, 225, 400)).toBe(saved);
+        expect(fitVideoNodeToSource(saved, 1080, 1920)).toBe(saved);
+        const horizontal = videoNode({}, { naturalWidth: 1920, naturalHeight: 800 });
+        expect(ensureMediaNodeMinimumSize(horizontal)).toBe(horizontal);
+    });
+
+    test("缺少视频框尺寸时按首帧恢复并保持左上角，重复加载不再改变排版", () => {
+        const node = videoNode({ width: 0, height: 0, position: { x: 55, y: -12 } }, { videoPreview: { content: "poster", width: 225, height: 400 } });
+        const restored = ensureMediaNodeMinimumSize(node);
+        expect(restored.position).toEqual(node.position);
+        expect(restored.width / restored.height).toBeCloseTo(9 / 16);
+        expect(ensureMediaNodeMinimumSize(restored)).toBe(restored);
+    });
+
     test("重新打开画布保留竖屏分镜、自由拉伸和锁定视频的尺寸及位置，包括空占位框", () => {
         for (const flag of ["manualSize", "freeResize", "locked"] as const) {
             const portrait = videoNode({ width: 270, height: 480, position: { x: 91, y: -20 } }, { [flag]: true, naturalWidth: 1080, naturalHeight: 1920 });

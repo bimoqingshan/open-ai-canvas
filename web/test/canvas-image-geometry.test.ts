@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { createImageUploadPlaceholder } from "../src/lib/canvas/canvas-file-upload";
 import { ensureMediaNodeMinimumSize, fitImageNodeSize, fitNodeSize, imageNodeSizeFromRatio, preserveImageNodeSize } from "../src/lib/canvas/canvas-node-size";
 import { commitCanvasGenerationResult } from "../src/lib/canvas/canvas-generation-result";
+import { resetInterruptedGeneration } from "../src/lib/canvas/canvas-project-generation";
 import { buildGenerationTaskNodeResult } from "../src/lib/canvas/canvas-generation-task-sync";
 import { apiClient } from "../src/services/api/request";
 import { clearResourceAccessCache } from "../src/services/api/resources";
@@ -12,6 +13,21 @@ const file = { name: "image.png", size: 100, type: "image/png" };
 const imageNode = (): CanvasNodeData => ({ id: "image", type: CanvasNodeType.Image, title: "图片", width: 300, height: 500, position: { x: 100, y: 50 }, metadata: { content: "/image.png", naturalWidth: 600, naturalHeight: 1000 } });
 
 describe("bounded image geometry", () => {
+    test("重开画布时保留没有手动标记的图片框和位置，包括不同于原图比例的排版", () => {
+        const nodes = [
+            { ...imageNode(), width: 128.5, height: 90 },
+            { ...imageNode(), width: 1080, height: 1600, metadata: { storageKey: "resource:large" } },
+        ];
+        expect(resetInterruptedGeneration(nodes)).toBe(nodes);
+        const placeholder = { ...imageNode(), title: "New Generation", metadata: { size: "9:16" } };
+        expect(resetInterruptedGeneration([placeholder])).toEqual([{ ...placeholder, title: "图片" }]);
+    });
+
+    test("无效图片框按素材尺寸恢复，保留左上角", () => {
+        const node = { ...imageNode(), width: 0, height: 0 };
+        expect(ensureMediaNodeMinimumSize(node)).toEqual({ ...node, ...fitImageNodeSize(600, 1000) });
+    });
+
     for (const [width, height] of [
         [1920, 1080],
         [900, 1600],

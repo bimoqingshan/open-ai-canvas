@@ -477,6 +477,28 @@ test("thumbnail 返回可信原图尺寸 2160x3840 时纠正 metadata 且不改�
     await view.unmount();
 });
 
+test("异步解码得到竖图原始尺寸时，已有横排图片框只补元数据", async () => {
+    nextAccessUrl = "https://cdn.example.com/thumb-portrait.png";
+    nextAccessVariant = "thumbnail";
+    nextAccessDimensions = { originalWidth: 900, originalHeight: 1600 };
+    imageDimensions.set(nextAccessUrl, { width: 288, height: 512 });
+    const saved = {
+        id: "img-layout",
+        type: CanvasNodeType.Image,
+        title: "图片",
+        position: { x: 21, y: -36 },
+        width: 204,
+        height: 116,
+        metadata: { storageKey: "resource:r-layout", content: "" },
+    };
+    const view = await mountImageNode(saved);
+    try {
+        expect(view.getNode()).toEqual({ ...saved, metadata: { ...saved.metadata, naturalWidth: 900, naturalHeight: 1600 } });
+    } finally {
+        await view.unmount();
+    }
+});
+
 test("thumbnail 缺失可信原图尺寸时不把 512 写入 metadata，保持未知", async () => {
     nextAccessUrl = "https://cdn.example.com/thumb-unknown.png";
     nextAccessVariant = "thumbnail";

@@ -1,5 +1,5 @@
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
-import { CanvasNodeType, isBuiltinCanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 export const MEDIA_NODE_MIN_SIZE = { width: 420, height: 236 } as const;
 export const VIDEO_NODE_MAX_SIZE = { width: 720, height: 520 } as const;
@@ -77,79 +77,45 @@ export function imageNodeSizeFromRatio(size: string, baseWidth = 720, baseHeight
     return nodeSizeFromRatio(size, baseWidth, baseHeight, true);
 }
 
-/** 视频节点比例与真实画面相差超过该比例时才重新适配；差得少的节点保持当前尺寸，避免重载时抖动。 */
-const VIDEO_RATIO_TOLERANCE = 0.02;
+export function hasMediaNodeSize(node: CanvasNodeData) {
+    return Number.isFinite(node.width) && node.width > 0 && Number.isFinite(node.height) && node.height > 0;
+}
 
-/**
- * 让视频节点跟随真实画面比例。
- *
- * 占位框按生成参数或默认 16:9 创建；上游没回宽高、比例写成 adaptive 等情况下，
- * 竖屏视频会被塞进横向盒子。这里用量到的画面尺寸（或首帧尺寸）校正，
- * 手动拉过、自由比例或锁定的节点保持不动。只看比例：首帧可能是缩小后的图，
- * 先放大到最大预览框再适配，得到的节点尺寸与原视频一致。
- */
 export function fitVideoNodeToSource(node: CanvasNodeData, sourceWidth?: number, sourceHeight?: number): CanvasNodeData {
-    if (node.type !== CanvasNodeType.Video) return node;
-    const metadata = node.metadata;
-    if (metadata?.manualSize || metadata?.freeResize || metadata?.locked) return node;
-    if (!sourceWidth || !sourceHeight || sourceWidth <= 1 || sourceHeight <= 1 || node.width <= 0 || node.height <= 0) return node;
-    const sourceRatio = sourceWidth / sourceHeight;
-    if (Math.abs(node.width / node.height - sourceRatio) / sourceRatio <= VIDEO_RATIO_TOLERANCE) return node;
+    if (node.type !== CanvasNodeType.Video || !sourceWidth || !sourceHeight || !Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth <= 1 || sourceHeight <= 1) return node;
+    const sized = hasMediaNodeSize(node);
+    if (sized) {
+        // 旧的竖屏视频可能只保存了默认横屏占位框。其他有效尺寸均视作已有排版。
+        const { width, height } = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+        const metadata = node.metadata;
+        if (node.width !== width || node.height !== height || sourceWidth >= sourceHeight || metadata?.manualSize || metadata?.freeResize || metadata?.locked) return node;
+    }
     const upscale = Math.max(1, VIDEO_NODE_MAX_SIZE.width / sourceWidth, VIDEO_NODE_MAX_SIZE.height / sourceHeight);
     const size = fitNodeSize(sourceWidth * upscale, sourceHeight * upscale, VIDEO_NODE_MAX_SIZE.width, VIDEO_NODE_MAX_SIZE.height);
     return {
         ...node,
-        width: size.width,
-        height: size.height,
-        position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 },
+        ...size,
+        position: sized ? { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 } : node.position,
     };
 }
 
 export function ensureMediaNodeMinimumSize(node: CanvasNodeData) {
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video) return node;
     const title = node.title === "New Generation" ? "图片" : node.title === "Video" ? "视频" : node.title;
+    const restored = title === node.title ? node : { ...node, title };
     const metadata = node.metadata;
-    // 已固定的尺寸不再套用素材比例、空占位比例或最小预览框。
-    if ((metadata?.manualSize || metadata?.freeResize || metadata?.locked) && (node.type === CanvasNodeType.Image || (node.width > 0 && node.height > 0))) return title === node.title ? node : { ...node, title };
-    if (node.type === CanvasNodeType.Image) {
-        const natural = metadata?.naturalWidth && metadata.naturalHeight ? (metadata.imageLayerMaterial ? fitImageMaterialNodeSize(metadata.naturalWidth, metadata.naturalHeight) : fitImageNodeSize(metadata.naturalWidth, metadata.naturalHeight)) : null;
-        const size = natural || (!metadata?.content && metadata?.size ? imageNodeSizeFromRatio(metadata.size) : null) || (node.width > 0 && node.height > 0 ? fitImageNodeSize(node.width, node.height) : NODE_DEFAULT_SIZE[CanvasNodeType.Image]);
-        if (size.width === node.width && size.height === node.height && title === node.title) return node;
-        return { ...node, title, width: size.width, height: size.height, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } };
+    const sized = hasMediaNodeSize(node);
+    if (sized && (node.type === CanvasNodeType.Image || (!metadata?.content && !metadata?.storageKey))) return restored;
+    const natural = metadata?.naturalWidth && metadata.naturalHeight ? { width: metadata.naturalWidth, height: metadata.naturalHeight } : null;
+    if (node.type === CanvasNodeType.Video) {
+        const source = natural ?? metadata?.videoPreview;
+        const fitted = fitVideoNodeToSource(restored, source?.width, source?.height);
+        if (sized || fitted !== restored) return fitted;
+        const defaults = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+        const { width, height } = nodeSizeFromRatio(metadata?.size || "", defaults.width, defaults.height) ?? defaults;
+        return { ...restored, width, height };
     }
-    // 已有内容的视频按记录过的真实画面（或首帧）比例校正，未激活播放的节点重载后也不会继续横着显示竖屏视频。
-    const source = metadata?.naturalWidth && metadata.naturalHeight ? { width: metadata.naturalWidth, height: metadata.naturalHeight } : { width: metadata?.videoPreview?.width, height: metadata?.videoPreview?.height };
-    const fittedVideo = metadata?.content || metadata?.storageKey ? fitVideoNodeToSource(node, source.width, source.height) : node;
-    let width = fittedVideo.width;
-    let height = fittedVideo.height;
-    const emptyStage = isBuiltinCanvasNodeType(node.type) ? NODE_DEFAULT_SIZE[node.type] : undefined;
-
-    // 如果未完成节点（生成中/失败/空节点）指定了目标比例（如 3:4, 9:16），按目标比例保持占位框尺寸，不能强制变成 16:9 横屏。
-    const targetSize = node.metadata?.size ? nodeSizeFromRatio(node.metadata.size, emptyStage?.width || 720, emptyStage?.height || 405) : null;
-    if (targetSize && !node.metadata?.content && !node.metadata?.freeResize && !node.metadata?.locked) {
-        width = targetSize.width;
-        height = targetSize.height;
-    } else {
-        const shouldPromoteEmptyStage = !node.metadata?.content && !node.metadata?.freeResize && !node.metadata?.locked && emptyStage !== undefined && (width <= 0 || height <= 0);
-        if (shouldPromoteEmptyStage) {
-            width = emptyStage.width;
-            height = emptyStage.height;
-        }
-    }
-    if (width < MEDIA_NODE_MIN_SIZE.width || height < MEDIA_NODE_MIN_SIZE.height) {
-        const scale = Math.max(1, MEDIA_NODE_MIN_SIZE.width / Math.max(1, width), MEDIA_NODE_MIN_SIZE.height / Math.max(1, height));
-        width *= scale;
-        height *= scale;
-    }
-    if (width === node.width && height === node.height && title === node.title) return node;
-    return {
-        ...node,
-        title,
-        position: {
-            x: node.position.x + node.width / 2 - width / 2,
-            y: node.position.y + node.height / 2 - height / 2,
-        },
-        width,
-        height,
-    };
+    const fit = metadata?.imageLayerMaterial ? fitImageMaterialNodeSize : fitImageNodeSize;
+    const { width, height } = (natural ? fit(natural.width, natural.height) : imageNodeSizeFromRatio(metadata?.size || "")) ?? NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+    return { ...restored, width, height };
 }

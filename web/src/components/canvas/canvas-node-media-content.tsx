@@ -25,7 +25,7 @@ import { bindCanvasVideoHoverPreview } from "@/lib/canvas/canvas-video-hover-pre
 import { resolveVideoMediaUrl } from "@/services/file-storage";
 import { hydrateCanvasVideoPreview } from "@/services/canvas-video-preview";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { fitImageMaterialNodeSize, fitImageNodeSize, fitVideoNodeToSource } from "@/lib/canvas/canvas-node-size";
+import { fitImageMaterialNodeSize, fitImageNodeSize, fitVideoNodeToSource, hasMediaNodeSize } from "@/lib/canvas/canvas-node-size";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { isCanvasImageActive, prepareCanvasImage, subscribeCanvasImageActivity } from "@/services/canvas-image-loader";
 import { useCachedResourceUrl } from "@/hooks/use-cached-resource-url";
@@ -584,16 +584,7 @@ export function ImageContent({
     const { updateMediaNode } = useCanvasNodeActions();
     const measuredSizeRef = useRef<{ width: number; height: number } | null>(null);
 
-    /**
-     * 让节点跟随图片真实比例。
-     *
-     * 上传接口的 width/height 是可选的（services/api/resources.ts），拿不到时节点会落到
-     * 默认的横向比例，竖图就被放进一个宽盒子、两侧留黑。这里在图片解码后量真实尺寸并校正。
-     *
-     * 判据是「用户有没有手动定过尺寸」，**不是**「有没有量过尺寸」——后者会让所有已经
-     * 存过 naturalWidth 的旧节点永远得不到修正（第一版就是这么写的，所以没生效）。
-     * 手动拉过（manualSize）或自由比例（freeResize）的节点只补记尺寸、不动宽高。
-     */
+    // 原图像素用于导出和工具计算。解码时仅为尚无有效尺寸的节点补显示框。
     const fitToImage = (element: HTMLImageElement, sourceSize?: { width?: number; height?: number; allowDecodedFallback?: boolean }) => {
         // LibTV 已提供原图尺寸和节点尺寸；960px 缩略图不能反向覆盖这些数据。
         if (importedFromLibTV) return;
@@ -609,19 +600,15 @@ export function ImageContent({
             const metadata = current.metadata;
             if (metadata?.storageKey !== node.metadata?.storageKey || metadata?.content !== node.metadata?.content) return current;
             const needsMetadata = metadata?.naturalWidth !== naturalWidth || metadata?.naturalHeight !== naturalHeight;
-            // 已经按原图比例排版的节点要保留显示大小，允许整数像素取整。
-            const matchesRatio = current.width > 0 && current.height > 0 && Math.abs(current.width * naturalHeight - current.height * naturalWidth) <= Math.max(naturalWidth, naturalHeight);
-            if (matchesRatio || metadata?.freeResize || metadata?.manualSize || metadata?.locked) {
+            if (hasMediaNodeSize(current)) {
                 return needsMetadata ? { ...current, metadata: { ...metadata, naturalWidth, naturalHeight } } : current;
             }
             // 独立素材使用有界预览框；解码回调不能重新把细长文字放大成超宽节点。
             const materialPreview = metadata?.imageLayerMaterial || (metadata?.isBatchRoot && batchPreviewNodes?.some((child) => child.metadata?.imageLayerMaterial));
             const size = materialPreview ? fitImageMaterialNodeSize(naturalWidth, naturalHeight) : fitImageNodeSize(naturalWidth, naturalHeight);
-            const needsResize = Math.abs(size.width - current.width) >= 1 || Math.abs(size.height - current.height) >= 1;
-            if (!needsMetadata && !needsResize) return current;
             return {
                 ...current,
-                ...(needsResize ? size : {}),
+                ...size,
                 metadata: needsMetadata ? { ...metadata, naturalWidth, naturalHeight } : metadata,
             };
         });
