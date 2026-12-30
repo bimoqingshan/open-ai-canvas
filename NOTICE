@@ -71,7 +71,8 @@ Selected post-change upstream references for this integration
 Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
 51e5f98ea (dependency ordering for fan and ring layouts),
 934669839 (resource lookup, provider error handling, payments, plugin retries, video playback,
-task admission and results, Ark asset response fields, generation modes,
+task admission and results, video recovery lease release logging,
+Ark asset response fields, generation modes,
 official asset resource ownership, prompt template variables, style and
 video inputs, RunningHub media bindings and multiple outputs, voice metadata,
 provider failure messages, deletion retry intervals, offload retry tests, lesson proposal validation,

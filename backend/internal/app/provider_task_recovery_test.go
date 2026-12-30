@@ -319,6 +319,42 @@ func TestMarkBillingUncertainHandlesRefundedAndRejectsSettled(t *testing.T) {
 	}
 }
 
+func TestAdminRecoverVideoByURLLogsLeaseReleaseFailure(t *testing.T) {
+	allowLoopbackProviderTest(t)
+	svc, db := newMediaRecoveryTestService(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("not a video"))
+	}))
+	defer server.Close()
+
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	task := model.Task{ID: "failed-video", UserID: "video-owner", Type: "canvas_video", Status: model.TaskStatusFailed}
+	apiLog := model.ApiCallLog{ID: "video-log", UserID: task.UserID, TaskID: task.ID, Capability: "video"}
+	for _, rec := range []any{admin, &task, &apiLog} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec(`CREATE TRIGGER fail_recovery_release BEFORE UPDATE OF lease_owner ON tasks
+		WHEN OLD.lease_owner LIKE 'manual-recovery:%' AND NEW.lease_owner = ''
+		BEGIN SELECT RAISE(ABORT, 'release failed'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := svc.AdminRecoverVideoByURL(context.Background(), admin, apiLog.ID, server.URL, "")
+	if err == nil || !strings.Contains(err.Error(), "不是视频文件") {
+		t.Fatalf("expected the original video error, got %v", err)
+	}
+	var entry model.TaskLog
+	if err := db.Where("task_id = ? AND user_id = ? AND level = ? AND message = ?", task.ID, task.UserID, "error", "人工转存租约释放失败").First(&entry).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(entry.Payload, "release failed") {
+		t.Fatalf("missing release failure in task log: %q", entry.Payload)
+	}
+}
+
 func TestAdminRecoverVideoByURLBlocksMediaDeliveryWhenBillingRestoreFails(t *testing.T) {
 	allowLoopbackProviderTest(t)
 	svc, db := newMediaRecoveryTestService(t)

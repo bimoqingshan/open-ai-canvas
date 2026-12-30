@@ -157,7 +157,11 @@ func (s *Service) AdminRecoverVideoByURL(ctx context.Context, actor *model.User,
 		return nil, err
 	}
 	task.LeaseOwner = owner
-	defer func() { _ = s.repo.ReleaseTaskProviderRecovery(task.ID, owner) }()
+	defer func() {
+		if releaseErr := s.repo.ReleaseTaskProviderRecovery(task.ID, owner); releaseErr != nil {
+			_ = s.log(task.UserID, task.ID, "error", "人工转存租约释放失败", releaseErr.Error())
+		}
+	}()
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return nil, err
