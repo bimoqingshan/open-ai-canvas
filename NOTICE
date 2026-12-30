@@ -35,6 +35,14 @@ Selected post-change upstream references for this integration
   Asset and plugin categories               1b98973f0, b20123dfe
   S3 storage bindings                       c785d9bd0
   New API video delivery and MartLLM Chat   e36a31013, 449f3f1a4
+  CLI and MCP media prompts                  0b19b862d
+  Admin search and payment navigation        f3abdfec5, 6af28a9c3
+  Canvas node search and keyboard controls   e92840941
+  Compact workbench assistant                80cc8bbb0
+  Mobile navigation focus                    4085fda77
+  Settings navigation                        5aecc1ebc
+  Creation drafts and canvas handoff         c62d6d0c0, 588c4d3c7
+  Task references during asset deletion      a343082c4
 
 Additional pre-change upstream sources include 934669839 (provider error handling,
 payments, plugin retries, video playback, task results, drama and Agent

@@ -5,8 +5,80 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 任务查询、视频回填与创作选项
+
+- `backend/internal/app/service.go` 和 `backend/internal/canvas/canvas_share.go` 区分记录不存在与读取异常。对应入口在 `backend/internal/handler/routes.go` 和 `canvas_share.go`。前端轮询见 `web/src/services/api/task-center.ts`。
+- `backend/internal/app/video_transcode.go` 负责转码完成后的租约检查、文件替换和状态写入。启动回填通过 `backend/internal/repository/repository_storage_resources.go` 的 `PlaybackPendingVideosAfter` 按创建时间和 ID 翻页。
+- `web/src/lib/canvas/canvas-viewport.ts` 定义手动缩放范围和图片取景上限。`web/src/pages/canvas/use-canvas-keyboard.ts` 处理长按重复事件、浏览器粘贴和专注模式退出顺序。
+- `web/src/stores/use-asset-store.ts` 恢复素材后迁移旧图片，复用 `web/src/services/user-data-sync-media.ts` 的上传逻辑。Eagle 下载使用 `web/src/services/api/eagle.ts` 中绑定当前会话的请求，进度与空状态见 `web/src/pages/plugins/eagle.tsx`。
+- `web/src/pages/projects/create.tsx` 和 `studio/batch-settings.tsx` 共用 `step-settings.tsx` 的 `DramaVideoStrategyFields`，段落是否等待参考图或生成首帧由 `backend/internal/app/drama_segment_video.go` 判断。
+
+## 画布整理、同步恢复与助手运行详情
+
+- `web/src/services/user-data-sync.ts` 在重放前解析待同步记录，通过 `preserveSyncRecovery` 保存损坏原文。`web/src/lib/canvas/canvas-node-size.ts` 负责恢复视频节点尺寸。
+- `web/src/lib/canvas/canvas-layout.ts` 的 `planCanvasAutoArrange` 负责批次归组、选区范围和障碍物。交互互斥在 `web/src/pages/canvas/project.tsx` 判断，整理和还原由同目录的 `use-canvas-node-operations.ts` 提交，`use-canvas-viewport-controller.ts` 执行取景。
+- `web/src/router.tsx` 将后台路由交给 `web/src/pages/admin/admin-page-loader.ts` 注册。后台菜单、面包屑及搜索结果复用同一懒加载组件。
+- `backend/internal/app/cloud_agent_memory_document_write.go` 与 `backend/internal/repository/agent_memory_document.go` 按运行识别重复写入。`backend/internal/app/cloud_agent_event_store.go`、`cloud_agent_runtime_scheduler.go` 负责运行详情事件分页和错误返回。
+- `backend/internal/app/drama_actions.go` 将视频状态更新与造型删除放在同一事务内。`backend/internal/repository/repository_drama.go` 解析镜头和剧情段中的引用。`backend/internal/app/task_media_fallback.go` 与 `resource_offload_worker.go` 共用补传错误脱敏逻辑。
+
+## 生成前检查、画布取景与工作台工具
+
+- `backend/internal/app/drama_media_retry.go` 和 `drama_fallback.go` 共用渠道失败分类。电商实际生成在 `app/ecommerce_agent.go` 复用 `app/task_storage_admission.go`，`handler/ecommerce_agent.go` 处理流式错误。
+- `web/src/pages/canvas/use-canvas-viewport-controller.ts` 协调手动定位、助手跟随与批量结果取景。`web/src/lib/canvas/canvas-viewport.ts` 计算图片视口，`web/src/components/canvas/canvas-context-menu.tsx` 管理菜单的画布坐标和键盘焦点。
+- `backend/internal/repository/cloud_agent.go` 校验历史事件时保留 JSON 数字类型，允许等价数值写法，拒绝把数字改成字符串。`web/src/pages/admin/workbench-tools/workbench-tools-page.tsx` 按地址中的 `view` 切换生成工具和解析配置。
+
+## 团队文本、短剧版本和画布显示
+
+- 团队文本素材在 `web/src/pages/create/index.tsx` 限定查询类型并刷新正文。素材可选条件在 `creation-library.ts`，按钮与附件限制在 `creation-workspace.tsx`。
+- `backend/internal/app/cloud_agent_drama_edit.go` 从章节详情取得版本，审批时用同一版本提交。`drama_editing.go` 核对版本，`backend/internal/repository/repository_drama.go` 在写入时再次匹配。`drama_service.go` 按仍可生成的段落统计待放行集，`drama_next_action.go` 生成下一步提示。
+- `web/src/pages/canvas/use-canvas-render-model.ts` 提供节点文档顺序和优先展示的节点。`use-canvas-progressive-node-mount.ts` 分帧恢复媒体控件，`canvas-project-world-layers.tsx` 负责绘制顺序和表格连线高亮。`web/src/components/canvas/canvas-mention-menu.tsx` 将候选图片加载错误交给预览缓存处理。
+- `backend/internal/repository/task_resource_references.go` 解析任务素材引用，`backend/internal/app/resource_deletion_worker.go` 推进回填游标。`backend/internal/repository/ark_portrait.go` 区分素材缺失与内容损坏。`backend/internal/app/provider_text_agent.go` 按声明的协议写入一次思考参数。
+
+## 素材占用、工作流和结构化分镜
+
+- `backend/internal/app/resource_delete.go` 收集删除占用来源，`backend/internal/repository/resource_reference.go` 在删除事务内复查任务。任务索引和待回填文档由 `task_resource_references.go` 一起读取。自动孤儿资源清理仍检查全部任务引用。
+- `backend/internal/app/workflow_provider.go` 和 `workflow_provider_outputs.go` 分别处理 RunningHub 提交与轮询，`workflow_provider_values.go` 解析随机范围。`task_timeline.go` 使用渲染模块的 FFmpeg 路径处理转写音频。
+- `backend/internal/app/drama_orchestrator.go` 按工序选择结构化输出，`provider_text.go` 映射 Chat Completions 的 `response_format` 和 Responses 的 `text.format`。插件已有格式优先，格式被拒不会触发额外的格式降级请求。分镜数组解析及模板展开见 `backend/internal/production/json_repair.go`、`parse.go` 和 `assets.go`。
+
+## 生成校验、作业恢复和支付告警
+
+- 图片能力和分层参数由 `backend/internal/app/model_capability_validate.go`、`provider_image.go` 校验。创建任务和报价的系统模型选择见 `task_creation.go`。
+- 短剧作业在 `backend/internal/app/drama_orchestrator.go` 核对状态与绑定任务，失败时在同一事务内更新仍对应的目标。参考素材检查见 `drama_reference_controls.go`。
+- `backend/internal/repository/payment.go` 按已记录的次数更新重试。第 20 次失败写入成功时，`backend/internal/app/payment_worker.go` 记录 `payment notification retry limit reached`，可按 `queue=notification`、`queue=referral` 和订单号定位。关单失败后若恢复状态也失败，检查同一订单的恢复错误日志。未新增外部通知渠道。
+
+## 画布连线、短剧派单和模型目录
+
+- `web/src/lib/canvas/canvas-connection-hit.ts` 筛选可连接的端口。`web/src/pages/canvas/use-canvas-connection-controller.ts` 处理吸附预览、浮层和丢失抬起事件的收尾。`web/src/lib/canvas/canvas-project-domain.ts` 计算节点边缘与中心对齐。
+- `web/src/pages/projects/studio/fallback-model-settings.tsx` 供批产和完整制作设置共用。`backend/internal/app/drama_models.go` 校验指定项，`drama_fallback.go` 按请求检查能力与价格，`drama_job_recovery.go` 重新核对手动重绘的候选及确认信息。
+- `backend/internal/app/drama_types.go` 严格读取设置，`drama_orchestrator.go` 处理损坏配置和参考图预演，`drama_service.go` 区分剧本作业缺失与读取失败。`backend/internal/repository/repository_drama.go` 按版本和当前视频状态进行条件更新。
+- `backend/internal/app/task_creation.go` 在样片引用替换后读取最终参考资源。`model_group_order.go` 区分公开与管理读取，同一事务写入排序和审计。`web/src/pages/admin/channels/all-channel-models-panel.tsx` 处理后台读取错误及重试。
+
+## 画布素材、短剧恢复和对账
+
+- `web/src/components/canvas/canvas-workspace-node-list-panel.tsx` 负责筛选、排序和虚拟列表。`canvas-workspace-asset-panel.tsx` 控制在线来源、个人缓存和权限状态。`web/src/lib/canvas/asset-insert-payloads.ts` 统一转换角色卡和音频等素材。
+- `web/src/components/layout/app-top-nav.tsx` 决定模型引导的显示形式。`web/src/pages/settings/index.tsx` 定位当前导航项。
+- `backend/internal/production/parse.go` 解析分集并记录漏章提示。`backend/internal/app/drama_orchestrator.go` 在规划后复查暂停状态。`drama_job_recovery.go` 生成恢复选项并复核来源、版本和预算，`web/src/pages/projects/studio/job-detail.tsx` 负责二次确认和刷新作业。
+- `web/src/services/user-data-sync.ts` 在首次生成前同步新画布。`backend/internal/app/project.go` 校验任务归属，`backend/internal/repository/resource_transfer.go` 按批量更新实际返回的素材 ID 定位失败项。
+- `backend/internal/model/model_sku.go` 解析价格档条件。`backend/internal/app/payment_reconciliation.go` 按批查找已入账且缺少返佣记录的订单，`referral.go` 判定是否可补发，`payment_export.go` 处理复核筛选和导出。
+
+## 导航、素材和后台统计
+
+- `web/src/components/layout/app-top-nav.tsx` 和 `workspace-sidebar-nav.tsx` 管理移动端侧栏的入口焦点。`workspace-wallet-modal.tsx` 与 `workspace-wallet-topup.tsx` 共用页签键盘操作。
+- `web/src/pages/assets/index.tsx` 判断当前页可选范围，`asset-library-cards.tsx` 展示选中状态。`web/src/pages/plugins/eagle.tsx` 负责清空搜索和原文件下载。
+- `backend/internal/repository/official_asset_recommendations.go` 按读取时的状态和更新时间保存审核或重提结果。`repository_shots_workflows.go` 的 `UpdateWorkflowProgress` 在同一事务内核对各项更新的影响行数。
+- `backend/payment-plugins/alipay.go` 和 `xunhupay.go` 校验查单终态金额。分发包由 `plugin-packages/build-packages.sh --payments-only` 构建。
+- `backend/internal/repository/analytics_aggregate.go` 用 SQL 统计请求、活跃用户和耗时分位。`backend/internal/app/analytics.go` 合并任务与活动记录，并用必要的日志明细完成计费去重和失败分类。
+
 ## 画布切换、视频与模型
 
+- `web/src/lib/canvas/canvas-connection-selection.ts` 按选框的画布坐标查询连线空间索引，命中检测和绘制共用 `canvas-connection-geometry.ts`。`canvas-viewport-idle.ts` 与 `web/src/components/canvas/canvas-viewport.tsx` 管理滚轮预览提交时机。
+- `backend/internal/app/drama_orchestrator.go` 判断分集是否占用制作窗口，与 `drama_segment_video.go` 共用参考图排队条件。选段完成后仍需满足审阅要求。
+- `bindDramaRunningTask` 在派单事务内校验分镜与角色版本。失败作业通过 `drama_billing.go` 的 `taskSettlement` 一次判定费用和重发资格，`drama_error_ux.go` 仅处理待办提示。
+- `backend/internal/app/canvas_transfer_import.go` 和 `canvas_transfer_commit.go` 共用 `checkCanvasTransferCapacity`。CLI 与 MCP 在 `external_cli_canvas_drama.go` 同步媒体提示词。
+- `web/src/components/canvas/use-canvas-interaction-preferences.ts` 按账号保存交互偏好。`canvas-node-prompt-references.tsx` 复用行内素材的原图预览。
+- `web/src/components/canvas/` 下的 `canvas-create-menu.tsx` 处理节点筛选和键盘导航，`use-reference-reorder.ts` 管理参考图拖动手势，`canvas-mini-map.tsx` 区分点按与拖动。世界引擎与在线剪辑共用 `CanvasFullscreenLayer`。
+- `web/src/services/user-data-sync.ts` 在采用远端冲突素材前等待恢复副本持久化。`canvas-agent-launcher.tsx` 将窄屏创作页的临时展开状态与桌面偏好分开。
+- `web/src/pages/tasks/tasks-page.css` 处理窄屏任务布局。后台快捷键在 `web/src/pages/admin/components/admin-global-search.tsx` 注册，`web/src/pages/admin/payments/payments-page.tsx` 从查询参数读取支付页签。
 - `web/src/pages/canvas/use-canvas-connection-controller.ts` 结束端口连线，`use-canvas-selection-controller.ts` 按网格吸附后的位移筛选辅助线。
 - `web/src/lib/canvas/canvas-render-session.ts` 采集交互帧，`canvas-render-motion.ts` 计算绘制预算。`web/src/components/canvas/canvas-leafer-graphics-layer.tsx` 调整两层画布像素比，`web/src/pages/canvas/use-canvas-progressive-node-mount.ts` 根据挂载耗时调节批次。
 - `backend/internal/app/resource_access.go` 根据实际可用的播放文件匹配缓存标签。`drama_orchestrator.go` 取消过期改写，`backend/internal/repository/drama_page_edit.go` 和 `repository_drama.go` 在写入时核对版本。`repository_projects.go` 在删除章节和解除画布归属前检查相关任务或助手状态。
@@ -270,7 +342,7 @@ description: 从产品功能快速定位主要代码入口
 | 单一行为策略 | `internal/prompts/agent-system-policy.md` 为 v17 运行资源；`prompts/agent_policy.go` 只 embed 此文件，并派生媒体标识；`app/cloud_agent_policy.go` 编译能力、权限等事实。独立媒体策略文件已移除，`prompts/AGENTS.md` 仅是维护约定，不拼入模型输入 |
 | 长期记忆文件 | `app/cloud_agent_memory_document.go` 负责条目校验、快照文本、首次创建与旧经验导入；`cloud_agent_memory_document_write.go` 执行 `memory_update` 的整批操作（auto 直接生效、review 写待确认）；`cloud_agent_memory_document_api.go` 提供读取、保存、模式、修订、撤销与确认；`cloud_agent_tools_memory.go` 是工具处理器；`repository/agent_memory_document.go` 做 revision CAS 和修订裁剪；`handler/agent_memory_document.go` 接线。表结构见数据库 Schema 76 |
 | 技能自动发现与市场推荐 | `app/cloud_agent_skill_catalog.go` 冻结本轮技能范围，生成有预算的目录与技能提示；`skills/skills_agent.go` / `repository/skills_agent.go` 读目录行、使用方式与读取次数；`skills/skills_recommendations.go` + `seed/recommendations.json` 是行业推荐；`app/cloud_agent_tools_memory.go` 内的 `skill_market_search` / `skill_recommend` 只返回候选和发出安装卡片事件 |
-| 旧版经验（保留） | `app/cloud_agent_lessons.go`、`cloud_agent_memory_compact.go`、`cloud_agent_memory_proposal*.go`、`repository/agent_lesson.go` 等保留读写、导出和手动压缩接口；Agent 不再注入或写入，压缩调度不再启动，计划后续移除 |
+| 旧版经验（保留） | `app/cloud_agent_lessons.go` 和 `repository/agent_lesson.go` 按用户分批扫描，供全量导出和导入去重使用。`cloud_agent_memory_compact.go` 和 `cloud_agent_memory_proposal*.go` 处理手动、周期压缩及提案审批。Agent 不再注入或直接写入旧经验 |
 | 前端记忆与技能 | `web/src/pages/settings/agent-memory-pane.tsx` 管理记忆文件、模式和修订；`services/api/agent-memory.ts` 是调用面；聊天里的记忆与安装卡片在 `components/canvas/canvas-cloud-agent-memory-cards.tsx`；行业推荐弹窗在 `components/skills/skill-recommendations-modal.tsx`；管理员只读查看在 `pages/admin/components/agent-memory-documents-panel.tsx` |
 | 回复选项卡片与停靠 | `web/src/lib/canvas/agent-reply-options.ts` 识别回复末尾的编号选项，`components/canvas/canvas-agent-reply-options.tsx` 渲染卡片（`ask_user` 单选共用）；`lib/canvas/agent-panel-dock.ts`、`components/canvas/use-agent-panel-dock.ts` 管理右侧停靠，`layouts/user-layout.tsx` 为停靠面板让出宽度 |
 | 画布逐步撤销 | `app/cloud_agent_mutation.go` 生成有界快照及撤销凭据，`cloud_agent_canvas_events.go` 写 `canvas_updated.undo`，`cloud_agent_undo.go` 校验最新变更/哈希并幂等撤销；前端 `lib/canvas/agent-canvas-undo.ts` 与聊天卡片按凭据中的原运行和画布提交 |

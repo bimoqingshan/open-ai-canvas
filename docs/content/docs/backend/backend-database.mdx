@@ -64,7 +64,9 @@ SQLite、PostgreSQL 使用同一主迁移。升级前暂停旧版本的账务写
 
 版本 132 `task_resource_references` 新增任务素材引用表，以 `(task_id, resource_id, role)` 唯一标记任务输入和产物引用，并按资源 ID 建索引。任务入队、重试、切线和结果写入在同一事务更新引用。SQLite → PostgreSQL 迁移先复制任务及索引状态，再复制引用记录。
 
-升级后，后台按小批次回填旧任务。清理在同一查询中读取已回填任务的索引和待回填任务的最新 JSON。旧写入入口修改任务输入或结果时，数据库将其标记为待回填。受保护的删除事务在锁定资源后再次检查任务引用。团队素材的 `assetId` 和其他业务来源继续执行各自的校验。
+升级后，后台按小批次回填旧任务。清理在同一查询中读取已回填任务的索引和待回填任务的最新 JSON。旧写入入口修改任务输入或结果时，数据库将其标记为待回填。素材删除在锁定资源后复查当前任务状态，已成功、失败、取消的任务不再占用输入或产物。团队任务文档中的 `assetId` 使用同一状态规则。孤儿资源清理仍保留所有任务引用，此调整无需重新回填或迁移。
+
+任务输入或结果无法解析且不是合法的独立资源地址时，本次写入会回滚，不会用空索引覆盖已有记录。批量回填会报告出错的任务和字段，保留其未索引状态并继续处理其余记录。修复原文后可在下一轮回填。已经标为完成的历史索引不会自动重建。
 
 ## 发现广场与模板复刻（Schema 129）
 
@@ -84,6 +86,7 @@ SQLite、PostgreSQL 使用同一主迁移。升级前暂停旧版本的账务写
 
 - `resources` 与 `resource_objects` 新增 `playback_lease_owner`、`playback_lease_expires_at`，用于视频播放转码的多实例租约认领、续租与按过期时间安全回收，避免启动时误重置其他存活实例正在进行的转码任务。
 - `resource_offload_jobs` 新增 `local_owner`，将本地落盘后的对象存储离线补传任务绑定到持有本地文件的实例，并按 `(status, local_owner, next_attempt_at)` 建立索引。
+- `resource_offload_jobs.last_error` 在首次创建补传任务及后续重试时先隐藏上游地址，再截断错误文本。补传目标配置保持原值，历史错误不回填。
 - 补齐 `tasks`、`api_call_logs`、`credit_transactions`、`billing_orders`、`payment_orders`、`resources`、`resource_objects`、`canvas_snapshot_resources`、`cloud_agent_runs`、`cloud_agent_events`、`cloud_agent_approvals`、`cloud_agent_resource_leases`、`drama_shots` 等表的高频查询、分析游标扫描与清理关联索引。
 
 ## 数据库定时备份（Schema 134）
@@ -503,11 +506,11 @@ SQLite 写事务与 PostgreSQL 行锁串行化同一对话的修订检查；读�
 | 表 / 列 | 用途 | 关键边界 |
 | --- | --- | --- |
 | `agent_memory_documents` | 每个用户一份长期记忆文件：`entries_json`（条目数组，每条含 `id`、`section`（`user` 关于用户 / `notes` 工作笔记）、`text`、`source`、`originRunId` 和时间）、`next_entry_seq`、`revision`、`hash`、`char_count`、`mode`（`auto` / `review` / `off`）、`capacity`（默认 5000 字） | 主键 `user_id`；写入按 `revision` CAS；条目 ID 由单调序号生成，删除后不复用；单条最多 400 字、全文最多 80 条；正文只是参考数据，不授予工具、预算或审批权限 |
-| `agent_memory_document_revisions` | 每次修改的前后快照：`actor`（`agent` / `user` / `restore` / `seed`）、`status`（`applied` / `pending` / `rejected`）、`run_id`、`call_id`、`summary`、`ops_json`、`before_json` / `after_json`、`decided_at`、`restored_at` | `(user_id, created_at)` 复合索引；同一工具调用的 `call_id` 重放时返回已有结果，不重复写入；每个用户只保留最近 100 条已结束的修订，待确认修订不裁剪且最多 20 条 |
+| `agent_memory_document_revisions` | 每次修改的前后快照：`actor`（`agent` / `user` / `restore` / `seed`）、`status`（`applied` / `pending` / `rejected`）、`run_id`、`call_id`、`summary`、`ops_json`、`before_json` / `after_json`、`decided_at`、`restored_at` | `(user_id, created_at)` 复合索引；按 `(user_id, run_id, call_id)` 识别重放。同一轮次重复调用返回已有结果，跨轮次复用调用编号可独立写入。每个用户只保留最近 100 条已结束的修订，待确认修订不裁剪且最多 20 条 |
 | `user_skill_states.agent_mode` | `auto`（默认，空串视同）或 `manual` | `manual` 不进 Agent 的自动发现目录，只在用户点名或为对话固定时可用 |
 | `user_skill_states.agent_use_count` / `agent_last_used_at` | Agent 成功读取该技能文件的次数与最近时间 | 只用于预算不够时决定目录里谁先列出，不是效果评分 |
 
-第一次读取某用户的记忆文件（打开设置或 Agent 运行）时创建文档，并把该用户已批准的旧版 `agent_lessons` 导入为一次 `seed` 修订，用户可以撤销。旧表、导出接口和管理员巡查暂时保留，Agent 不再读写；旧版压缩调度不再启动。
+第一次读取某用户的记忆文件（打开设置或 Agent 运行）时创建文档，并把该用户已批准的旧版 `agent_lessons` 导入为一次 `seed` 修订，用户可以撤销。旧表、导出接口和管理员巡查暂时保留，Agent 不再直接读写旧经验。旧经验压缩只处理旧表中的条目。
 
 ## 用户分组与多币种计价（Schema 75）
 
@@ -716,7 +719,9 @@ Schema 45 新增 `upload_reservations`：`id`、`user_id`、`size`、`day`、`ex
 
 资源变为 ready 与删除对应预留在同一事务中提交；普通资源上传及生成结果的容量提交也使用同一锁，并计入分片预留。沿用 `UserStoredFileBytes` 的 ready 物理对象去重口径，不改变容量配置。跨 UTC 日期完成时重新预留当天日额度并释放原日额度，失败则整体回滚。
 
-预留有效期 90 分钟。失败或会话删除时释放原日额度；再次创建该账号会话时清理已到期预留。进程重启不批量删除其他实例的预留。分片文件与路由会话仍在本机，需要粘性路由；崩溃后的残片需要部署侧临时目录清理策略，未增加跨实例文件恢复或启动时全局清扫。
+同一归属方使用原上传标识重建会话，匹配已就绪且大小相同的资源时写入零字节预留。该记录只占用一个并发名额，不能用于发布新资源。
+
+分片会话预留有效期 90 分钟。失败或会话删除时释放原日额度。创建上传会话或检查媒体生成任务的容量时，在归属方的上传锁内删除过期预留，并退回预留当日的用量。进程重启不批量删除其他实例的预留。分片文件与路由会话仍在本机，需要粘性路由。崩溃后的残片需要部署侧临时目录清理策略。
 
 ## 更新公告配置
 
@@ -774,7 +779,7 @@ Schema 45 新增 `upload_reservations`：`id`、`user_id`、`size`、`day`、`ex
 | `agent_profiles` | 保存用户、项目和画布层的 Agent 常驻偏好、哈希和独立 revision | `(user_id, scope, project_id, canvas_id)` 唯一；归属由 service 校验，写入使用 revision CAS；正文不能授权新能力 |
 | `agent_memory_documents` / `agent_memory_document_revisions` | 用户长期记忆文件及其修订（Schema 76） | 见本页首节；每轮开始时冻结快照，以带来源的 user 数据消息注入，不进 system |
 | `agent_lessons` | 旧版用户经验（Schema 16/58） | Agent 已不再注入、召回或写入；首次打开记忆文件时已批准条目导入为可撤销修订；表与导出、管理员巡查暂留，计划后续移除 |
-| `agent_memory_settings` | 旧版经验的压缩周期、文本模型、最近任务/提案及轮转游标 | 压缩调度已不再启动；手动压缩接口仍按原提案审批合同工作，计划随旧经验一起移除 |
+| `agent_memory_settings` | 旧版经验的压缩周期、文本模型、最近任务/提案及轮转游标 | 周期调度先读取 `last_compact_at` 为空的账号，再按时间升序取其余账号。手动与周期压缩均沿用提案审批流程 |
 
 `ddcat` 版本 112 `cloud_agent_history_archives` 为终态 Agent 运行增加 gzip 冷归档、压缩标记和归档时间，并补齐缺少的账号热历史用量。已有对话和已记录的用量保留。升级后，用测试账号发送一条消息，确认收到回复，重新打开对话后仍可读取，再删除该测试对话。
 
@@ -967,6 +972,8 @@ docker compose -f docker-compose.deploy.yml up -d backend web
 | `channel_model_price_tiers` | 保存系统模型按规格匹配的上游 SKU 与价格 | 价格档与渠道模型同事务保存；未启用或未完成定价的规格不进入普通用户目录。档位 `provider_model_key` 非空时优先于渠道模型上游键发往供应商；管理端修改模型级上游 ID 时，与旧值相同的档位键自动级联跟随，其余显式 SKU 保持不变 |
 | `logical_models` | 保存逻辑模型的名称、Logo、能力类型和归档状态 | 不再作为创作端模型选择目录的数据源；既有任务与供应线路仍通过 revision 和 route 关联；`code` 仅在 `archived_at IS NULL` 的活动记录中唯一 |
 
+规格价格档沿用 `channel_model_price_tiers.selector_json`。旧版空值、`null` 和空对象仍按原规则处理。升级时若无法解析条件，迁移会停止并报告价格档 ID。请按该档原有规格修正数据后重试，避免把损坏的条件清空为通用价格。此校验不新增表、字段或迁移版本。
+
 schema v27 为 `channel_model_price_tiers` 和 `billing_orders` 添加 `cost_configured`（非空、默认 false）及 `cost_unit_price_microcredits`、`cost_input_token_price_microcredits`、`cost_output_token_price_microcredits`、`cost_cached_token_price_microcredits`（非空整数、默认 0）。账单另外保存 `cost_billing_mode`（默认空字符串）、`cost_quantity`、`cost_video_formula_tokens`（默认 0），构成下单时不可变成本快照。请求日志成本从内部账单快照计算，非持久字段 `creditCostMicrocredits` 仅供管理端投影；旧订单不反查新价格，不回填假零成本。已有售价、余额和结算金额不变。
 
 部署需前后端与 schema v27 一起升级；关闭自动迁移时执行 `migrate-schema up`、`migrate-schema verify`。迁移只新增列，不删除旧数据，可重复校验；没有降级迁移，回滚使用匹配的数据库备份和程序版本，旧程序不记录成本快照。
@@ -1032,7 +1039,7 @@ Schema 版本 126 为 `banner_announcements` 增加 `custom_color`。仅 `notice
 
 账号文件容量上限为全局基础容量加生效扩容（见“存储空间套餐”）。已用容量只统计 `ready` 资源，并按 Provider、Endpoint、Bucket、ObjectKey 对同一物理对象去重。上传中或失败记录不占用已存储容量。后台每小时检查资源生命周期：超过 1 小时的 `pending/failed` 记录，以及超过 24 小时仍没有任何素材、画布、任务或其他业务引用的 `ready` 记录，会在再次校验引用后删除数据库记录并写入 `resource_deletion_jobs`，由幂等 Worker 清理物理对象。
 
-素材状态为 `archived` 时进入回收站。后台按“资源与请求策略”中的 `recycleBinRetentionDays` 定期扫描过期项；`0` 表示永久保留。自动清理与用户手动彻底删除复用同一 service 引用校验和 `resource_deletion_jobs` Outbox，仍被画布、项目、任务或其他业务记录引用的素材不会被删除。
+素材状态为 `archived` 时进入回收站。后台按“资源与请求策略”中的 `recycleBinRetentionDays` 定期扫描过期项，`0` 表示永久保留。自动清理与手动彻底删除复用素材引用校验和 `resource_deletion_jobs` Outbox。未结束的任务仍占用输入及产物，个人空间中仅被旧画布或其历史快照引用的过期素材可以清理。
 
 ## 画布生成工具
 

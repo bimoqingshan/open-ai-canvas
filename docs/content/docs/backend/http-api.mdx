@@ -5,7 +5,41 @@ description: 信封、错误码与 OpenAPI
 
 # HTTP API 合同
 
+## 任务详情与画布分享的读取错误
+
+- `GET /api/tasks/{id}` 及团队工作区的同名路由在当前空间找不到任务时返回 404。查询失败时返回 500，前端在原轮询次数和超时限制内继续查询同一个任务，不重新提交生成请求。
+- `GET /api/canvas-projects/{id}/share` 在本人画布未分享、已关闭或已过期时返回 200 和 `data.share.enabled=false`。画布不存在或不属于当前用户时返回 404。读取画布、查询分享记录或解析分享状态失败时返回 500。
+
+## 删除短剧角色造型
+
+- `DELETE /api/dramas/{id}/looks/{lookId}` 清除镜头中的造型引用，剧情段内的造型引用回退到主角色。传入 `restyleSegments=true` 时同步标记受影响的视频过期，`data.affectedSegments` 返回标记数量。
+- 命中的镜头或剧情段引用数据无法解析时返回 HTTP 500。本次删除、引用替换、视频版本与成片状态的修改一并回滚。
+
+## 电商 Agent 生成前的存储检查
+
+- `POST /api/agent/generate` 的存储预检失败返回 HTTP 403 和 `code=40301`。文件容量已满时 `reason=storage_capacity_exceeded`，其他存储配额不足时 `reason=quota_exceeded`。
+- `POST /api/agent/generate/stream` 已开启事件流后保留 HTTP 200，通过最后一条 `message` 返回错误。此时 `data.done` 和 `data.error` 均为 `true`，`data.code` 分别为 `STORAGE_CAPACITY_EXCEEDED` 或 `QUOTA_EXCEEDED`，`answer` 提供用户提示。
+
+## 图片参数和短剧参考素材
+
+- 创建图片任务时，指定的 `config.count` 须为模型支持范围内的正整数。分层请求的 `layering.layerCount` 应在能力范围内，与显式传入的 `capabilityOptions.layerCount` 一致。省略 `layerDescriptions` 或按层数提供全空字符串可自动规划。指定时按背景到前景逐层填写，每层最多 80 个字符。参数不符会在预扣前拒绝。
+- 系统模型不存在或已停用时提示更换模型，读取失败或配置损坏按服务错误处理。短剧手动添加和快捷编辑参考素材时，图片失效、无权使用或参考设定不存在返回 400，存储读取故障按服务错误处理。
+
+## 短剧备用模型、参考素材和模型目录
+
+`PATCH /api/dramas/:id/settings` 的 `settings.fallbackModels` 可分别指定 `text`、`image`、`video`。每项填 `logicalModelId` 或完整的 `channelId` 和 `modelKey`。提交完整设置时省略某项即清除相应偏好。保存作品时检查当前用户可用的目录，视频还检查画幅与衔接方式。自动切换需开启 `autoFallbackModel`，沿用重试上限、原请求约束和报价上限。手动重绘按新候选重新报价，旧确认不能复用。
+
+作品设置无法解析时，制作摘要通过 `pauseReason` 和 `nextAction.action=blocked` 提示修复，停止新派单。分集详情仅在没有记录时省略 `scriptJob`，查询失败会返回错误。
+
+创建普通任务时，`referenceImages`、`referenceVideos` 和 `referenceAudios` 中使用 `storageKey=resource:资源ID` 的引用按当前空间校验。资源不可用时在计费前拒绝。服务端按资源记录覆盖文件大小、时长及已知尺寸，缺少媒体类型时补齐。按秒和视频 token 计费仍使用实测结果。
+
+模型一级目录排序配置损坏时，公开目录使用默认顺序并记录告警。`GET /api/admin/model-group-order` 返回 500，`PUT /api/admin/model-group-order` 返回 409 并保留原记录。正常保存时，排序和管理审计同时提交或回滚。
+
 ## 工作台与项目编辑冲突
+
+助手通过 `drama_chapter_read` 读取单章详情后，调用 `drama_chapter_update` 时须原样带回 `chapter.expectedUpdatedAt`。缺少版本的旧申请需重新读取并发起审批。等待审批期间如有修改，批准操作可以正常记录，但写入工具会返回冲突并报告 `tool_failed`，不覆盖新内容。
+
+创建或重试任务携带非空 `projectId` 时，服务端会核实画布或项目是否仍然有效。指定对象不存在或已无法访问时返回 404，不预留积分。电商项目仍按独立项目表核实。无项目的任务和已解除关联的历史任务可以保留空 ID。
 
 管理员调用 `PATCH /api/admin/workbench/tools/:id` 保存工具时，工具和每条已有预设分别传入打开编辑器时读取的 `version`，请求字段为 `expectedVersion`。新建预设无需携带版本。单独更新预设的 `PATCH /api/admin/workbench/tools/:id/presets/:presetId` 也支持此字段。
 
@@ -48,6 +82,10 @@ description: 信封、错误码与 OpenAPI
 | `GET /linghua/community/my-works` | 返回本人投稿和审核状态。个人中心的发布列表显示通过审核的作品。 |
 
 游客提交个人操作返回 401，未公开作品或当前不可用的创作过程返回 404。个人活动列表隐藏已下架的作品和失效的创作过程。
+## 灵画 CLI 与 MCP 画布节点
+
+`PATCH /api/linghua/cli/canvases/:id/nodes/:nodeId` 和 MCP 工具 `linghua_update_canvas_node` 更新图片、视频或音频节点时，传入的 `prompt` 会同步到编辑框及已有生成配置。省略该字段保留原值，传入空字符串清空提示词。仅修改提示词会保留模型参数和参考素材。
+
 ## 画布双模式迁移
 
 个人接口位于 `/api/canvas-transfers`，团队接口位于 `/api/teams/:teamId/workspace/canvas-transfers`。均要求登录；团队仅拥有者可操作，普通成员、非成员及离队用户不可操作，平台管理员身份不替代团队权限。业务响应沿用统一信封，下载接口直接返回 ZIP。
@@ -64,6 +102,8 @@ description: 信封、错误码与 OpenAPI
 | `POST /imports/:id/commit` | 校验包状态、目标 revision、权限、配额及全部文件后原子提交；重试返回同一结果 |
 | `PATCH /imports/:id/target` | `{canvasId, revision}`；用户明确重试时确认原目标的新版本，不允许更换目标 |
 | `POST /imports/:id/cancel` | 释放未完成会话预留；提交已完成则返回成功结果 |
+
+站内包准备和两种包的提交都在接收空间的存储锁内核对容量。已存文件按对象去重，另计有效上传预留和本机正在复刻的文件预留。合计达到上限时，当前事务回滚，返回 HTTP 403 和 `reason=transfer_quota_exceeded`。
 
 清单采用 `format=pixelshort.canvas-transfer`、`schemaVersion=1`。internal 只包含本站实例身份和专用领取凭证，不包含源账号登录信息；portable 包含 `transfer.json` 和声明的文件。领取凭证只能在本实例登录接口提交，不放进 URL。缺失文件、受限个人音色、私有供应商资产、个人 OSS 轻量复用会阻止迁移。目标冲突使用 `transfer_target_conflict`，额度不足使用 `transfer_quota_exceeded`，过期或关闭使用 `transfer_expired`，实例不匹配使用 `transfer_instance_mismatch`。
 
@@ -106,6 +146,8 @@ description: 信封、错误码与 OpenAPI
 任务状态为 `queued/exporting/uploading/succeeded/failed/cancelled/interrupted`。成功生成本地文件后，远端任务继续上传。手动任务在受理时冻结存储目的地，自动任务在执行时冻结。下载和清理按该任务记录的位置执行。恢复流程、密钥保全及负载边界见[后端数据库](/docs/backend/backend-database#数据库定时备份schema-134)。
 
 ## 短剧批产流水线
+
+失败作业详情可能返回 `recovery`，包含动作 `action`、源任务 `sourceTaskId`、展示模型 `modelLabel`、预计冻结的微积分 `reservedMicrocredits` 和确认标识 `token`。客户端须先显示模型、冻结金额和计费提示。用户确认后将 `action`、`sourceTaskId`、`token` 和 `confirmCharge: true` 提交到该作业的 `recover` 路由。动作 `repair_json` 仅整理已有输出，`redraw_image` 选择兼容的备用模型重绘画幅不符的参考图。服务端复核当前作业、源结果、模型和预算。收到 409 时刷新详情后重新确认，不自动重试。
 
 制作设置增加两个可选布尔字段，缺省均为关闭。`strictCastReferences` 使依赖生成失败的主角参考图的段等待。`keyframeFirst` 优先生成单独计费的开场图，段预演的 `request.keyframeFirst` 标识本段适用。开场图沿用视频作业 ID，单独建立 `canvas_image` 任务和结算记录，实际视频仍由 `canvas_video` 提交。
 
@@ -196,6 +238,8 @@ description: 信封、错误码与 OpenAPI
 首次创建管理员账号同样遵循已配置的验证方式；未配置时默认关闭。配置极验前请先在[极验控制台](https://auth.geetest.com/)创建第四代验证应用，按控制台要求完成站点设置，再将验证 ID 与密钥填入本站后台。对接流程见[官方快捷集成指南](https://docs.geetest.com/gt4/quick_integration_guide)。
 
 ## 官方素材扩展
+
+`PATCH /api/admin/official-asset-recommendations/:id/review` 审核和 `POST /api/official-asset-recommendations/:id/resubmit` 重提时，服务端会检查本次读取后推荐记录的状态和更新时间是否变化。若发生并发修改，返回 HTTP 409，请刷新详情后重新核对。审核通过时，推荐记录、官方素材和资源引用在同一事务中保存。
 
 用户浏览和详情使用 `/api/official-assets`，画布通过 `/api/official-assets/:id/reference` 获取引用；管理员管理使用 `/api/admin/official-assets`，发布、下架为对应资源的 PATCH 操作。推荐提交、详情和审核由官方素材推荐路由提供，保留登录及管理员鉴权。角色引用不自动创建个人素材副本。
 
@@ -554,7 +598,11 @@ handle 放错端点、格式错误或行 ID 不存在时，工具错误回执提
 
 ## 分片上传配额
 
-`POST /resources/uploads` 在接收分片前预留整个文件的日额度和账号容量。文件大小必须严格小于 `resourceUploadMB`；同一账号最多 32 个未到期会话，跨后端实例共同计数。未满足配额的请求不会创建分片目录。分片和完成请求按会话串行执行；会话过期或已完成返回 404，重新创建会话后可整传重试。
+`POST /resources/uploads` 在接收分片前为新文件预留日额度和账号容量。普通文件大小必须严格小于 `resourceUploadMB`，同一账号最多 32 个未到期会话，跨后端实例共同计数。未满足配额的请求不会创建分片目录。
+
+分片和完成请求在同一会话内串行执行。完成响应丢失时，可先带原 `idempotencyKey` 或 `X-Idempotency-Key` 重试完成请求。会话已失效且找不到对应的就绪资源时返回 404。
+
+若用原上传标识重建会话，同一归属方已有就绪资源且大小一致时，只占用并发名额，不再预扣文件容量和日额度。重传完成时仍校验文件类型、媒体格式与大小。原资源被删除或失效后，需要重新创建有足额预留的会话。
 
 写入通用 S3 或 S3 兼容存储时，超过 50 MiB 的暂存视频由服务端并发分片写入对象存储。`POST /resources/uploads/:id/complete` 在存储写入成功后返回资源。
 
@@ -727,7 +775,9 @@ CANVAS_BACKEND_DATA_DIR=/明确的数据目录 ./migrate-schema repair-canvas-re
 
 ## 素材彻底删除
 
-`DELETE /assets/:id` 表示用户确认后的彻底删除，不依赖服务端当前记录是否已经同步为 `archived`。接口仍校验登录用户和素材归属，但不会因画布、任务、项目或历史快照仍有引用而拒绝；事务会删除素材及对应历史资源索引，并通过删除 Outbox 清理未被其他素材复用的物理对象。其他素材共享的同一物理对象继续保留。移入回收站仍通过素材写入接口把状态更新为 `archived`，不能用 DELETE 代替可恢复归档。
+`DELETE /assets/:id` 表示用户确认后的彻底删除。个人空间无需等待服务端同步为 `archived`，旧画布、项目和画布历史快照里的链接可能随之失效。团队空间校验所有者权限、归档状态及业务引用。移入回收站仍通过素材写入接口把状态更新为 `archived`。
+
+单条和批量删除都按当前任务状态检查占用。成功、失败或取消的任务保留历史输入、结果和计费记录，允许删除仅被这些历史任务引用的素材。排队、运行及未知状态仍阻止删除，重试重新入队后恢复保护。个人空间的任务占用返回 400，团队空间预检发现占用返回 409 和 `team_asset_referenced`。已删除的输入在重试时可能需要重新选择。
 
 素材页及素材选择器的批量彻底删除、清空回收站统一调用 `POST /assets/batch-delete`，请求体直接为 JSON 数组（不是 `{ ids: [...] }`）：
 
@@ -1006,6 +1056,8 @@ Token 报价的 `estimated` 为 `true`，`quantity` 是预留 Token 数。`inten
 
 前端先把未确认请求和请求基线写入账号隔离的本地 journal，再发 HTTP 请求。journal 保存已确认基线、原始请求、请求生成时的本地投影和创建时间；刷新后只重放原请求，随后把请求之后的新编辑按新的基线生成下一批 operations。服务端返回完整画布时，客户端只合并仍未确认的本地 mutations，视口仍属于本地视图状态，不进入远端 operations。
 
+客户端若无法解析待同步记录，会先将完整原文和保存时间写入该账号的本地恢复索引，键前缀为 `yingce:canvas-recovery:journal-corrupt:`。备份成功后才重置队列，不重放解析成功的部分。备份或旧记录修复写入失败时保留原记录并报告失败。此流程不增加云端接口。
+
 打开画布时，旧浏览器缓存与云端更新按会话原基线合并，再同时更新编辑器与缓存。不能先把最新云端版本设为基线、再直接提交旧缓存，否则其他设备或 Agent 新增而缓存中没有的节点会被误判为删除。已落盘的明确删除请求仍按原 journal 重放。operations 明确返回字段冲突后，客户端读取最新基线，保留当前本地编辑的字段，合入云端无关变化，再以新 mutationId 提交；响应未知时仍重放原 ID/body。已删除对象不复活，旧任务观察值不能覆盖云端的新任务绑定及较新结果。对于没有可验证内容哈希、又与云端不同的旧缓存，合并前在当前账号的 localforage 中保存最多三份恢复副本（`yingce:canvas-unverified-recovery:<canvasId>`）；副本落盘失败时不替换本地内容、不发送推导删除。
 
 云端 Agent、媒体生成终态回写、世界引擎、创作提交以及 LibTV/TapNow 导入都复用同一 operations 服务。Agent 事件中的 `canvasPatch` 只是一种有界通知；过大、删除或无法完整表达的变更使用 `requiresRefresh: true`，客户端重新读取后按未确认请求继续重放。用户界面不提供版本记录、加载云端版、覆盖云端或手动重试入口，不弹出同步报错；失败请求由后台自动重放，未确认时不显示已同步。同账号同输入框并发输入按共同基线的文字增删合并；租约只约束服务端写入，客户端保持可编辑，每批保存确认后释放凭据供另一端接手。存在未确认请求时，先重放 receipt，再合入后续输入，避免响应丢失后重复插入本机文字。
@@ -1108,6 +1160,7 @@ operations 的结构化配额在提交事务内实时统计账号的素材/画�
 - `GET /agent/skills/usage` 需要有效登录身份，只聚合当前用户最近最多 200 次 Agent 运行的日志；返回技能启用次数、检索命中、成功/失败读取、总纲/卡片读取和最多 5 条最常读卡片路径，不返回技能正文。损坏的日志会返回错误而非静默给出不完整统计。
 - 运行详情的事件**分页**：事件全量在 `cloud_agent_event_records`（append-only，主键 `run_id` + `sequence`），运行详情默认只返回**尾部一窗**（最新 40 条），并同时给出四个位置字段：`eventSeqBase`（本次返回的首条事件之前已入库的条数，不变量是 `events[i].seq == eventSeqBase + i + 1`）、`eventCount`（该轮次累计事件条数）、`latestSeq`（本次返回的最后一条序号，可直接作为下次 `sinceSeq`）、`eventsTruncated`（还有更早的记录没随本次返回）。不返回事件时 `eventsTruncated` 为 false，`eventSeqBase` 退回内存窗口在整条日志里的偏移。
 - 运行详情查询参数：`?sinceSeq=<seq>` 只返回该序号**之后**的事件（增量 / 断线重连，单次最多 500 条，按 seq 升序）；`?eventLimit=<n>` 覆盖默认页大小，取值 1–500，大于窗口时由服务端从事件表往前补页。两个参数都必须是整数，越界或非法返回 400；游标追平或越界时返回空 `events` 而不是报错。读取一律走 `(run_id, sequence)` 的 keyset 分页（`sequence > ? ORDER BY sequence LIMIT ?`），不用 offset，也不会为这些字段载入整条日志。升级前把事件放在 `state_json` 里的旧轮次在事件表中没有行，读取回退到内存窗口，行为与升级前一致。
+- 运行中轮次通过 `fromStart=true`、`sinceSeq` 或较大窗口回读持久化事件时，读取失败会返回 HTTP 500，避免客户端误以为已追平。事件表正常返回空且事件保存在旧版状态中的轮次，仍使用内存窗口。SSE 的事件协议不变。
 - 首次通过取消接口取消运行时记录一次 `run_cancelled` 事件，`source: user_request` 表示来自用户取消 API，并携带当时的 `activeTaskId` / `mediaTaskId`；此事件表示取消请求已接收，关联任务最终状态以任务查询及收尾状态为准。运行记录损坏或超限时优先保证取消和后台收尾，事件无法保存会记录服务端告警；旧导出日志不能据此追溯取消发起来源。
 - `GET /agent/runs/:id/events` 返回 `agent_event` 和紧凑的 `run_snapshot`。首次连接默认从最近一窗开始。重连用 `?after=` 或 `Last-Event-ID` 传最后收到的事件序号，仍在零游标时传 `Last-Event-ID: 0` 即可从首条恢复。服务端按执行修订连续读取热表或归档，追平后发送快照，空闲时发送心跳。后台收尾期间继续发送带 `cleanupPending` 的快照，收尾完成并追平当前事件后才结束流。已核实的旧检查点前缀截断返回 HTTP 410 和 `details.earliestSeq`。事件页读取失败时可从最后收到的序号重连。
 - `generation_task_created` 携带 `canvasId`、`nodeId`、`taskId`、`title`、`mode`、`referenceNodeIds`。草稿、提交、画布工具写入，以及媒体成功 / 失败 / 取消的真实节点变更，均在画布写入与运行检查点的同一事务持久化 `canvas_updated`。节点已删除或换任务时不伪造更新；`run_failed` 本身不代表节点媒体任务失败。
@@ -1188,6 +1241,8 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 ### 支付对账筛选及 CSV 导出
 
+已入账且账单匹配的积分充值订单，只有邀请关系、推广规则和推广人资格可追溯到入账时才自动补发漏发的返佣，结果记为 `recovered`。无法核实的记录记为 `referral_review`，计入异常。明细和 CSV 都支持 `result=referral_review`，可根据明细说明复核。
+
 `GET /api/admin/payments/reconciliations` 支持 `providerId`、`status`（`running` / `completed` / `failed`）、`from`、`to`（账单日期，包含起止日）、`page`、`pageSize`。任务有 `billImportedAt` 时表示本次账单已导入，可结合 `status` 判断是否仍有待核对明细。`GET /api/admin/payments/reconciliations/:id/items` 支持 `result`、`page`、`pageSize`。`result=abnormal` 选出已识别的差异，`unchecked` 单独筛选待核对项，未指定或 `all` 表示全部。具体结果还支持 `invalid_bill_record`、`matched`、`recovered`、`local_order_not_found`、`provider_record_missing`、`amount_mismatch`、`trade_no_mismatch`、`credit_failed`。
 
 三个只读导出接口均在 service 校验管理员权限，返回 `text/csv; charset=utf-8` 附件，设置 `Cache-Control: no-store`。导出复用列表筛选条件，不受 `page`、`pageSize` 影响：
@@ -1231,7 +1286,7 @@ Agent 已不再注入、召回或写入下列经验条目，记忆设置页只�
 | --- | --- |
 | `GET/POST /api/agent/memories` | 按状态读取 / 手工添加；状态含 `pending/approved/rejected/expired`，新增正文按受控字段校验 |
 | `PATCH/DELETE /api/agent/memories/:id` | 编辑 / 删除自己的条目；`POST .../:id/decide` 的 `{ decision: "approve" \| "reject" }` 决定待审经验是否以后可用 |
-| `GET /api/agent/memories/export`、`POST /api/agent/memories/import` | `kind=agent-memories` 的个人记忆 JSON；一次导入最多 200 条，仍校验内容与归属 |
+| `GET /api/agent/memories/export`、`POST /api/agent/memories/import` | 导出当前用户全部状态的旧版经验，格式为 `kind=agent-memories` 的单份 JSON。导入时与本人全部待审及已批准的经验、同批新增经验去重，单批最多 200 条，已批准总量上限为 300 条 |
 | `GET/PATCH /api/agent/memories/settings` | 读取压缩设置或更新 `compactInterval: off/daily/weekly/monthly` 与受管文本模型 |
 | `POST /api/agent/memories/compact` | 按文本模型计费生成压缩提案，返回设置视图的 `taskId/proposalId/lastStatus/summary`；模型完成不直接改删记忆 |
 | `GET /api/agent/memories/proposals?limit=30` | 返回 `{ proposals }`；每项含 `id/status/version/taskId?/summary/changes/createdAt/decidedAt?`，change 含 `kind`、全部 `before` 和拟保留的 `after` |
@@ -1245,7 +1300,7 @@ Agent 已不再注入、召回或写入下列经验条目，记忆设置页只�
 
 旧条目返回可选 `originRunId`、`evidence: [{ sequence, callId?, tool }]`。`hits`、`injected` 是旧版召回与注入计数，Agent 下线旧工具后不再增长，也不证明经验带来了成功。
 
-压缩任务为 `canvas_text`、`operation=agent_memory_compact`，每批最多 80 条并受 48 KiB 输入预算限制，只能手动触发；周期调度已不再启动。生成的是待审批提案，`memoryProposalId`、任务 ID 与生成中提案版本绑定，重复或迟到回调不覆盖已决定提案或新任务。提案结构和来源字段由 Schema 58 持久化。
+压缩任务为 `canvas_text`、`operation=agent_memory_compact`，每批最多 80 条并受 48 KiB 输入预算限制。支持手动触发。启用周期压缩的账号中，调度器优先检查从未压缩过的账号，再按上次压缩时间从早到晚检查。生成的是待审批提案，`memoryProposalId`、任务 ID 与生成中提案版本绑定，重复或迟到回调不覆盖已决定提案或新任务。提案结构和来源字段由 Schema 58 持久化。
 
 ## 管理员查看 Agent 记忆
 
@@ -1505,6 +1560,7 @@ JSON 文件由制作设置页读写。导入后生成属于接收方的新 ID �
 | --- | --- |
 | `GET /dramas/:id/jobs?limit` | 调度工作（类型、状态、错误、实际花费、重试次数、入队/开始/结束时间）。优先返回仍活跃的作业。`cancelable` 表示当前可撤出队列。 |
 | `GET /dramas/:id/jobs/:jobId` | 单项工作详情：历次提交（最新在前），每次含任务状态、模型、请求参数白名单（尺寸、时长、是否同步生成声音等，不含渠道配置）、提示词、错误、花费与产出资源；只限作品所有者 |
+| `POST /dramas/:id/jobs/:jobId/recover` | 作品所有者确认一次额外调用，返回更新后的作业。原请求记录和作品暂停状态保留。参数见「短剧批产流水线」。 |
 | `POST /dramas/:id/jobs/:jobId/cancel` | 作品所有者可撤出尚未派发的作业，或已绑定但仍在下游队列且未向上游提交的生成任务。撤出后释放关联任务冻结的积分，返回 `status=canceled` 的作业并保留历史。作业已离开队列时返回 409 `drama_job_not_cancelable`。 |
 | `GET /dramas/:id/episodes/:episodeId` | 单集详情：镜头脚本、剧情段、改编来源章节、进行中的工作与 `scriptJob`。有镜头且原文章节不与其他集共用时附 `dialogueCheck`。`sourceLines` 按原文出现次数计数，`missingCount` 和 `missing` 给出按顺序及明确说话人未匹配的句数和前 30 句。核对忽略标点与空白，支持角色别名及同一说话人的跨镜拆句。原分镜无法核对时 `issue` 说明原因。每个剧情段含 `videoPrompt`（生效内容，手动改写优先）、`generated`、`custom`、`promptStatus`、`videoStatus`、`videoResourceId`、`tailFrameResourceId`、`videoModel`、`promptJob` / `videoJob`，以及 `request`：生成本段视频时实际发送的生成方式 `operation`、秒数、模型上限、作品画幅 `aspectRatio` 与实际画面参数（`size` 或 `resolution`，见“剧情段视频画面”）、是否同步生成声音 `generateAudio`、首帧（`firstFrameResourceId`，上一段未生成时 `firstFramePending=true`）、参考图列表（编号、类型、名称、资源、是否随请求发送）、追加在提示词开头的 `header` 与限制说明 `warning`（模型不支持参考图生视频、退到文生视频时写明“只按文字设定”；给不出作品画幅时写明原因）；与提交时同一函数计算 |
 | `POST /dramas/:id/episodes` | 新增一集 `{ title, text, sourceFormat, anchorEpisodeId?, position? }`：原文直接成为新的一集（≤ 1.2 万字），已有集的内容不受影响。不传 `anchorEpisodeId` 时追加到末尾；传了按 `position`（`before` / `after`）插到那一集之前或之后，后续集号顺延，新原文插到锚点集章节的前后，之后的章节与造型默认适用章节号一起后移。标题留空时取“第 N 集”，集号顺延时仍是默认标题的集与以“第 N 集”开头的作业标签一起改号。仍有章节等待分集规划、`position` 无效时返回 400，锚点集不存在返回 404。插入期间持有调度循环的作品租约，最多等 10 秒，拿不到返回 409。已完成的作品回到制作中，暂停中的保持暂停。返回新集详情 |
@@ -1535,7 +1591,7 @@ JSON 文件由制作设置页读写。导入后生成属于接收方的新 ID �
 | `PUT /dramas/:id/episodes/:episodeId/segments/:index/video` | 把精修画布上的视频采用为剧情段当前视频：`{ resourceId, taskId?, cascade, expectedRevision? }`。资源必须属于当前用户且是已就绪的视频；`expectedRevision` 与段版本不符返回 409 `drama_segment_changed`。写入在一个事务里完成：新增版本记录、按段版本 CAS 改写视频并递增版本（调度中在途的生成结果因版本不符只进版本库，不覆盖采用的视频），取消本段排队中的重新生成，已有成片标记过期，已完成或正在合成的集退回视频阶段。默认只换本段；`cascade=true` 时后续已有视频的段重新排队生成（首帧换成新视频的尾帧），并按 `start` 的校验恢复制作，被拒原因放在 `resumeError`。写入后在请求内抽尾帧并按实际时长校准 `videoSeconds`，失败时段标记 failed 并写明原因（`videoError`），超时由调度循环补做（`tailPending`）。返回 `{ adopted, unchanged?, requeued, paused, tailPending?, tailError?, videoError?, videoSeconds?, resumeError? }` |
 | `GET /dramas/:id/chapters` | 原著目录 `{ chapters }`：全部章节（含预留章节）的 `id`、`title`、`position`、`wordCount`，`reserved=true` 表示尚未加入制作，`episodeNumber` 是使用这一章的第一集；不含原文。摘要里的 `production.chapterCount` / `wordCount` 只统计已加入制作的章节，`reservedChapterCount` / `reservedWordCount` 统计预留章节 |
 | `POST /dramas/:id/chapters/produce` | `{ chapterIds, chaptersPerEpisode? }` 把预留章节加入制作：按章节顺序每 1–12 章建成一集（不传沿用作品的按章分集设置，没有则每章一集；不相邻的章节不合并），集号接在现有分集之后，规划游标推到已加入制作的章节数，返回 `{ episodeIds }`。章节已在制作中、单章超过 1.2 万字、合并后单集超过 4 万字或仍有章节在分集规划时返回 400。已完成的作品回到制作中，暂停中的保持暂停；新章节里出现的角色、道具与场景在写剧本时即时建档 |
-| `GET /dramas/:id/chapters/:chapterId` · `PATCH …` | 读取单章原文 / 修改原文 `{ title?, text? }`（不能超过 1.2 万字与原字数中的较大值）；已写好的剧本不自动重写，需再调用 `rescript` |
+| `GET /dramas/:id/chapters/:chapterId` · `PATCH …` | 读取单章原文或修改 `{ title?, text?, expectedUpdatedAt? }`。将读取到的 `chapter.updatedAt` 原样传给 `expectedUpdatedAt` 可防止覆盖其他修改。版本过期返回 409，需重新读取并核对。原文不能超过 1.2 万字与原字数中的较大值。已写好的剧本需另行调用 `rescript` 才会重写。 |
 | `POST /dramas/:id/episodes/:episodeId/jianying-draft` | 导出剪映专业版草稿，表单字段 `draftRoot`（用户本机剪映草稿目录的绝对路径，macOS 或 Windows 格式，≤ 400 字）与 `captions=1`（附带台词字幕轨）。校验通过后流式返回 ZIP（`application/zip`，`zip.Store`），校验失败返回标准业务信封。包内唯一顶层目录即草稿文件夹，含 `draft_content.json` 与内容相同的 `draft_info.json`、`draft_meta_info.json`、`materials/` 下按段顺序排列的段视频、首段尾帧转成的 `draft_cover.jpg`、`台词字幕.srt` 与 `导入说明.txt`。素材按 `draftRoot/草稿名/materials/…` 写成绝对路径，解压到该目录后剪映可直接打开。主轨按各段视频记录的正片时长相接，缺省按素材时长。素材文件保留全长，字幕按镜头时长占比排入主轨范围。只导出 ready 或 stale 且有视频资源的段，其余写进导入说明。无可用视频时返回 400。 |
 | `POST /dramas/:id/asset-package` | 打包资产：表单字段 `episodeId`（可重复，最多 500，只能是已拆出分镜的集）、`media=1`（设定参考图、角色声音样本、段视频与成片）、`prompts=1`（`设定/设定提示词.md` 与每集 `提示词.md`，并写入清单的提示词字段），两者至少一项。全剧设定总会打包。根目录 `资产清单.json` 的 `format` 为 `yingce.drama-asset-package`、`version` 为 1，记录作品名与画幅、设定（类型、名称、别名、外观、简介、造型名、文件路径、参考图提示词）、所选各集的剧情段（段号、标题、秒数、视频路径、生效提示词）与镜头。合计超过 8 GB 返回 400。导入在浏览器完成：读取清单与图片后调用现有的设定参考图、设定、镜头与剧情段接口写入当前作品，不新增导入接口。 |
 
