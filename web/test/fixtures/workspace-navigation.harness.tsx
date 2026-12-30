@@ -41,6 +41,7 @@ const initialFeatures = useUserStore.getState().features;
 const { useCanvasStore, withCanvasStorePersistenceSuppressed } = await import("@/stores/canvas/use-canvas-store");
 const { WorkspaceCommandPalette } = await import("@/components/layout/workspace-command-palette");
 const { default: CanvasPage } = await import("@/pages/canvas");
+const { default: TasksPage } = await import("@/pages/tasks");
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 let router: ReturnType<typeof createMemoryRouter>;
@@ -85,6 +86,7 @@ async function render(initialEntries: string[]) {
         [
             { path: "/create", element: <Search /> },
             { path: "/ecommerce", element: <Search /> },
+            { path: "/tasks", element: <TasksPage /> },
             { path: "/teams/:id/create", element: <Search /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <p>编辑器</p> },
@@ -193,6 +195,36 @@ test("功能关闭、用户未恢复或退出时不展示电商快捷入口", as
     expect(resultTitles()).toHaveLength(3);
     await act(async () => useUserStore.setState({ user: null }));
     expect(resultTitles()).toEqual([]);
+});
+
+test("创作历史网格与详情保留超长模型全名，整卡悬停也能查看提示词", async () => {
+    useUserStore.setState({ user: searchUser, features: { ...initialFeatures, shortDramaEnabled: false } });
+    const model = "StudioWorkflow-" + "LongModelName".repeat(16);
+    const createdAt = "2026-11-27T02:00:00.000Z";
+    const task = { id: "long-name", type: "video_text_to_video", status: "succeeded", prompt: "测试长名称", attempts: 1, provider: "runninghub", model, createdAt, updatedAt: createdAt };
+    apiClient.defaults.adapter = async (config) => {
+        const data = config.url === "/tasks" ? { tasks: [task] } : config.url === "/tasks/long-name" ? task : config.url === "/tasks/long-name/logs" ? [] : undefined;
+        if (!data) throw new Error(`Unexpected request ${config.url}`);
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data, msg: "" } };
+    };
+    const preference = "task-center-view." + searchUser.id;
+    localStorage.setItem(preference, "grid");
+    try {
+        await render(["/tasks"]);
+        const meta = host.querySelector(".task-center-card-meta")!;
+        expect(meta.querySelector("span")?.title).toBe(model);
+        expect(meta.querySelector("time")?.dateTime).toBe(createdAt);
+        const hit = host.querySelector<HTMLButtonElement>(".task-center-card-hit")!;
+        expect(hit.title).toContain(model);
+        expect(hit.title).toContain(task.prompt);
+        await act(async () => hit.click());
+        const heading = document.querySelector<HTMLElement>(".task-detail-sub .task-detail-model")!;
+        expect(heading.title).toBe(model);
+        expect(heading.textContent).toBe(model);
+        expect(document.querySelector(".task-detail-side dd[title='" + model + "']")).not.toBeNull();
+    } finally {
+        localStorage.removeItem(preference);
+    }
 });
 
 test("工作台搜索优先匹配可用场景的内置别名，不请求封面，回车直达改名后的图片场景", async () => {

@@ -286,7 +286,8 @@
     color: var(--user-border-strong);
 }
 
-.task-center-row-model {
+.task-center-row-model,
+.task-detail-model {
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
@@ -665,8 +666,13 @@
 }
 
 .task-center-card-meta > span {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.task-center-card-meta > time {
+    flex: none;
 }
 
 .task-center-card-note {

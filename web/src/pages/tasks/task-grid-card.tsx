@@ -23,6 +23,8 @@ export const TaskGridCard = memo(function TaskGridCard({ task, effectiveConfig, 
     const stageLabel = generationTaskStageLabel(task);
     const showsProgress = generationTaskShowsProgress(task);
     const failureDetail = failed ? taskDistinctFailureDetail(task) : "";
+    const showStage = active && !showsProgress;
+    const modelLabel = failureDetail || showStage ? "" : formatModelName(effectiveConfig, task);
     const Icon = taskKindIcon(task);
     return (
         <article className="product-collection-card task-center-card" data-tone={taskTone(task)}>
@@ -68,17 +70,17 @@ export const TaskGridCard = memo(function TaskGridCard({ task, effectiveConfig, 
                     <p className="task-center-card-error" title={failureDetail}>
                         {failureDetail}
                     </p>
-                ) : active && !showsProgress ? (
+                ) : showStage ? (
                     <p className="task-center-card-note">{stageLabel}</p>
                 ) : (
                     <p className="task-center-card-meta">
-                        <span>{formatModelName(effectiveConfig, task)}</span>
+                        <span title={modelLabel}>{modelLabel}</span>
                         <TaskDate value={task.createdAt} />
                     </p>
                 )}
             </div>
-            {/* 整卡点击区铺在封面和正文之上；重试按钮叠在它上层，两个按钮互不嵌套。 */}
-            <button type="button" className="task-center-card-hit" title={task.prompt} aria-label={task.prompt || t("library.tasks.row.untitled")} onClick={onOpen} />
+            {/* 整卡点击区盖住模型名，悬停时一起展示完整模型名和提示词。 */}
+            <button type="button" className="task-center-card-hit" title={[modelLabel, task.prompt].filter(Boolean).join("\n")} aria-label={task.prompt || t("library.tasks.row.untitled")} onClick={onOpen} />
         </article>
     );
 });
