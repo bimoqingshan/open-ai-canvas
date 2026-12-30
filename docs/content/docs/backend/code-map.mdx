@@ -5,6 +5,13 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 框选、键盘操作与任务收尾
+
+- `web/src/lib/canvas/canvas-selection.ts` 将展开分组和可见成员的包围盒合并到最外层分组的空间索引条目。`web/src/pages/canvas/use-canvas-selection-controller.ts` 用同一索引处理双向框选的预览和提交。
+- `web/src/pages/canvas/index.tsx` 处理画布列表的项目名和批选数量播报。`web/src/pages/projects/index.tsx` 处理短剧状态筛选的焦点和翻页。`web/src/components/canvas/use-agent-panel-layout.ts` 让浮窗键盘调整与拖动共用尺寸限制。
+- `backend/internal/app/storage_quota.go` 在团队画布文本结果补入 `assetId` 后计算任务历史增量，再检查容量。任务完成与素材登记仍在同一事务中提交。
+- `backend/internal/app/cloud_agent_interjection_pi.go` 的 `settleCloudAgentPiFinalAnswer` 分别记录读取、解析和保存失败。日志只附带过滤后的运行 ID 和错误类型。
+
 ## 节点尺寸、任务恢复与素材校验
 
 - `web/src/lib/canvas/canvas-node-size.ts` 在重开画布时恢复媒体框。`web/src/components/canvas/canvas-node-media-content.tsx` 在图片解码、视频元数据和首帧返回时沿用同一尺寸规则。专注模式默认值在 `web/src/hooks/use-focus-mode.ts`，浮窗位置和起拖判定分别在 `agent-panel-layout.ts` 与 `use-agent-panel-layout.ts`。
