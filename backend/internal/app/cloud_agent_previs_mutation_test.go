@@ -283,6 +283,60 @@ func TestCloudAgentPrevisSceneCreateBindsVideoWorkstation(t *testing.T) {
 	}
 }
 
+func TestCloudAgentPrevisSceneCreateProtectsOccupiedVideoNodes(t *testing.T) {
+	s, canvas := previsMutationFixture(t)
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas.PayloadJSON = `{"nodes":[
+		{"id":"previs-scene","type":"video","content":"existing.mp4"},
+		{"id":"workflow","type":"video","metadata":{"workflowKind":"video"}},
+		{"id":"edit","type":"video","metadata":{"videoEditOperation":"image_to_video"}},
+		{"id":"output","type":"video","metadata":{"content":"existing.mp4"}},
+		{"id":"stored","type":"video","metadata":{"content":"","storageKey":"resource:video"}},
+		{"id":"asset","type":"video","metadata":{"assetId":"asset-1"}},
+		{"id":"resource","type":"video","metadata":{"resourceId":"video-1"}},
+		{"id":"generating","type":"video","metadata":{"taskId":"task-1"}},
+		{"id":"locked","type":"video","metadata":{"locked":true}},
+		{"id":"empty","type":"video","metadata":{"status":"idle","content":"","videoEditOperation":"text_to_video"}}
+	],"connections":[],"previsScenes":[]}`
+	if err := s.repo.Save(canvas); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := creationDocument(canvas.PayloadJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(nodeID string) (any, error) {
+		call := previsMutationCall(t, "bind-video", "previs_scene_create", map[string]any{
+			"canvasSnapshotHash": cloudAgentCanvasHash(doc), "sceneId": "scene", "title": "测试镜头",
+			"templateId": "empty", "nodeId": nodeID, "nodeTitle": "新工作站",
+		})
+		return applyCloudAgentPrevisMutation(s.repo, "user", canvas.ID, call, policy)
+	}
+	// 省略 nodeId 自动派生出的 ID 也不能覆盖原有节点。
+	for _, id := range []string{"", "workflow", "edit", "output", "stored", "asset", "resource", "generating", "locked"} {
+		if _, err := create(id); err == nil || !strings.Contains(err.Error(), "已被占用") {
+			t.Fatalf("node %q: expected occupied node rejection, got %v", id, err)
+		}
+	}
+	stored, err := s.repo.CanvasProjectForUser("user", canvas.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Revision != canvas.Revision || stored.PayloadJSON != canvas.PayloadJSON {
+		t.Fatal("rejected scene creation modified the canvas")
+	}
+	result, err := create("empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := previsResultString(t, result, "nodeId"); id != "empty" {
+		t.Fatalf("empty video node was not reused: %q", id)
+	}
+}
+
 func TestCloudAgentPrevisPatchReusesIdleBoundWorkstationWithoutTaskCollision(t *testing.T) {
 	s, canvas := previsMutationFixture(t)
 	policy, err := s.RuntimePolicy()

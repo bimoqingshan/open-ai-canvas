@@ -909,6 +909,20 @@ func cloudAgentPrevisWorkstationPosition(nodes []map[string]any) (float64, float
 	return math.Max(80, right+80), y
 }
 
+func cloudAgentPrevisWorkstationOccupied(node, metadata map[string]any) bool {
+	if metadata["locked"] == true || stringValue(metadata["status"]) == "loading" || stringValue(node["content"]) != "" {
+		return true
+	}
+	// 本地画布和 CLI 导入的素材可能只有资源绑定，尚未填入播放地址。
+	for _, key := range []string{"workflowKind", "content", "storageKey", "resourceId", "assetId", "assetVersionId", "videoUrl", "taskId", "generationTaskId", "agentDraftRunId"} {
+		if stringValue(metadata[key]) != "" {
+			return true
+		}
+	}
+	operation := stringValue(metadata["videoEditOperation"])
+	return operation != "" && operation != "text_to_video"
+}
+
 func cloudAgentPrevisEnsureWorkstationNode(doc map[string]any, scene map[string]any, requestedNodeID, requestedTitle string) (string, string, bool, error) {
 	sceneID := stringValue(scene["id"])
 	if err := validateCloudAgentID(sceneID, "导演场景 ID", 80); err != nil {
@@ -972,6 +986,9 @@ func cloudAgentPrevisEnsureWorkstationNode(doc map[string]any, scene map[string]
 		}
 		if bound != nil && stringValue(bound["id"]) != nodeID {
 			return "", "", false, BadAuthRequest("世界引擎场景已有其他工作站节点绑定")
+		}
+		if otherSceneID == "" && cloudAgentPrevisWorkstationOccupied(requested, metadata) {
+			return "", "", false, BadAuthRequest("世界引擎工作站节点 ID 已被占用，请使用新节点 ID 或空闲的视频节点")
 		}
 		bound = requested
 	}
