@@ -55,10 +55,26 @@ describe("canvas floating overlay layout", () => {
         expect(position).toEqual({ left: 465, top: 435, placement: "below" });
     });
 
-    test("node toolbar stays above its node without panel or vertical-edge avoidance", () => {
+    test("正常位置保留节点上方 30px 的锚点，只有工具条上缘越界才翻转", () => {
         const bounds = canvasOverlayBounds({ width: 1024, height: 720 }, { left: 76, top: 64, bottom: 626 });
-        const position = canvasNodeToolbarAnchor(image, { x: 0, y: 0, k: 1 }, bounds, 300);
-        expect(position).toEqual({ left: 226, top: 470 });
+        const size = { width: 300, height: 44 };
+        const anchor = (y: number) => canvasNodeToolbarAnchor(image, { x: 0, y, k: 1 }, bounds, size, []);
+        expect(anchor(0)).toEqual({ left: 226, top: 470 });
+        expect(anchor(-362)).toEqual({ left: 226, top: 108 });
+        expect(anchor(-363)).toEqual({ left: 226, top: 351 });
+    });
+
+    test("翻转后按缩放和拖动位置避开提示词面板，空间不足时仍在安全区内", () => {
+        const bounds = canvasOverlayBounds({ width: 1024, height: 720 }, { left: 76, top: 64, bottom: 626 });
+        const size = { width: 300, height: 44 };
+        const viewport = { x: 0, y: -300, k: 0.75 };
+        const offset = { x: 120, y: 20 };
+        const panel = { left: 76, top: 220, right: 420, bottom: 490 };
+        const anchor = (right: number, bottom: number) => canvasNodeToolbarAnchor(image, viewport, bounds, size, [{ ...panel, right, bottom }], offset);
+        expect(anchor(420, 490)).toEqual({ left: 578, top: 264 });
+        expect(anchor(900, 490)).toEqual({ left: 226, top: 542 });
+        expect(anchor(900, 620)).toEqual({ left: 226, top: 212 });
+        expect(canvasNodeToolbarAnchor({ ...image, height: 1000 }, viewport, bounds, size, [], offset).top).toBe(bounds.bottom);
     });
 
     test("toolbar folds against actual available width and unfolds only when measured content fits", () => {

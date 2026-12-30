@@ -8,7 +8,7 @@ import { Camera, Check, ChevronDown, ChevronRight, Ellipsis, Palette, Plus, Slid
 
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
 import { canvasNodePopupConfig } from "@/lib/canvas/canvas-wheel-intent";
-import { canvasNodeToolbarAnchor, canvasOverlayBounds, canvasToolbarLayoutLevel, observeCanvasOverlayBounds } from "@/lib/canvas/canvas-overlay-layout";
+import { canvasNodePanelBounds, canvasNodeToolbarAnchor, canvasOverlayBounds, canvasToolbarLayoutLevel, observeCanvasOverlayBounds, subscribeCanvasNodePanelBounds } from "@/lib/canvas/canvas-overlay-layout";
 import { ASSET_ASSIGNABLE_CATEGORY_OPTIONS } from "@/lib/asset-category";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { resolveNodeToolbarPlacement, resolveToolbarTools, type NodeToolbarGroup, type ToolContext, type ToolbarHandlers } from "@/lib/canvas/tool-registry";
@@ -212,14 +212,15 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
         let liveViewport = latestViewportRef.current;
         let liveDragOffset: Position | null = null;
         let availableBounds = canvasOverlayBounds(container.getBoundingClientRect());
-        let toolbarWidth = toolbarRef.current?.offsetWidth || 0;
+        let toolbarSize = { width: 0, height: 0 };
+        let panels = canvasNodePanelBounds(container);
         const update = () => {
             const activeNode = latestNodeRef.current;
             if (!activeNode) return;
             // 视口预览帧已经修改了世界层 transform；直接用节点世界坐标计算，
             // 避免随后读取 getBoundingClientRect() 强制同步布局。
             const visualNode = resizeMotion?.resolveNode(activeNode) || activeNode;
-            const anchor = canvasNodeToolbarAnchor(visualNode, liveViewport, availableBounds, toolbarWidth, liveDragOffset);
+            const anchor = canvasNodeToolbarAnchor(visualNode, liveViewport, availableBounds, toolbarSize, panels, liveDragOffset);
             if (toolbarRef.current) {
                 toolbarRef.current.style.transform = `translate3d(${anchor.left}px, ${anchor.top}px, 0)`;
                 return;
@@ -236,7 +237,7 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
             });
         };
         const measure = () => {
-            toolbarWidth = toolbarRef.current?.offsetWidth || 0;
+            toolbarSize = { width: toolbarRef.current?.offsetWidth || 0, height: toolbarRef.current?.offsetHeight || 0 };
             const availableWidth = Math.max(0, availableBounds.right - availableBounds.left);
             const dock = toolbarRef.current?.firstElementChild as HTMLElement | null;
             const level = layoutLevelRef.current;
@@ -258,6 +259,10 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
             availableBounds = bounds;
             measure();
         });
+        const stopPanels = subscribeCanvasNodePanelBounds(container, () => {
+            panels = canvasNodePanelBounds(container);
+            scheduleUpdate();
+        });
         const unsubscribeViewport = subscribeCanvasGraphicsViewportPreview(container, scheduleUpdate);
         const unsubscribeResize = resizeMotion?.subscribeNode(currentNode.id, () => scheduleUpdate());
         const unsubscribeDrag = subscribeCanvasNodeDragPreview(container, (preview) => {
@@ -271,6 +276,7 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
             remeasureRef.current = null;
             resizeObserver.disconnect();
             stopBounds();
+            stopPanels();
             unsubscribeViewport();
             unsubscribeResize?.();
             unsubscribeDrag();

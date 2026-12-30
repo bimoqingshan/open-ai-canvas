@@ -141,29 +141,33 @@ export function canvasToolbarLayoutLevel(availableWidth: number, measuredWidths:
 
 export const CANVAS_NODE_TOOLBAR_OFFSET = 30;
 
-export function canvasNodeToolbarAnchor(node: CanvasNodeData, viewport: ViewportTransform, bounds: CanvasOverlayBounds, toolbarWidth: number, dragOffset?: Position | null) {
+export function canvasNodeToolbarAnchor(node: CanvasNodeData, viewport: ViewportTransform, bounds: CanvasOverlayBounds, size: Size, panels: readonly CanvasOverlayBounds[], dragOffset?: Position | null) {
     const scale = Math.max(viewport.k, 0.05);
     const nodeLeft = viewport.x + (node.position.x + (dragOffset?.x || 0)) * scale;
     const nodeTop = viewport.y + (node.position.y + (dragOffset?.y || 0)) * scale;
     const nodeWidth = node.width * scale;
-    const halfToolbar = toolbarWidth / 2;
+    const halfToolbar = size.width / 2;
     const center = nodeLeft + nodeWidth / 2;
-    return {
-        left: Math.min(Math.max(center, bounds.left + halfToolbar), Math.max(bounds.left + halfToolbar, bounds.right - halfToolbar)),
-        top: nodeTop - CANVAS_NODE_TOOLBAR_OFFSET,
-    };
+    const left = Math.min(Math.max(center, bounds.left + halfToolbar), Math.max(bounds.left + halfToolbar, bounds.right - halfToolbar));
+    const above = nodeTop - CANVAS_NODE_TOOLBAR_OFFSET;
+    if (above - size.height >= bounds.top) return { left, top: above };
+
+    // 仅在上方放不下工具条时翻到下方。提示词面板和工具条都按屏幕像素定位。
+    const below = nodeTop + node.height * scale + 10 + size.height;
+    const top = Math.max(bounds.top + size.height, Math.min(below, bounds.bottom));
+    return avoidCanvasNodePanels({ left, top }, size, bounds, panels, "below");
 }
 
 /** Toolbar anchors are their horizontal center and bottom edge. */
-export function avoidCanvasNodePanels(anchor: { left: number; top: number }, size: Size, bounds: CanvasOverlayBounds, panels: readonly CanvasOverlayBounds[]) {
+export function avoidCanvasNodePanels(anchor: { left: number; top: number }, size: Size, bounds: CanvasOverlayBounds, panels: readonly CanvasOverlayBounds[], placement: "above" | "below" = "above") {
     let { left, top } = anchor;
     const halfWidth = size.width / 2;
     for (const panel of panels) {
         if (left + halfWidth <= panel.left || left - halfWidth >= panel.right || top <= panel.top || top - size.height >= panel.bottom) continue;
         if (panel.left - bounds.left >= size.width + 8) left = panel.left - halfWidth - 8;
         else if (bounds.right - panel.right >= size.width + 8) left = panel.right + halfWidth + 8;
+        else if (bounds.bottom - panel.bottom >= size.height + 8 && (placement === "below" || panel.top - bounds.top < size.height + 8)) top = panel.bottom + size.height + 8;
         else if (panel.top - bounds.top >= size.height + 8) top = panel.top - 8;
-        else if (bounds.bottom - panel.bottom >= size.height + 8) top = panel.bottom + size.height + 8;
     }
     return { left, top };
 }
