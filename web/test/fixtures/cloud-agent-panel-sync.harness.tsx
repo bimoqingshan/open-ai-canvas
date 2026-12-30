@@ -257,7 +257,6 @@ mock.module("@/services/cloud-agent-outbox", () => ({
     clearCloudAgentOutbox: async () => {},
 }));
 mock.module("@/components/canvas/canvas-cloud-agent-connectors", () => ({ AgentConnectorsBar: () => null }));
-mock.module("@/components/canvas/use-agent-panel-layout", () => ({ useAgentPanelLayout: () => ({ style: {}, pointerHandlers: {}, reset: silent, onResizeKeyDown: silent }) }));
 
 const { CanvasCloudAgentPanel } = await import("@/components/canvas/canvas-cloud-agent-panel");
 function makeRun(id: string, status: AgentRun["status"] = "completed"): AgentRun {
@@ -374,6 +373,53 @@ function configureModels(ambiguous: boolean, thinking?: TextThinkingConfig) {
     const config = normalizeConfigSnapshot({ config: { ...defaultConfig, channels, textModel: "paid-channel::paid-model", model: "paid-channel::paid-model" } }).config;
     useConfigStore.setState({ config });
 }
+
+test("Agent 浮窗两条边缘可聚焦，方向键按轴调整，Shift 加速且不触发外层快捷键", async () => {
+    const mounted = await mount(chat("resize", null), [], null, { canvasId: "" });
+    const outerKeyDown = mock(() => {});
+    window.addEventListener("keydown", outerKeyDown);
+    try {
+        const panel = mounted.host.querySelector<HTMLElement>(".canvas-agent-panel")!;
+        const north = panel.querySelector<HTMLElement>('[role="separator"][data-agent-resize="north"]')!;
+        const west = panel.querySelector<HTMLElement>('[role="separator"][data-agent-resize="west"]')!;
+        const press = async (handle: HTMLElement, key: string, shiftKey = false) => {
+            const event = new dom.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
+            await act(() => {
+                handle.dispatchEvent(event);
+            });
+            expect(event.defaultPrevented).toBe(true);
+        };
+        expect(north.tabIndex).toBe(0);
+        expect(north.getAttribute("aria-orientation")).toBe("horizontal");
+        expect(north.getAttribute("aria-label")).toContain("高度");
+        north.focus();
+        expect(document.activeElement).toBe(north);
+        const height = parseInt(panel.style.height);
+        const width = parseInt(panel.style.width);
+        await press(north, "ArrowDown");
+        expect(panel.style.height).toBe(`${height - 10}px`);
+        await press(north, "ArrowUp", true);
+        expect(panel.style.top).toBe("64px");
+        expect(panel.style.height).toBe(`${north.getAttribute("aria-valuemax")}px`);
+        expect(panel.style.width).toBe(`${width}px`);
+        expect(west.tabIndex).toBe(0);
+        expect(west.getAttribute("aria-orientation")).toBe("vertical");
+        expect(west.getAttribute("aria-label")).toContain("宽度");
+        west.focus();
+        expect(document.activeElement).toBe(west);
+        await press(west, "ArrowLeft", true);
+        expect(panel.style.width).toBe(`${width + 40}px`);
+        await press(west, "ArrowRight");
+        expect(panel.style.width).toBe(`${width + 30}px`);
+        expect(west.getAttribute("aria-valuenow")).toBe(String(width + 30));
+        await press(west, "ArrowDown");
+        expect(panel.style.top).toBe("64px");
+        expect(outerKeyDown).not.toHaveBeenCalled();
+    } finally {
+        window.removeEventListener("keydown", outerKeyDown);
+        await mounted.close();
+    }
+});
 
 test("站点外观页的输入提示使用已保存的助手名称并随保存更新", async () => {
     commitPublicAppearance({ canvas: { ...DEFAULT_CANVAS_APPEARANCE, agentName: "星河助手" } });

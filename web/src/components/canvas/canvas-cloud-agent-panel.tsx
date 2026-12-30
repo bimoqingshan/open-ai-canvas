@@ -3245,8 +3245,18 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                             />
                         ) : (
                             <>
-                                <div data-agent-resize="north" className="absolute inset-x-5 top-0 z-10 hidden h-2 cursor-n-resize touch-none sm:block" />
-                                <div data-agent-resize="west" className="absolute bottom-5 left-0 top-5 z-10 hidden w-2 cursor-w-resize touch-none sm:block" />
+                                <div
+                                    {...panelLayout.floatingResizeProps("north")}
+                                    aria-label="调整 Agent 浮窗高度"
+                                    title="拖动或按上下方向键调整高度，按住 Shift 加速"
+                                    className="agent-panel-float-resizer absolute inset-x-5 top-0 z-10 hidden h-2 cursor-n-resize touch-none sm:block"
+                                />
+                                <div
+                                    {...panelLayout.floatingResizeProps("west")}
+                                    aria-label="调整 Agent 浮窗宽度"
+                                    title="拖动或按左右方向键调整宽度，按住 Shift 加速"
+                                    className="agent-panel-float-resizer absolute bottom-5 left-0 top-5 z-10 hidden w-2 cursor-w-resize touch-none sm:block"
+                                />
                             </>
                         )}
                         <AnimatePresence mode="wait" initial={false}>

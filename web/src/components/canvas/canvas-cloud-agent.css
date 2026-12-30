@@ -74,6 +74,13 @@
     outline: none;
 }
 
+.agent-panel-float-resizer:focus-visible {
+    border-radius: 4px;
+    outline: 2px solid var(--agent-focus-ring);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--agent-accent) 24%, transparent);
+}
+
 .canvas-agent-panel[data-canvas-busy] .agent-activity-glyph::after {
     animation-play-state: paused;
 }

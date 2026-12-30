@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type KeyboardEvent } from "react";
-import { AGENT_PANEL_COMPACT_WIDTH, AGENT_PANEL_LAYOUT_KEY, changeAgentPanelLayout, clampAgentPanelLayout, defaultAgentPanelLayout, restoreAgentPanelLayout, type AgentPanelGesture, type AgentPanelLayout } from "@/lib/canvas/agent-panel-layout";
+import {
+    AGENT_PANEL_COMPACT_WIDTH,
+    AGENT_PANEL_LAYOUT_KEY,
+    agentPanelResizeBounds,
+    changeAgentPanelLayout,
+    clampAgentPanelLayout,
+    defaultAgentPanelLayout,
+    restoreAgentPanelLayout,
+    type AgentPanelGesture,
+    type AgentPanelLayout,
+} from "@/lib/canvas/agent-panel-layout";
 import { AGENT_DOCK_DEFAULT_WIDTH, clampAgentDockWidth } from "@/lib/canvas/agent-panel-dock";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 
@@ -91,10 +101,11 @@ export function useAgentPanelLayout(dock: { active: boolean; width: number } = {
     };
     const onResizeKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         const kind = event.currentTarget.dataset.agentResize as PanelGesture;
-        const delta = event.shiftKey ? 40 : 10;
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-        event.preventDefault();
         event.stopPropagation();
+        if (kind !== "dock" && (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing)) return;
+        event.preventDefault();
+        const delta = event.shiftKey ? 40 : 10;
         if (kind === "dock") {
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") setDockWidth(clampAgentDockWidth(dock.width + (event.key === "ArrowLeft" ? delta : -delta), window.innerWidth));
             return;
@@ -102,12 +113,28 @@ export function useAgentPanelLayout(dock: { active: boolean; width: number } = {
         setLayout((current) => changeAgentPanelLayout(current, kind, event.key === "ArrowLeft" ? -delta : event.key === "ArrowRight" ? delta : 0, event.key === "ArrowUp" ? -delta : event.key === "ArrowDown" ? delta : 0, viewport()));
     };
 
+    const bounds = agentPanelResizeBounds(layout, compact);
+    const floatingResizeProps = (edge: "north" | "west") => {
+        const dimension = edge === "north" ? "height" : "width";
+        return {
+            role: "separator",
+            tabIndex: 0,
+            "data-agent-resize": edge,
+            "aria-orientation": edge === "north" ? "horizontal" : "vertical",
+            "aria-valuemin": bounds[dimension].min,
+            "aria-valuemax": bounds[dimension].max,
+            "aria-valuenow": layout[dimension],
+            "aria-valuetext": `${Math.round(layout[dimension])} 像素`,
+            onKeyDown: onResizeKeyDown,
+        } as const;
+    };
     const style: CSSProperties = compact ? { left: 0, top: visible.top + 8, width: "100%", height: Math.max(0, visible.height - 8) } : dock.active ? { top: 0, right: 0, width: dock.width, height: "100dvh" } : layout;
 
     return {
         style,
         reset: () => (dock.active ? setDockWidth(AGENT_DOCK_DEFAULT_WIDTH) : setLayout(defaultAgentPanelLayout(viewport()))),
         onResizeKeyDown,
+        floatingResizeProps,
         pointerHandlers: {
             onPointerDown,
             onPointerMove,

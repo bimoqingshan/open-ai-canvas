@@ -6,18 +6,20 @@ export type AgentPanelGesture = "move" | "north" | "west" | "northwest";
 export const AGENT_PANEL_LAYOUT_KEY = "canvas:agent-panel-layout:v2";
 export const AGENT_PANEL_COMPACT_WIDTH = 640;
 const MARGIN = 12;
+const MIN_WIDTH = 360;
+const MIN_HEIGHT = 420;
 // 编辑器的 --canvas-topbar-h 为 64px，默认窗口再留 8px 间距。
 const TOPBAR_HEIGHT = 64;
 const DEFAULT_TOP = TOPBAR_HEIGHT + 8;
-const minTop = (viewport: AgentPanelViewport) => (viewport.width < AGENT_PANEL_COMPACT_WIDTH ? MARGIN : TOPBAR_HEIGHT);
+const minTop = (compact: boolean) => (compact ? MARGIN : TOPBAR_HEIGHT);
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 export function clampAgentPanelLayout(layout: AgentPanelLayout, viewport: AgentPanelViewport): AgentPanelLayout {
     const maxWidth = Math.max(1, viewport.width - MARGIN * 2);
-    const topInset = minTop(viewport);
+    const topInset = minTop(viewport.width < AGENT_PANEL_COMPACT_WIDTH);
     const maxHeight = Math.max(1, viewport.height - topInset - MARGIN);
-    const width = clamp(layout.width, Math.min(360, maxWidth), maxWidth);
-    const height = clamp(layout.height, Math.min(420, maxHeight), maxHeight);
+    const width = clamp(layout.width, Math.min(MIN_WIDTH, maxWidth), maxWidth);
+    const height = clamp(layout.height, Math.min(MIN_HEIGHT, maxHeight), maxHeight);
     return {
         width,
         height,
@@ -46,11 +48,19 @@ export function defaultAgentPanelLayout(viewport: AgentPanelViewport): AgentPane
     return clampAgentPanelLayout({ width, height, left: viewport.width - width - MARGIN, top: DEFAULT_TOP }, viewport);
 }
 
+export function agentPanelResizeBounds(layout: AgentPanelLayout, compact: boolean) {
+    return {
+        width: { min: Math.min(MIN_WIDTH, layout.width), max: layout.left + layout.width - MARGIN },
+        height: { min: Math.min(MIN_HEIGHT, layout.height), max: layout.top + layout.height - minTop(compact) },
+    };
+}
+
 export function changeAgentPanelLayout(start: AgentPanelLayout, gesture: AgentPanelGesture, dx: number, dy: number, viewport: AgentPanelViewport): AgentPanelLayout {
     if (gesture === "move") return clampAgentPanelLayout({ ...start, left: start.left + dx, top: start.top + dy }, viewport);
     const right = start.left + start.width;
     const bottom = start.top + start.height;
-    const left = gesture === "north" ? start.left : clamp(start.left + dx, MARGIN, right - Math.min(360, start.width));
-    const top = gesture === "west" ? start.top : clamp(start.top + dy, minTop(viewport), bottom - Math.min(420, start.height));
-    return { left, top, width: right - left, height: bottom - top };
+    const bounds = agentPanelResizeBounds(start, viewport.width < AGENT_PANEL_COMPACT_WIDTH);
+    const width = gesture === "north" ? start.width : clamp(start.width - dx, bounds.width.min, bounds.width.max);
+    const height = gesture === "west" ? start.height : clamp(start.height - dy, bounds.height.min, bounds.height.max);
+    return { left: right - width, top: bottom - height, width, height };
 }
