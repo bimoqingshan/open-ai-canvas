@@ -35,6 +35,7 @@ const { default: DramaCreatePage } = await import("@/pages/projects/create");
 const { DEFAULT_STORYBOARD } = await import("@/lib/drama/storyboard");
 const { apiClient } = await import("@/services/api/request");
 const { useUserStore } = await import("@/stores/use-user-store");
+const { registerDramaSourceImportTests } = await import("./drama-source-import.harness");
 
 const sourceText = "第一章 归家\n灯还亮着。小周问，你还在等我？店主说，坐。";
 const recommended: DramaRecommendedSettingsPreset = {
@@ -131,8 +132,8 @@ async function settle() {
     await act(async () => void (await Bun.sleep(20)));
 }
 
-async function openPage(editDraft = false, withSource = true) {
-    const entry = editDraft ? "/projects/new?draft=draft-one" : { pathname: "/projects/new", state: withSource ? { prefill: { sourceFormat: "novel", text: sourceText, name: "新短剧" } } : null };
+async function openPage(editDraft = false, withSource = true, search = "") {
+    const entry = editDraft ? "/projects/new?draft=draft-one" : { pathname: "/projects/new", search, state: withSource ? { prefill: { sourceFormat: "novel", text: sourceText, name: "新短剧" } } : null };
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
@@ -160,6 +161,11 @@ async function click(label: string) {
     await act(async () => button!.click());
     await settle();
 }
+
+registerDramaSourceImportTests(async () => {
+    await openPage(false, false, "?paste=1");
+    return host;
+}, click);
 
 test("粘贴时实时拆章，提示超长并通过快捷键确认，解析前不提交", async () => {
     await openPage(false, false);

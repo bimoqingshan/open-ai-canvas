@@ -164,6 +164,12 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     const [sourceText, setSourceText] = useState(draft?.form.sourceText ?? "");
     const [sourceFormat, setSourceFormat] = useState<DramaSourceFormat>(draft?.sourceFormat ?? "novel");
     const [passthrough, setPassthrough] = useState(draft ? Boolean(draft.settings.passthrough) : true);
+    const beforeFile = useRef<{ pasteMode: boolean; pasteText: string; sourceFormat: DramaSourceFormat; passthrough: boolean } | null>(null);
+    useEffect(() => {
+        // 读取中继续编辑会取消旧文件；进入选章后保留导入前的设置，供“换素材”恢复粘贴稿。
+        const previous = beforeFile.current;
+        if (!sourceText && previous && (previous.pasteMode !== pasteMode || previous.pasteText !== pasteText || previous.sourceFormat !== sourceFormat || previous.passthrough !== passthrough)) beforeFile.current = null;
+    }, [sourceText, pasteMode, pasteText, sourceFormat, passthrough]);
     const strictImport = sourceFormat === "storyboard" && passthrough;
     const chapterLimit = strictImport ? MAX_CHAPTER_WORDS : EPISODE_SOURCE_CHARS;
     const [chapterMode, setChapterMode] = useState<DramaEpisodeMode>(initial.episodeMode ?? "chapter");
@@ -314,10 +320,19 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     }, [estimate, budgetCredits]);
 
     const loadText = (text: string, fileName?: string) => {
-        const result = !fileName && preview ? preview : strictImport || /\.(xlsx|csv|tsv|json)$/i.test(fileName || "") ? analyzeStoryboardImport(text) : analyzeNovel(text, { perEpisode });
+        const storyboardFile = fileName && /\.(xlsx|csv|tsv|json)$/i.test(fileName);
+        const result = !fileName && preview ? preview : strictImport || storyboardFile ? analyzeStoryboardImport(text) : analyzeNovel(text, { perEpisode });
         if (!result.chapters.length) {
             message.error("没有读取到正文，请检查文件内容");
             return;
+        }
+        if (storyboardFile) {
+            setSourceFormat("storyboard");
+            setPassthrough(true);
+        }
+        if (!fileName) {
+            beforeFile.current = null;
+            setPasteText("");
         }
         setSourceText(text);
         setBudgetCredits(null);
@@ -325,6 +340,8 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         if (!fileName && !name) setName(text === SAMPLE_SOURCES[sourceFormat].text ? SAMPLE_SOURCES[sourceFormat].name : result.chapters[0]?.title.slice(0, 20) || "未命名短剧");
     };
     const loadFile = async (file: File) => {
+        const read = { pasteMode, pasteText, sourceFormat, passthrough };
+        beforeFile.current = read;
         if (!/\.(txt|md|markdown|xlsx|csv|tsv|json)$/i.test(file.name)) {
             message.warning("支持 TXT、Markdown、Excel (.xlsx)、CSV、TSV 或分镜 JSON");
             return;
@@ -335,13 +352,9 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         }
         try {
             const text = await readDramaSourceFile(file);
-            if (/\.(xlsx|csv|tsv|json)$/i.test(file.name)) {
-                setSourceFormat("storyboard");
-                setPassthrough(true);
-            }
-            loadText(text, file.name);
+            if (read === beforeFile.current && fileInputRef.current) loadText(text, file.name);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "文件读取失败");
+            if (read === beforeFile.current && fileInputRef.current) message.error(error instanceof Error ? error.message : "文件读取失败");
         }
     };
     const routeState = location.state as { file?: File; prefill?: DramaCreatePrefill } | null;
@@ -365,6 +378,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         navigate(".", { replace: true, state: null });
     }, [handedFile, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
     const onDrop = (event: DragEvent<HTMLDivElement>) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragOver(false);
         const file = event.dataTransfer.files?.[0];
@@ -436,8 +450,12 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
 
     const previewChapter = analysis?.chapters[previewIndex];
     const reset = () => {
+        if (pasteText && beforeFile.current) {
+            setSourceFormat(beforeFile.current.sourceFormat);
+            setPassthrough(beforeFile.current.passthrough);
+        }
+        beforeFile.current = null;
         setSourceText("");
-        setPasteText("");
         setName("");
         setPreviewIndex(0);
         setPicked(null);
@@ -446,7 +464,18 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     if (!analysis) {
         return (
             <WorkspacePage fluid scroll={false} className="drama-create-page">
-                <div className="drama-root drama-compose-empty">
+                <div
+                    className="drama-root drama-compose-empty"
+                    onDragOver={(event) => {
+                        if (!event.dataTransfer.types.includes("Files")) return;
+                        event.preventDefault();
+                        setDragOver(true);
+                    }}
+                    onDragLeave={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+                    }}
+                    onDrop={onDrop}
+                >
                     <header className="drama-compose-head">
                         <Link to="/projects">
                             <Button type="text" shape="circle" icon={<ArrowLeft className="size-4" />} aria-label="返回作品列表" />
@@ -463,15 +492,18 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                             </label>
                         )}
                     </div>
-                    <div
-                        className={`drama-drop ${dragOver ? "is-over" : ""}`}
-                        onDragOver={(event) => {
-                            event.preventDefault();
-                            setDragOver(true);
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".txt,.md,.markdown,.csv,.tsv,.xlsx,.json,text/plain,text/markdown"
+                        className="hidden"
+                        onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            if (file) void loadFile(file);
+                            event.target.value = "";
                         }}
-                        onDragLeave={() => setDragOver(false)}
-                        onDrop={onDrop}
-                    >
+                    />
+                    <div className={`drama-drop ${dragOver ? "is-over" : ""}`}>
                         {pasteMode ? (
                             <div className="grid w-full max-w-[980px] min-h-0 gap-3 overflow-y-auto p-1">
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--fs-caption)]">
@@ -540,8 +572,11 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                                     )}
                                 </div>
                                 <div className="flex flex-wrap items-center justify-end gap-2">
-                                    <span className="mr-auto text-[var(--fs-tiny)] text-[var(--drama-muted)]">Ctrl / ⌘ + Enter 解析正文</span>
+                                    <span className="mr-auto text-[var(--fs-tiny)] text-[var(--drama-muted)] max-sm:basis-full max-sm:text-left">Ctrl / ⌘ + Enter 解析正文</span>
                                     <Button onClick={() => setPasteMode(false)}>取消</Button>
+                                    <Button icon={<FileUp className="size-4" />} onClick={() => fileInputRef.current?.click()}>
+                                        上传文件
+                                    </Button>
                                     <Button type="primary" disabled={!preview?.chapters.length} onClick={() => loadText(source)}>
                                         解析正文
                                     </Button>
@@ -579,17 +614,6 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                                         </span>
                                     ))}
                                 </div>
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept=".txt,.md,.markdown,.csv,.tsv,.xlsx,.json,text/plain,text/markdown"
-                                    className="hidden"
-                                    onChange={(event) => {
-                                        const file = event.target.files?.[0];
-                                        if (file) void loadFile(file);
-                                        event.target.value = "";
-                                    }}
-                                />
                             </>
                         )}
                     </div>
