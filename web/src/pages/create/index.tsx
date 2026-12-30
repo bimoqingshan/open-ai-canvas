@@ -37,8 +37,8 @@ import { CreationHistorySync, CREATION_HISTORY_SYNC_KEY, type HistorySyncStatus 
 import { creationHistoryMedia, restoreHistoryMedia } from "@/services/creation-history-media";
 import { resolveModelChannel, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
-import { useAssetStore } from "@/stores/use-asset-store";
-import { loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { flushAssetStorePersistence, useAssetStore } from "@/stores/use-asset-store";
+import { loadAssetsForUse, localSavedRemotePendingMessage, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useThemePack } from "@/themes/use-theme-pack";
 import { cn } from "@/lib/utils";
@@ -67,7 +67,6 @@ import {
     creationFileAccepted,
     creationImageAsset,
     creationMediaAspectRatio,
-    creationUploadAccept,
     creationVideoAsset,
     removeCreationAttachment,
     splitCreationAttachments,
@@ -1052,9 +1051,12 @@ export default function CreatePage() {
             attachment: creationAttachmentFromImage(file, uploaded),
         };
     };
-    const uploadLibraryAssets = async (files: FileList | File[]) => {
+    // 文档只能作为正文附件，不能在素材库中选中。拖放和文件选择都应遵循当前模型的参考类型限制。
+    const libraryUploadKinds = libraryOpen ? (["image", "video", "audio"] as const).filter((kind) => !creationLibraryDisabledReason(mode, kind, videoReferenceLimits)) : [];
+    const uploadLibraryAssets = async (files: FileList) => {
         if (!requireCreationLogin()) return [];
-        const next = Array.from(files).filter((file) => creationFileAccepted(mode, file, Boolean(workspaceTeamId)));
+        const next = Array.from(files).filter((file) => libraryUploadKinds.some((kind) => file.type.startsWith(`${kind}/`)));
+        if (next.length !== files.length) toast.warning(t("create.composer.unsupportedFiles"));
         if (!next.length) return [];
         const settled = await Promise.allSettled(
             next.map(async (file) => {
@@ -1064,8 +1066,17 @@ export default function CreatePage() {
         );
         const assetIds = settled.flatMap((entry) => (entry.status === "fulfilled" && entry.value ? [entry.value] : []));
         const failed = settled.filter((entry) => entry.status === "rejected");
-        if (assetIds.length) toast.success(t("create.page.uploadSucceeded", { count: assetIds.length }));
         if (failed.length) toast.error(t("create.page.uploadFailed", { count: failed.length }));
+        if (assetIds.length) {
+            // 弹窗在回调返回后重新查询分页，先保存本次新增的素材，避免读回上传前的空列表。
+            await flushAssetStorePersistence();
+            try {
+                await saveRemoteUserDataNow([]);
+                toast.success(t("create.page.uploadSucceeded", { count: assetIds.length }));
+            } catch (error) {
+                toast.warning(localSavedRemotePendingMessage(t("library.assets.savedLocal"), error));
+            }
+        }
         return assetIds;
     };
 
@@ -2311,11 +2322,12 @@ export default function CreatePage() {
                         folders={externalAssetSources.folders}
                         initialSelectedIds={teamTextLibrary ? undefined : attachments.flatMap((item) => (item.id.startsWith("asset:") ? [item.id.slice(6)] : item.id.startsWith("external:") ? [item.id] : []))}
                         upload={
-                            workspaceTeamId
+                            workspaceTeamId || !libraryUploadKinds.length
                                 ? undefined
                                 : {
-                                      accept: creationUploadAccept(mode, Boolean(workspaceTeamId)),
-                                      description: mode === "text" ? t("create.page.uploadHintText") : mode === "video" ? t("create.page.uploadHintVideo") : mode === "audio" ? t("create.page.uploadHintAudio") : t("create.page.uploadHintImage"),
+                                      quickPick: true,
+                                      accept: libraryUploadKinds.map((kind) => `${kind}/*`).join(","),
+                                      description: libraryUploadKinds.map((kind) => t(`create.kind.${kind}`)).join(" / "),
                                       onUpload: uploadLibraryAssets,
                                       external: {
                                           accept: "image/*",

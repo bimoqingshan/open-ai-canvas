@@ -27,6 +27,34 @@
     overscroll-behavior: contain;
 }
 
+.asset-picker-quick {
+    position: relative;
+}
+
+.asset-picker-quick .asset-picker-actions kbd {
+    padding-inline: var(--space-1);
+    border-color: color-mix(in srgb, currentColor 32%, transparent);
+    background: transparent;
+    color: inherit;
+}
+
+.asset-picker-drop {
+    position: absolute;
+    z-index: var(--z-modal-overlay);
+    inset: var(--space-3);
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: var(--space-3);
+    border: 1px dashed var(--ring);
+    border-radius: var(--radius-xl);
+    background: color-mix(in srgb, var(--background) 92%, transparent);
+    color: var(--text-primary);
+    font-size: var(--fs-heading);
+    font-weight: 600;
+    pointer-events: none;
+}
+
 /* ---- 顶栏 ---- */
 .asset-picker-toolbar {
     display: flex;
