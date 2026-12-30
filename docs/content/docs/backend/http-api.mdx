@@ -26,10 +26,12 @@ description: 信封、错误码与 OpenAPI
 - `DELETE /api/dramas/{id}/looks/{lookId}` 清除镜头中的造型引用，剧情段内的造型引用回退到主角色。传入 `restyleSegments=true` 时同步标记受影响的视频过期，`data.affectedSegments` 返回标记数量。
 - 命中的镜头或剧情段引用数据无法解析时返回 HTTP 500。本次删除、引用替换、视频版本与成片状态的修改一并回滚。
 
-## 电商 Agent 生成前的存储检查
+## 电商 Agent 存储检查和图片上限
 
 - `POST /api/agent/generate` 的存储预检失败返回 HTTP 403 和 `code=40301`。文件容量已满时 `reason=storage_capacity_exceeded`，其他存储配额不足时 `reason=quota_exceeded`。
 - `POST /api/agent/generate/stream` 已开启事件流后保留 HTTP 200，通过最后一条 `message` 返回错误。此时 `data.done` 和 `data.error` 均为 `true`，`data.code` 分别为 `STORAGE_CAPACITY_EXCEEDED` 或 `QUOTA_EXCEEDED`，`answer` 提供用户提示。
+
+两个接口在补边前都按运行时配置 `resource.generatedFileMB` 校验生成图大小。外链、站内资源地址和 Base64 解码后的图片适用相同上限。商品参考图仍限 10 MiB，最终文件照常检查上传配额。
 
 ## 图片参数和短剧参考素材
 
@@ -110,6 +112,25 @@ linghua models --type image --q "关键词" --json
 linghua models get <id> --channel <channelId> --json
 linghua skill status --json
 linghua skill status --target codex --offline
+```
+
+## 灵画 CLI 与 MCP 云端文件查询
+
+查询需要 `read` 权限。文件列表包含当前账号上传或生成的文件，无需先创建素材库条目。`asset list` 仍查询素材库，素材 ID 和文件 ID 分别使用。
+
+| 操作 | HTTP | MCP 工具与参数 |
+| --- | --- | --- |
+| 按类型分页 | `GET /api/linghua/cli/resources?kind=image&page=1&pageSize=20` | `linghua_list_resources` 可选 `kind`、`page`、`pageSize` |
+| 查看详情 | `GET /api/linghua/cli/resources/:id` | `linghua_get_resource` 必传 `resourceId` |
+
+`kind` 支持 `image`、`video`、`audio`、`file`，省略时查询全部四类。`page` 默认 1，最大 100000。`pageSize` 默认 20，最大 50，对应 CLI 的 `--limit`。列表按创建时间倒序返回 `{ items, page, pageSize, total, hasMore }`。详情返回 `{ resource }`，已删除、不存在或属于其他用户的文件返回 404。
+
+每项包含 `id`、`kind`、`status`、`mimeType`、`size`（字节）、`width`、`height`、`durationMs` 和 `createdAt`。选择 `ready` 状态且类型匹配的文件，将 `id` 用作参考媒体或下载所需的 `resourceId`。
+
+```bash
+linghua resource list --kind video --page 1 --limit 10 --json
+linghua resource get <resourceId> --json
+linghua asset download <resourceId> --out ./clip.mp4
 ```
 
 ## 灵画 CLI 等待任务与安装内置 Skill

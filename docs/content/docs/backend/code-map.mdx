@@ -5,6 +5,13 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 云端文件与创作素材
+
+- `backend/internal/handler/external_cli.go` 和 `external_mcp.go` 共用 `backend/internal/app/external_cli.go` 中的 `ExternalCLIListResources`、`ExternalCLIGetResource`。`backend/internal/repository/repository_storage_resources.go` 的 `UserResourcesPage` 先按归属和文件类型筛选，再分页并批量解析共享存储对象。
+- `web/src/pages/create/index.tsx` 按创作模式和参考限制设置上传类型。`web/src/components/assets/asset-library-picker-modal.tsx` 通过 `upload.quickPick` 启用拖放和确认快捷键。
+- `backend/internal/app/ecommerce_agent.go` 中的 `ecommerceAgentGeneratedURL` 在补边前检查生成图大小，`readEcommerceImageResource` 按用户读取站内图片。
+- `web/src/pages/tasks/index.tsx` 设置筛选器的 `ariaLabel`，`web/src/pages/assets/index.tsx` 按查询状态更新结果区的 `aria-busy`。
+
 ## 资产筛选、账户面板和后台任务
 
 - `web/src/components/canvas/canvas-workspace-asset-panel.tsx` 的 `AssetGallery` 管理方舟认证分类、搜索、素材类型和清除筛选。分类定义见 `web/src/lib/asset-category.ts`。

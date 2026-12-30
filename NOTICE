@@ -37,6 +37,9 @@ Selected post-change upstream references for this integration
   New API video delivery and MartLLM Chat   e36a31013, 449f3f1a4
   CLI and MCP media prompts and bindings     0b19b862d
   Model search and Skill status              f4562b5c4, c774aad13
+  CLI and MCP cloud file queries             f4562b5c4, c774aad13
+  Creation asset picker drop and shortcuts   c62d6d0c0
+  History and library accessibility          1b98973f0
   Memory revision approval                    934669839
   Host updater backup and recovery            3c7e3fa78
   Canvas gesture focus                        925a02f90
@@ -76,7 +79,8 @@ node binding), 759b4e197 (project activity checks, drama revisions, workbench
 updates and credit balance reporting), b444217fb (canvas, asset sync retries,
 skill market loading, model channels, Agent queues, drama import and e-commerce
 drafts), ed03e63da (read errors, JSON binding errors, finance request size limits
-and Agent lesson list limits), cf59e0225 (provider adapters), 3dcf8e6c5,
+and Agent lesson list limits), cf59e0225 (provider adapters), 3dcf8e6c5
+(storage checks and e-commerce generated image limits),
 5c0ad65d8 and 0cad55158 (storage checks),
 d173f8cfd (Agent panel keyboard resizing), 3c7e3fa78 (asset and canvas reads,
 SMTP delivery after acceptance, price tier and SQLite to PostgreSQL migrations),
