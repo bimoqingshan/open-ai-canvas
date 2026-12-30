@@ -48,14 +48,22 @@ test.each([
     const get = spyOn(http, "get").mockResolvedValue(completed(candidate));
     const events = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`event: terminal\ndata: ${JSON.stringify({ finalText: candidate })}\n\n`, { headers: { "content-type": "text/event-stream" } }));
     const applied: string[] = [];
+    const applyFinished = Promise.withResolvers<void>();
+    const onApply = async (value: string) => {
+        applied.push(value);
+        applyFinished.resolve();
+    };
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     try {
         await act(async () => {
-            root.render(<SegmentPromptRewrite projectId="project-1" episodeId="episode-1" segment={segment} prompt="参考图1走进画面。" model={savedModel} disabled={false} inlineReferences={[]} onApply={async (value) => applied.push(value)} />);
+            root.render(<SegmentPromptRewrite projectId="project-1" episodeId="episode-1" segment={segment} prompt="参考图1走进画面。" model={savedModel} disabled={false} inlineReferences={[]} onApply={onApply} />);
         });
-        await act(async () => host.querySelector<HTMLButtonElement>(".drama-sheet-link")!.click());
+        await act(async () => {
+            host.querySelector<HTMLButtonElement>(".drama-sheet-link")!.click();
+            await applyFinished.promise;
+        });
         expect(host.querySelector('[role="alert"]')?.textContent).toBeUndefined();
         expect(post).toHaveBeenCalledTimes(1);
         expect(post.mock.calls[0][0]).toBe("/tasks");
