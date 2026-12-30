@@ -1,6 +1,6 @@
 import "@/styles/features/drama-projects.css";
 import "@/styles/features/projects-pages.css";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Dropdown } from "antd";
 import { ArrowUpRight, BookOpenText, ClipboardPaste, Clapperboard, ExternalLink, FileUp, MoreHorizontal, Plus, Trash2 } from "lucide-react";
@@ -31,6 +31,19 @@ const STATUS_FILTERS: Array<{ value: DramaStatus | "all"; label: string }> = [
     { value: "draft", label: "未开始" },
 ];
 const ACCEPT = ".txt,.md,.markdown,text/plain,text/markdown";
+
+function navigateStatusFilters(event: KeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    const current = buttons.findIndex((button) => button === event.target);
+    if (current < 0) return;
+    event.preventDefault();
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (current + step + buttons.length) % buttons.length;
+    if (next === current) return;
+    buttons[next].focus();
+    buttons[next].click();
+}
 
 export default function DramaListPage() {
     const navigate = useNavigate();
@@ -146,7 +159,7 @@ export default function DramaListPage() {
                                     setKeyword(next);
                                 }}
                             />
-                            <div className="drama-library-status" role="radiogroup" aria-label="按状态筛选">
+                            <div className="drama-library-status" role="radiogroup" aria-label="按状态筛选" onKeyDown={navigateStatusFilters}>
                                 {STATUS_FILTERS.map((item) => {
                                     const count = item.value === "all" ? total : counts[item.value] || 0;
                                     if (item.value !== "all" && !count && status !== item.value) return null;
@@ -156,6 +169,7 @@ export default function DramaListPage() {
                                             type="button"
                                             role="radio"
                                             aria-checked={status === item.value}
+                                            tabIndex={status === item.value ? 0 : -1}
                                             className={`drama-library-status-item is-${item.value}`}
                                             onClick={() => {
                                                 setPage(1);

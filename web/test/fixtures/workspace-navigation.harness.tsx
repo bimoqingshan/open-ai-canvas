@@ -5,10 +5,14 @@ const dom = new Window({ url: "http://localhost/" });
 for (const [key, value] of Object.entries({
     window: dom,
     document: dom.document,
+    Document: dom.Document,
+    DocumentFragment: dom.DocumentFragment,
     navigator: dom.navigator,
     localStorage: dom.localStorage,
     sessionStorage: dom.sessionStorage,
     HTMLElement: dom.HTMLElement,
+    HTMLBodyElement: dom.HTMLBodyElement,
+    HTMLHtmlElement: dom.HTMLHtmlElement,
     HTMLInputElement: dom.HTMLInputElement,
     Element: dom.Element,
     SVGElement: dom.SVGElement,
@@ -28,7 +32,7 @@ for (const [key, value] of Object.entries({
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 
 // 列表只需预热编辑器模块；目标路由由 MemoryRouter 记录，不在测试中挂载整个编辑器。
-mock.module("@/lib/workspace-route-modules", () => ({ loadCanvasProjectPage: async () => undefined }));
+mock.module("@/lib/workspace-route-modules", () => ({ loadCanvasProjectPage: async () => undefined, preloadWorkspaceRoute: () => {} }));
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { createMemoryRouter, RouterProvider } = await import("react-router");
@@ -41,6 +45,7 @@ const initialFeatures = useUserStore.getState().features;
 const { useCanvasStore, withCanvasStorePersistenceSuppressed } = await import("@/stores/canvas/use-canvas-store");
 const { WorkspaceCommandPalette } = await import("@/components/layout/workspace-command-palette");
 const { default: CanvasPage } = await import("@/pages/canvas");
+const { default: DramaListPage } = await import("@/pages/projects");
 const { default: TasksPage } = await import("@/pages/tasks");
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
@@ -87,6 +92,7 @@ async function render(initialEntries: string[]) {
             { path: "/create", element: <Search /> },
             { path: "/ecommerce", element: <Search /> },
             { path: "/tasks", element: <TasksPage /> },
+            { path: "/projects", element: <DramaListPage /> },
             { path: "/teams/:id/create", element: <Search /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <p>编辑器</p> },
@@ -353,6 +359,94 @@ test("选择完成后的普通回车仍能打开高亮入口", async () => {
     expect(await key(input, "Enter")).toBe(true);
     expect(router.state.location.pathname).toBe("/");
     expect(input.isConnected).toBe(false);
+});
+
+test("画布项目筛选保留长名称和筛选范围，批选数量从首次勾选到清空持续播报", async () => {
+    const name = "长项目名称".repeat(30);
+    client.setQueryData(["projects"], { projects: [{ project: { id: "p1", name } }] });
+    withCanvasStorePersistenceSuppressed(() => {
+        const { createProject } = useCanvasStore.getState();
+        createProject("独立画布");
+        createProject("第一张", "p1");
+        createProject("第二张", "p1");
+    });
+    await render(["/canvas"]);
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="按所属项目筛选"]')!;
+    await act(async () => trigger.click());
+    await frame();
+    const option = document.querySelector<HTMLElement>('[role="menuitem"] .truncate')!;
+    expect(option.title).toBe(name);
+    expect(option.textContent).toBe(name);
+    await act(async () => option.click());
+    expect(trigger.title).toBe(name);
+    expect(trigger.querySelector(".truncate")?.textContent).toBe(name);
+    const boxes = host.querySelectorAll<HTMLInputElement>(".canvas-collection-select input");
+    expect(boxes).toHaveLength(2);
+    const live = host.querySelector<HTMLElement>('.collection-content [role="status"][aria-live="polite"][aria-atomic="true"]')!;
+    const bar = () => host.querySelector('[role="group"][aria-label="批量操作"]');
+    expect(bar()).toBeNull();
+    const toggle = async (index: number, count: number) => {
+        await act(async () => boxes[index].click());
+        expect(live.isConnected).toBe(true);
+        expect(live.textContent).toBe(`已选 ${count} 个画布`);
+        if (count) expect(bar()?.querySelector("strong")?.textContent).toBe(live.textContent);
+        else expect(bar()).toBeNull();
+    };
+    await toggle(0, 1);
+    await toggle(1, 2);
+    await toggle(0, 1);
+    await toggle(1, 0);
+});
+
+test("短剧状态键盘导航只遍历可见项，循环移动焦点并从第一页重新筛选", async () => {
+    const requests: unknown[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        if (config.url !== "/dramas") throw new Error(`Unexpected request ${config.url}`);
+        const { page, pageSize, status } = config.params;
+        requests.push({ page, status });
+        // 切换过程中已完成作品归零，当前筛选仍须保留并能移出焦点。
+        const completed = status === "completed" ? 0 : 2;
+        const statusCounts = { all: 30 + completed, running: 30, paused: 0, completed, draft: 0 };
+        const item = { project: { id: "drama", name: "测试作品", updatedAt: "2026-11-27T02:00:00.000Z" }, status: "running", episodeCount: 0 };
+        const total = statusCounts[(status || "all") as keyof typeof statusCounts];
+        const data = { page, pageSize, total, statusCounts, items: total ? [item] : [] };
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data } };
+    };
+    const waitForList = async () => {
+        const deadline = performance.now() + 2000;
+        do {
+            await frame();
+            const group = host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="按状态筛选"]');
+            if (group && !client.isFetching({ queryKey: ["dramas"] }) && !host.querySelector(".drama-library-grid.is-stale")) return group;
+        } while (performance.now() < deadline);
+        throw new Error(`短剧列表未就绪：${router.state.location.pathname} ${host.textContent}`);
+    };
+    await render(["/projects"]);
+    const group = await waitForList();
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect(buttons.map((button) => button.textContent)).toEqual(["全部32", "制作中30", "已完成2"]);
+    expect(buttons.map((button) => button.tabIndex)).toEqual([0, -1, -1]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".app-pagination-next")!.click());
+    await waitForList();
+    expect(requests.at(-1)).toEqual({ page: 2, status: undefined });
+    buttons[0].focus();
+    expect(await key(buttons[0], "Tab")).toBe(false);
+    const move = async (name: string, index: number) => {
+        expect(await key(document.activeElement!, name)).toBe(true);
+        await waitForList();
+        expect(document.activeElement === buttons[index]).toBe(true);
+        expect(buttons.map((button) => button.tabIndex)).toEqual(buttons.map((_, i) => (i === index ? 0 : -1)));
+        expect(buttons[index].getAttribute("aria-checked")).toBe("true");
+    };
+    await move("ArrowRight", 1);
+    expect(requests.at(-1)).toEqual({ page: 1, status: "running" });
+    await move("ArrowRight", 2);
+    expect(requests.at(-1)).toEqual({ page: 1, status: "completed" });
+    expect(buttons[2].textContent).toBe("已完成0");
+    await move("ArrowRight", 0);
+    await move("ArrowLeft", 2);
+    await move("Home", 0);
+    await move("End", 2);
 });
 
 test.each(["handoff", "new"])("画布打开模式 %s 只替换一次性中转，保留草稿和查询参数", async (mode) => {

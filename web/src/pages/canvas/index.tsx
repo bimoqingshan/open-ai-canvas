@@ -203,9 +203,24 @@ export default function CanvasPage() {
     const hasRenderableProjects = visibleProjects.length > 0;
     const hasMore = userId ? libraryQuery.hasNextPage : visibleProjects.length < filteredProjects.length;
     const selectedProjects = projects.filter((project) => selectedIds.includes(project.id));
+    const selectionLabel = `已选 ${selectedIds.length} 个画布`;
     const projectFilterLabel = projectFilter === "all" ? "全部画布" : projectFilter === "independent" ? "自由画布" : projectNames.get(projectFilter) || "项目画布";
     const sortLabel = sort === "name" ? "按名称" : sort === "nodes" ? "按节点" : "最近更新";
-    const projectFilterItems = useMemo(() => [{ key: "all", label: "全部画布" }, { key: "independent", label: "自由画布" }, ...(projectQuery.data?.projects || []).map(({ project }) => ({ key: project.id, label: project.name }))], [projectQuery.data]);
+    const projectFilterItems = useMemo(
+        () => [
+            { key: "all", label: "全部画布" },
+            { key: "independent", label: "自由画布" },
+            ...(projectQuery.data?.projects || []).map(({ project }) => ({
+                key: project.id,
+                label: (
+                    <span className="block max-w-56 truncate" title={project.name}>
+                        {project.name}
+                    </span>
+                ),
+            })),
+        ],
+        [projectQuery.data],
+    );
     const sortItems = [
         { key: "updated", label: "最近更新", icon: <Clock3 className="size-3.5" /> },
         { key: "name", label: "按名称", icon: <ArrowDownAZ className="size-3.5" /> },
@@ -306,8 +321,8 @@ export default function CanvasPage() {
                     <ListSearchInput value={keyword} placeholder="搜索画布" aria-label="搜索画布" onValueChange={setKeyword} />
                     {!workspaceTeamId && (
                         <Dropdown trigger={["click"]} placement="bottomLeft" menu={{ items: projectFilterItems, selectedKeys: [projectFilter], onClick: ({ key }) => setProjectFilter(String(key)) }}>
-                            <Button icon={<SlidersHorizontal />} aria-label="按所属项目筛选">
-                                {projectFilterLabel}
+                            <Button icon={<SlidersHorizontal />} aria-label="按所属项目筛选" className="min-w-0 max-w-full" title={projectFilterLabel}>
+                                <span className="min-w-0 max-w-48 truncate">{projectFilterLabel}</span>
                             </Button>
                         </Dropdown>
                     )}
@@ -320,9 +335,15 @@ export default function CanvasPage() {
             </div>
 
             <div className="collection-content">
+                {/* 播报区域常驻，首次选中和清空选择时也能读出数量。 */}
+                <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {selectionLabel}
+                </span>
                 {selectedIds.length ? (
-                    <div className="collection-selection-bar">
-                        <strong className="mr-auto font-medium">已选 {selectedIds.length} 个画布</strong>
+                    <div className="collection-selection-bar" role="group" aria-label="批量操作">
+                        <strong className="mr-auto font-medium" aria-hidden="true">
+                            {selectionLabel}
+                        </strong>
                         {!workspaceTeamId && (
                             <Button
                                 size="small"
