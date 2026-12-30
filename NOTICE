@@ -63,6 +63,7 @@ Selected post-change upstream references for this integration
   Agent panel movement and tablet focus     fe50c0aa2, 78995a43e
   Canvas asset categories and filter reset  78995a43e
   Group selection and list navigation       8f671ea2c, 588c4d3c7, 9db1d6e65
+  Drag and box selection pointer handling   8f671ea2c
   Drama source import and keyboard selection cef5600a0, 9db1d6e65
   Plugin, Eagle and wallet accessibility     b20123dfe, 0827434d8
   Team member scrolling and invitations     5aecc1ebc
@@ -73,10 +74,10 @@ Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
 task admission and results, Ark asset response fields, generation modes,
 official asset resource ownership, prompt template variables, style and
 video inputs, RunningHub media bindings and multiple outputs, voice metadata,
-provider failure messages, deletion retry intervals, lesson proposal validation,
+provider failure messages, deletion retry intervals, offload retry tests, lesson proposal validation,
 drama, Agent root recovery, compaction, interjections and previs
 node binding), 759b4e197 (project activity checks, drama revisions, workbench
-updates and credit balance reporting), b444217fb (canvas, asset sync retries,
+updates, backup directory sync tests and credit balance reporting), b444217fb (canvas, asset sync retries,
 skill market loading, model channels, Agent queues, drama import and e-commerce
 drafts), ed03e63da (read errors, JSON binding errors, finance request size limits
 and Agent lesson list limits), cf59e0225 (provider adapters), 3dcf8e6c5
