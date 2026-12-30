@@ -48,7 +48,7 @@ Selected post-change upstream references for this integration
   Canvas node search and keyboard controls   e92840941
   Compact workbench assistant, scene covers  80cc8bbb0
   Mobile navigation focus                    4085fda77
-  Settings navigation                        5aecc1ebc
+  Settings navigation and panel sizing       5aecc1ebc
   Creation drafts and canvas handoff         c62d6d0c0, 588c4d3c7
   Task references during asset deletion      a343082c4
   Canvas write checks and transcode logs     934669839
@@ -58,6 +58,7 @@ Selected post-change upstream references for this integration
   Drama reference checks                    ddf2fdad8
   Wallet storage usage and task model names 0827434d8, 1b98973f0
   Agent panel movement and tablet focus     fe50c0aa2, 78995a43e
+  Canvas asset categories and filter reset  78995a43e
   Group selection and list navigation       8f671ea2c, 588c4d3c7, 9db1d6e65
   Drama source import and keyboard selection cef5600a0, 9db1d6e65
   Plugin, Eagle and wallet accessibility     b20123dfe, 0827434d8
@@ -68,7 +69,8 @@ Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
 934669839 (resource lookup, provider error handling, payments, plugin retries, video playback,
 task admission and results, Ark asset response fields, generation modes,
 official asset resource ownership, prompt template variables, style and
-video inputs, RunningHub media bindings and multiple outputs,
+video inputs, RunningHub media bindings and multiple outputs, voice metadata,
+provider failure messages, deletion retry intervals, lesson proposal validation,
 drama, Agent root recovery, compaction, interjections and previs
 node binding), 759b4e197 (project activity checks, drama revisions, workbench
 updates and credit balance reporting), b444217fb (canvas, asset sync retries,

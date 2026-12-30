@@ -7,6 +7,8 @@ description: 信封、错误码与 OpenAPI
 
 ## 任务创建、详情与画布分享
 
+- 新建和重试音频任务时，`metadata.resolvedCharacterVersions` 如有值须为数组，兼容画布对象列表和 Agent 字符串列表。`metadata.resolvedCharacterVoiceKey` 如有值须为字符串。类型错误在选价前返回 400，省略或传 `null` 保持原有语义。已入队任务在执行前同样检查。
+- 即梦图片、Seedance 视频和异步音频的失败消息会过滤渠道敏感诊断，隐藏普通提示中的链接。Seedance 只返回独立错误码时仍可显示该错误码。
 - 创建或重试生成任务时，图片的 `metadata.styleProfileJson` 以及视频的 `metadata.videoOperation`、`videoEditOperation`、`videoStartFrameNodeId`、`videoEndFrameNodeId` 如有值须为字符串。传错类型在选价前返回 400，错误提示包含具体字段名。省略或传 `null` 沿用原行为，视频提示词仍取输入框正文。
 - RunningHub 的参考图片、视频和音频按媒体类别和该类别中的位置匹配工作流字段，蒙版单独匹配。客户端素材 ID 相同或为空不影响匹配。
 - RunningHub 返回多个同类视频或音频时，任务详情的 `resultJson` 内用 `videos`、`audios` 保存对应类别的完整有序列表。`video`、`audio` 分别指向各自首项。单件沿用原有单数字段。读取时优先使用非空列表，避免把兼容字段重复计入。灵画 CLI 返回的 `outputs` 为每个结果提供单独的资源引用。
@@ -1404,7 +1406,7 @@ Agent 已不再注入、召回或写入下列经验条目，记忆设置页只�
 | `PATCH/DELETE /api/agent/memories/:id` | 编辑 / 删除自己的条目；`POST .../:id/decide` 的 `{ decision: "approve" \| "reject" }` 决定待审经验是否以后可用 |
 | `GET /api/agent/memories/export`、`POST /api/agent/memories/import` | 导出当前用户全部状态的旧版经验，格式为 `kind=agent-memories` 的单份 JSON。导入时与本人全部待审及已批准的经验、同批新增经验去重，单批最多 200 条，已批准总量上限为 300 条 |
 | `GET/PATCH /api/agent/memories/settings` | 读取压缩设置或更新 `compactInterval: off/daily/weekly/monthly` 与受管文本模型 |
-| `POST /api/agent/memories/compact` | 按文本模型计费生成压缩提案，返回设置视图的 `taskId/proposalId/lastStatus/summary`；模型完成不直接改删记忆 |
+| `POST /api/agent/memories/compact` | 按文本模型计费生成旧版经验压缩提案，返回设置视图的 `taskId/proposalId/lastStatus/summary`。合并或改写建议中的标题、情境、经验及步骤逐项检查，不合格的建议计入 `skipped`，其余建议保留待审批 |
 | `GET /api/agent/memories/proposals?limit=30` | 返回 `{ proposals }`；每项含 `id/status/version/taskId?/summary/changes/createdAt/decidedAt?`，change 含 `kind`、全部 `before` 和拟保留的 `after` |
 | `POST /api/agent/memories/proposals/:proposalId/decide` | 必填 `{ decision: "approve" \| "reject", version }`；批准原子应用整份提案，拒绝不改原记忆；返回更新后的提案 |
 | `GET /api/agent/memories/revisions?limit=30` | 返回 `{ revisions }`；每项含 `id/proposalId/version/before/after/createdAt/restoredAt?` |

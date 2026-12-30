@@ -5,6 +5,13 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 资产筛选、账户面板和后台任务
+
+- `web/src/components/canvas/canvas-workspace-asset-panel.tsx` 的 `AssetGallery` 管理方舟认证分类、搜索、素材类型和清除筛选。分类定义见 `web/src/lib/asset-category.ts`。
+- `web/src/pages/settings/settings-page.css` 中的容器查询用于同目录的 `diagnostics-panel.tsx` 和 `prompt-preferences-pane.tsx`。
+- `backend/internal/app/provider.go` 检查配音参数。`provider_jimeng.go`、`provider_video.go` 和 `provider_audio.go` 使用 `providerErrorDetail` 过滤渠道错误。
+- `backend/internal/app/cloud_agent_memory_proposal_build.go` 在生成旧版经验提案时逐条校验内容。`backend/internal/app/resource_deletion_worker.go` 根据删除任务尝试次数调整重试间隔并记录告警。
+
 ## 工作流多结果与生成前检查
 
 - `backend/internal/app/workflow_provider.go` 与 `workflow_provider_values.go` 按类型和位置绑定参考素材，`workflow_provider_outputs.go` 按顺序收集产物。`resource_generated.go` 只保存一次首项，`project_workflow.go` 按任务类型取主结果，`external_cli.go` 输出完整列表。
