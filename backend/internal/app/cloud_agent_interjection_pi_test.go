@@ -2,9 +2,11 @@ package app
 
 // Pi 运行时路径的插话送达与退回测试。见 cloud_agent_interjection_pi.go。
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -413,6 +415,52 @@ func TestCloudAgentPiSteeredContinuationCompletesAtFinalAnswer(t *testing.T) {
 	run, _ = agentInterjectionState(t, s, root.ID)
 	if run.Status != "running" {
 		t.Fatalf("工具批次后的步数耗尽不属于最终回答边界，实际 status=%s", run.Status)
+	}
+}
+
+func TestCloudAgentPiFinalAnswerLogsOnlySanitizedFailures(t *testing.T) {
+	s, db, root := interjectionPiRoot(t)
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	s.settleCloudAgentPiFinalAnswer("user", root.ID)
+	if strings.Contains(logs.String(), "pi final answer settle") {
+		t.Fatalf("not at final answer should be a quiet skip: %s", logs.String())
+	}
+	s.settleCloudAgentPiFinalAnswer("user", "https://private.invalid/?token=secret")
+	if !strings.Contains(logs.String(), "pi final answer settle load failed: run= error_type=") {
+		t.Fatalf("missing load failure: %s", logs.String())
+	}
+
+	run, state := agentInterjectionState(t, s, root.ID)
+	run.Status = "running"
+	state.Canonical.Messages = []map[string]any{
+		{"role": "user", "content": "private request"},
+		{"role": "assistant", "content": "private answer"},
+	}
+	interjectionSaveState(t, s, db, run, &state)
+	if err := db.Exec(`CREATE TRIGGER block_settle BEFORE UPDATE ON cloud_agent_executions WHEN NEW.status = 'completed'
+		BEGIN SELECT RAISE(ABORT, 'private database error token=secret'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.settleCloudAgentPiFinalAnswer("user", root.ID)
+	if !strings.Contains(logs.String(), "pi final answer settle persist failed: run="+root.ID+" error_type=") {
+		t.Fatalf("missing persist failure: %s", logs.String())
+	}
+	if stored, _ := agentInterjectionState(t, s, root.ID); stored.Status != "running" {
+		t.Fatalf("failed persist changed run status: %s", stored.Status)
+	}
+	if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", root.ID).Update("state_json", `{"request":"private body"`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.settleCloudAgentPiFinalAnswer("user", root.ID)
+	if !strings.Contains(logs.String(), "pi final answer settle decode failed: run="+root.ID+" error_type=") {
+		t.Fatalf("missing decode failure: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), "https://") {
+		t.Fatalf("settlement log disclosed sensitive details: %s", logs.String())
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -153,10 +154,12 @@ func (s *Service) settleCloudAgentPiFinalAnswer(userID, runID string) {
 	for attempt := 0; attempt < cloudAgentInterjectionAttempts; attempt++ {
 		run, err := s.repo.CloudAgent(userID, runID)
 		if err != nil {
+			log.Printf("[Agent] pi final answer settle load failed: run=%s error_type=%T", sanitizeDiagnosticIdentifier(runID), err)
 			return
 		}
 		state, err := cloudAgentDecode(run)
 		if err != nil {
+			log.Printf("[Agent] pi final answer settle decode failed: run=%s error_type=%T", sanitizeDiagnosticIdentifier(runID), err)
 			return
 		}
 		if cloudAgentRunTerminal(run.Status) || run.Status == "waiting_approval" || run.Status == "waiting_user" {
@@ -174,8 +177,12 @@ func (s *Service) settleCloudAgentPiFinalAnswer(userID, runID string) {
 			state.event(runID, "run_completed", map[string]any{"text": "Agent 已完成", "timestamp": time.Now().Unix()})
 			return cloudAgentSave(current, &state)
 		})
-		if !errors.Is(err, repository.ErrCreationConflict) {
-			return
+		if errors.Is(err, repository.ErrCreationConflict) {
+			continue
 		}
+		if err != nil {
+			log.Printf("[Agent] pi final answer settle persist failed: run=%s error_type=%T", sanitizeDiagnosticIdentifier(runID), err)
+		}
+		return
 	}
 }
