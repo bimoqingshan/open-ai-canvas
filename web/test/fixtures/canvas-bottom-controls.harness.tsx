@@ -431,6 +431,69 @@ test.each([390, 768, 1440, 2048])("真实底部控件在 %ipx 视口内按 Agent
     }
 });
 
+test("精确缩放随短屏和工具条重新定位，键盘退出后还焦，移出焦点时收起", async () => {
+    const host = document.createElement("main");
+    document.body.append(host);
+    const root = createRoot(host);
+    const scales: number[] = [];
+    try {
+        await act(async () =>
+            root.render(
+                <>
+                    <div className="canvas-topbar" />
+                    <CanvasZoomControls scale={1} onScaleChange={(value) => scales.push(value)} onFitContent={noop} isMiniMapOpen={false} onToggleMiniMap={noop} onOpenShortcuts={noop} />
+                </>,
+            ),
+        );
+        const controls = host.querySelector<HTMLElement>(".canvas-zoom-controls")!;
+        const trigger = host.querySelector<HTMLButtonElement>('[aria-label="精确缩放"]')!;
+        host.querySelector<HTMLElement>(".canvas-topbar")!.getBoundingClientRect = () => rect(0, 0, 400, 64) as unknown as DOMRect;
+        let top = 196;
+        let left = 290;
+        controls.getBoundingClientRect = () => rect(20, top, 320, 36) as unknown as DOMRect;
+        trigger.getBoundingClientRect = () => rect(left, top, 40, 32) as unknown as DOMRect;
+        await act(async () => trigger.click());
+        const panel = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        const input = panel.querySelector<HTMLInputElement>('[aria-label="缩放百分比"]')!;
+        const slider = panel.querySelector<HTMLInputElement>('input[type="range"]')!;
+        expect(document.activeElement).toBe(input);
+        expect(panel.style.maxHeight).toBe("112px");
+        expect(panel.classList.contains("overflow-y-auto")).toBe(true);
+        Object.defineProperty(panel, "offsetWidth", { value: 220 });
+        const resize = [...observers].find((observer) => observer.elements.has(trigger))!;
+        await act(async () => resize.callback());
+        expect(panel.style.left).toBe("100px");
+        left = 144;
+        await act(async () => trigger.closest("[data-canvas-wheel-scroll]")!.dispatchEvent(new dom.Event("scroll")));
+        expect(panel.style.left).toBe("34px");
+        top = 484;
+        await act(async () => window.dispatchEvent(new dom.Event("resize")));
+        expect(panel.style.maxHeight).toBe("400px");
+        await act(async () => slider.focus());
+        const arrow = new dom.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+        await act(async () => slider.dispatchEvent(arrow));
+        expect(arrow.defaultPrevented).toBe(false);
+        await act(async () => {
+            input.focus();
+            input.value = "250";
+            input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+            input.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(document.activeElement).toBe(trigger);
+        expect(trigger.getAttribute("aria-expanded")).toBe("false");
+        expect(scales).toEqual([]);
+        expect(resize.elements.size).toBe(0);
+        await act(async () => trigger.click());
+        const next = host.querySelector<HTMLButtonElement>('[aria-label="画布快捷键"]')!;
+        await act(async () => next.focus());
+        expect(trigger.getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(next);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 test("真实视图控制保留缩放、快速比例、连线、小地图及快捷键入口", async () => {
     const host = document.createElement("div");
     document.body.append(host);

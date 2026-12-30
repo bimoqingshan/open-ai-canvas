@@ -64,8 +64,9 @@ export function CanvasZoomControls({
     const rangeRef = useRef<HTMLInputElement>(null);
     const dockLabelRef = useRef<HTMLSpanElement>(null);
     const zoomInputRef = useRef<HTMLInputElement>(null);
-    const [precisionOpen, setPrecisionOpen] = useState(false);
-    const [precisionPanelLeft, setPrecisionPanelLeft] = useState(0);
+    const precisionPanelRef = useRef<HTMLDivElement>(null);
+    const [precisionAnchor, setPrecisionAnchor] = useState<HTMLButtonElement | null>(null);
+    const precisionOpen = precisionAnchor !== null;
 
     useLayoutEffect(() => {
         const root = rootRef.current;
@@ -145,30 +146,60 @@ export function CanvasZoomControls({
         return subscribeCanvasViewportPreview(container, (viewport) => updateScaleDisplay(viewport.k));
     }, [containerRef, updateScaleDisplay]);
 
-    useEffect(() => {
-        if (!precisionOpen) return;
-        const close = (event: PointerEvent) => {
-            if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
-                zoomInputRef.current?.blur();
-                setPrecisionOpen(false);
-            }
+    useLayoutEffect(() => {
+        const root = rootRef.current;
+        const panel = precisionPanelRef.current;
+        const input = zoomInputRef.current;
+        if (!precisionAnchor || !root || !panel || !input) return;
+        const viewport = containerRef?.current;
+        const topBar = root.closest("main")?.querySelector(".canvas-topbar");
+        const dock = precisionAnchor.closest("[data-canvas-wheel-scroll]");
+        const place = () => {
+            const box = root.getBoundingClientRect();
+            const button = precisionAnchor.getBoundingClientRect();
+            const width = panel.offsetWidth;
+            const center = button.left + button.width / 2 - box.left;
+            const top = Math.max(0, viewport?.getBoundingClientRect().top ?? 0, topBar?.getBoundingClientRect().bottom ?? 0);
+            panel.style.left = `${Math.max(0, Math.min(center - width / 2, box.width - width))}px`;
+            // 面板贴在工具条上方，预留 8px 间距与 12px 视口边距。
+            panel.style.maxHeight = `${Math.max(0, box.top - top - 20)}px`;
+        };
+        const closeOutside = (event: Event) => {
+            if (!(event.target instanceof Node) || panel.contains(event.target) || precisionAnchor.contains(event.target)) return;
+            if (event.type === "pointerdown") input.blur();
+            setPrecisionAnchor(null);
         };
         const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key !== "Escape" || event.isComposing) return;
-            const input = zoomInputRef.current;
-            if (input) {
-                delete input.dataset.edited;
-                input.value = String(Math.round(liveScaleRef.current * 100));
-            }
-            setPrecisionOpen(false);
+            if (event.key !== "Escape" || event.isComposing || event.repeat) return;
+            event.preventDefault();
+            event.stopPropagation();
+            delete input.dataset.edited;
+            input.value = String(Math.round(liveScaleRef.current * 100));
+            setPrecisionAnchor(null);
+            precisionAnchor.focus({ preventScroll: true });
         };
-        document.addEventListener("pointerdown", close, true);
+        panel.inert = false;
+        place();
+        input.focus({ preventScroll: true });
+        const resize = new ResizeObserver(place);
+        resize.observe(root);
+        resize.observe(precisionAnchor);
+        if (viewport) resize.observe(viewport);
+        dock?.addEventListener("scroll", place);
+        window.addEventListener("resize", place);
+        document.addEventListener("pointerdown", closeOutside, true);
+        document.addEventListener("focusin", closeOutside, true);
         document.addEventListener("keydown", closeOnEscape, true);
         return () => {
-            document.removeEventListener("pointerdown", close, true);
+            panel.inert = true;
+            resize.disconnect();
+            dock?.removeEventListener("scroll", place);
+            window.removeEventListener("resize", place);
+            document.removeEventListener("pointerdown", closeOutside, true);
+            document.removeEventListener("focusin", closeOutside, true);
             document.removeEventListener("keydown", closeOnEscape, true);
         };
-    }, [precisionOpen]);
+    }, [precisionAnchor, containerRef]);
 
     function commitScale(nextScale: number) {
         const clampedScale = clampCanvasScale(nextScale);
@@ -199,7 +230,7 @@ export function CanvasZoomControls({
                       icon: <LayoutTemplate />,
                       active: !!onFinishAutoArrange,
                       onClick: () => {
-                          setPrecisionOpen(false);
+                          setPrecisionAnchor(null);
                           if (!onFinishAutoArrange) onAutoArrange();
                       },
                   },
@@ -231,17 +262,7 @@ export function CanvasZoomControls({
                 </span>
             ),
             active: precisionOpen,
-            onClick: (event) => {
-                const root = rootRef.current;
-                const button = event.currentTarget;
-                if (root && button) {
-                    const rootBox = root.getBoundingClientRect();
-                    const buttonBox = button.getBoundingClientRect();
-                    const panelWidth = Math.min(220, Math.max(0, rootBox.width));
-                    setPrecisionPanelLeft(Math.min(Math.max(0, buttonBox.left - rootBox.left + buttonBox.width / 2 - panelWidth / 2), Math.max(0, rootBox.width - panelWidth)));
-                }
-                setPrecisionOpen((value) => !value);
-            },
+            onClick: (event) => setPrecisionAnchor(precisionOpen ? null : event.currentTarget),
         },
         { kind: "separator", id: "help-separator" },
         { id: "zoom-shortcuts", label: "画布快捷键", icon: <HelpCircle />, onClick: onOpenShortcuts },
@@ -268,13 +289,17 @@ export function CanvasZoomControls({
             <AnimatePresence>
                 {precisionOpen ? (
                     <motion.div
+                        ref={precisionPanelRef}
+                        role="dialog"
+                        aria-label="画布缩放比例"
                         initial={{ opacity: 0, y: 4 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0 }}
                         transition={{ duration: aceternityMotion.duration.panel }}
-                        className="aceternity-floating-panel absolute bottom-full mb-2 w-[220px] max-w-full overflow-hidden rounded-[var(--panel-radius)] border p-2"
-                        style={{ left: precisionPanelLeft, background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text, boxShadow: "var(--elevation-overlay)" }}
+                        className="aceternity-floating-panel absolute bottom-full mb-2 w-[220px] max-w-full overflow-y-auto overscroll-contain rounded-[var(--panel-radius)] border p-2"
+                        style={{ background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text, boxShadow: "var(--elevation-overlay)" }}
                         data-canvas-wheel-scroll
+                        onKeyDown={(event) => event.stopPropagation()}
                     >
                         <div className="flex items-center justify-between gap-3">
                             <span>
@@ -298,7 +323,6 @@ export function CanvasZoomControls({
                                     }}
                                     onBlur={(event) => submitZoom(event.currentTarget)}
                                     onKeyDown={(event) => {
-                                        event.stopPropagation();
                                         if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
                                         event.preventDefault();
                                         submitZoom(event.currentTarget);
@@ -340,7 +364,7 @@ export function CanvasZoomControls({
                                 style={{ background: theme.spatial.surface, borderColor: theme.toolbar.border }}
                                 onClick={() => {
                                     onFitSelection();
-                                    setPrecisionOpen(false);
+                                    setPrecisionAnchor(null);
                                 }}
                             >
                                 适应选区
