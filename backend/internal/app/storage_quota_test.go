@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -97,6 +98,69 @@ func TestSaveTaskCompletionPersistsRelatedRowsTogether(t *testing.T) {
 	}
 	if task.Status != model.TaskStatusSucceeded || resultCount != 1 {
 		t.Fatalf("completion = status:%s results:%d", task.Status, resultCount)
+	}
+}
+
+func TestSaveTeamTextCompletionCountsAssetIDBeforeQuotaCheck(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(append(storageQuotaTestModels(), &model.BillingOrder{})...); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db)}
+	policy, err := svc.RuntimePolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{ID: "team-text", UserID: model.TeamContentKey("team"), Type: "canvas_text", Status: model.TaskStatusRunning, BillingOrderID: "order", InputJSON: `{"mode":"text"}`}
+	order := model.BillingOrder{ID: task.BillingOrderID, TaskID: task.ID, TeamID: "team", UserID: "author"}
+	assetID := generationMediaAssetID(task.ID, 0)
+	result := []byte(`{"text":"台词"}`)
+	finalResult := `{"assetId":"` + assetID + `","text":"台词"}`
+	ops := []byte(`[{"op":"add"}]`)
+	limit := gigabytes(policy.Resource.TaskDataGB)
+	// 用历史增量的字节计数模拟接近配额的账号，实际落库结果含 assetId 后恰好超出 1 字节。
+	history := model.TaskTextDelta{ID: "history", UserID: task.UserID, TaskID: "previous", ByteCount: limit - int64(len(task.InputJSON)+len(finalResult)+len(ops)) + 1}
+	for _, row := range []any{&task, &order, &history} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = svc.saveTaskCompletionWithinStorageQuota(&task, result, ops, true)
+	var quota *AppError
+	if !errors.As(err, &quota) || quota.Code != CodeQuotaExceeded {
+		t.Fatalf("expected quota rejection, got %v", err)
+	}
+	var stored model.Task
+	if err := db.First(&stored, "id = ?", task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != model.TaskStatusRunning || stored.Status != model.TaskStatusRunning || stored.ResultJSON != "" {
+		t.Fatalf("over-quota completion changed task: %s %s %q", task.Status, stored.Status, stored.ResultJSON)
+	}
+	for _, row := range []any{&model.Asset{}, &model.Result{}} {
+		var count int64
+		if err := db.Model(row).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("over-quota completion wrote %T: count=%d err=%v", row, count, err)
+		}
+	}
+
+	if err := db.Model(&history).Update("byte_count", history.ByteCount-1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.saveTaskCompletionWithinStorageQuota(&task, result, ops, true); err != nil {
+		t.Fatal(err)
+	}
+	var asset model.Asset
+	if err := db.First(&asset, "id = ? AND user_id = ?", assetID, task.UserID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != model.TaskStatusSucceeded || task.ResultJSON != finalResult || asset.CreatedBy != order.UserID {
+		t.Fatalf("completion = status:%s result:%s author:%s", task.Status, task.ResultJSON, asset.CreatedBy)
+	}
+	usage, err := svc.repo.UserTaskStorageUsage(task.UserID)
+	cached, ok := svc.storageUsageCache.getTask(task.UserID, time.Now())
+	if err != nil || usage.TaskBytes != limit || !ok || cached.TaskBytes != limit {
+		t.Fatalf("expected exact limit %d, stored=%d cached=%d ok=%v err=%v", limit, usage.TaskBytes, cached.TaskBytes, ok, err)
 	}
 }
 

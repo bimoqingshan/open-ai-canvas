@@ -144,25 +144,6 @@ func (s *Service) saveTaskCompletionWithinStorageQuotaWithHook(task *model.Task,
 	unlock := s.lockUserStorage(task.UserID)
 	defer unlock()
 
-	publicInputJSON := publicTaskInputJSON(task.InputJSON)
-	taskDelta := int64(len(resultJSON) + len(publicInputJSON) - len(task.ResultJSON) - len(task.InputJSON))
-
-	results := make([]model.Result, 0, 2)
-	if hasCanvasOps {
-		results = append(results, model.Result{ID: newID(), UserID: task.UserID, TaskID: task.ID, Kind: "canvas_ops", Payload: string(opsJSON)})
-	}
-	for index := range results {
-		taskDelta += int64(len(results[index].URL) + len(results[index].Payload))
-	}
-
-	taskUsage, err := s.cachedTaskStorageUsage(s.repo, task.UserID, taskDelta, policy.Resource)
-	if err != nil {
-		return err
-	}
-	if err := validateTaskDataGrowthQuotaWithPolicy(taskUsage, taskDelta, policy.Resource); err != nil {
-		return err
-	}
-
 	var register func(*repository.Repository) error
 	var assetDelta int64
 	if _, team := model.TeamIDFromContentKey(task.UserID); team && task.Type == "canvas_text" {
@@ -181,7 +162,24 @@ func (s *Service) saveTaskCompletionWithinStorageQuotaWithHook(task *model.Task,
 		register = func(repo *repository.Repository) error { return repo.UpsertAsset(&asset) }
 		resultJSON = encoded
 	}
-	usage := taskUsage
+
+	// 团队文本结果会补入 assetId，缓存判定与配额校验都要使用补全后的字节数。
+	publicInputJSON := publicTaskInputJSON(task.InputJSON)
+	taskDelta := int64(len(resultJSON) + len(publicInputJSON) - len(task.ResultJSON) - len(task.InputJSON))
+	results := make([]model.Result, 0, 2)
+	if hasCanvasOps {
+		results = append(results, model.Result{ID: newID(), UserID: task.UserID, TaskID: task.ID, Kind: "canvas_ops", Payload: string(opsJSON)})
+	}
+	for index := range results {
+		taskDelta += int64(len(results[index].URL) + len(results[index].Payload))
+	}
+	usage, err := s.cachedTaskStorageUsage(s.repo, task.UserID, taskDelta, policy.Resource)
+	if err != nil {
+		return err
+	}
+	if err := validateTaskDataGrowthQuotaWithPolicy(usage, taskDelta, policy.Resource); err != nil {
+		return err
+	}
 
 	expectedStatus := task.Status
 	completed := *task
