@@ -1,10 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
-	"io"
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
@@ -19,18 +15,10 @@ func registerChannelModelBatchRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
-		decoder := json.NewDecoder(c.Request.Body)
-		decoder.DisallowUnknownFields()
 		var req struct {
 			Models []service.BatchChannelModelUpdate `json:"models"`
 		}
-		if err := decoder.Decode(&req); err != nil {
-			failBind(c, err)
-			return
-		}
-		if err := decoder.Decode(new(any)); err != io.EOF {
-			fail(c, http.StatusBadRequest, service.BadAuthRequest("请求只能包含一个 JSON 对象"))
+		if !bindStrictFinanceJSON(c, &req, 2<<20) {
 			return
 		}
 		var updated int

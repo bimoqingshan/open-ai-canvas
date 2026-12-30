@@ -79,7 +79,10 @@ func TestBatchModelUpdateHTTPContract(t *testing.T) {
 				t.Fatalf("role=%s status=%d body=%s", role, w.Code, w.Body.String())
 			}
 		}
-		for _, bad := range []string{`{}`, `null`, `{"models":null}`, `{"models":[]}`, payload(map[string]any{}), payload(map[string]any{"enabled": nil}), payload(map[string]any{"apiKey": "secret"}), payload(map[string]any{"capabilityTemplate": map[string]any{"protocol": "chat-completion", "capabilityConfig": map[string]any{"version": 1, "unknown": true}}}), payload(map[string]any{"description": strings.Repeat("a", 2<<20)})} {
+		if w := call("admin", path, payload(map[string]any{"description": strings.Repeat("a", 2<<20)})); w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized batch status=%d body=%s", w.Code, w.Body.String())
+		}
+		for _, bad := range []string{`{}`, `null`, `{"models":null}`, `{"models":[]}`, payload(map[string]any{}), payload(map[string]any{"enabled": nil}), payload(map[string]any{"apiKey": "secret"}), payload(map[string]any{"capabilityTemplate": map[string]any{"protocol": "chat-completion", "capabilityConfig": map[string]any{"version": 1, "unknown": true}}})} {
 			w := call("admin", path, bad)
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("invalid status=%d body=%s", w.Code, w.Body.String())

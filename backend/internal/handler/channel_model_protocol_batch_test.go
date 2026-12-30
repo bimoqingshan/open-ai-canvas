@@ -144,6 +144,13 @@ func TestGroupedProtocolHTTPContract(t *testing.T) {
 			for i := range many {
 				many[i] = fmt.Sprintf("model-%d", i)
 			}
+			t.Run("body limit", func(t *testing.T) {
+				before := snapshot()
+				response := call("admin", payload(group(ids[:1], strings.Repeat("x", 33<<10))))
+				if response.Code != http.StatusRequestEntityTooLarge || !reflect.DeepEqual(before, snapshot()) {
+					t.Fatalf("oversized protocol batch status=%d body=%s", response.Code, response.Body.String())
+				}
+			})
 			for _, bad := range []struct{ name, body string }{
 				{"empty object", `{}`}, {"null object", `null`}, {"null groups", `{"groups":null}`}, {"empty groups", `{"groups":[]}`}, {"null group", `{"groups":[null]}`},
 				{"unknown top", encode(map[string]any{"groups": []any{group(ids[:1], "openai-response")}, "extra": true})}, {"unknown group", payload(map[string]any{"modelIds": ids[:1], "protocol": "openai-response", "extra": true})},
@@ -160,7 +167,7 @@ func TestGroupedProtocolHTTPContract(t *testing.T) {
 				{"missing model", payload(group(ids[:1], "openai-response"), group([]string{"missing"}, "gemini-image"))},
 				{"five groups", payload(group(many[:1], "a"), group(many[1:2], "b"), group(many[2:3], "c"), group(many[3:4], "d"), group(many[4:5], "e"))},
 				{"total limit", payload(group(many[:50], "openai-response"), group(many[50:], "gemini-image"))},
-				{"trailing JSON", valid + ` {}`}, {"body limit", payload(group(ids[:1], strings.Repeat("x", 33<<10)))},
+				{"trailing JSON", valid + ` {}`},
 			} {
 				t.Run(bad.name, func(t *testing.T) {
 					before := snapshot()

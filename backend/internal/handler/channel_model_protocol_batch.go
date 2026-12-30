@@ -1,10 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
-	"io"
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
@@ -18,16 +14,8 @@ func handleChannelModelBatchProtocol(c *gin.Context, svc *service.Service) {
 		failService(c, err)
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.DisallowUnknownFields()
 	var req service.ChannelModelBatchProtocolRequest
-	if err := decoder.Decode(&req); err != nil {
-		failBind(c, err)
-		return
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		failService(c, service.BadAuthRequest("请求只能包含一个 JSON 对象"))
+	if !bindStrictFinanceJSON(c, &req, 32<<10) {
 		return
 	}
 	var updated int
