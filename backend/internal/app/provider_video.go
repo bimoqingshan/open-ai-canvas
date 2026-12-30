@@ -626,21 +626,20 @@ func seedanceVideosMediaURL(media providerMedia) (string, error) {
 }
 
 func seedanceErrorMessage(state map[string]interface{}) string {
-	if errorValue, ok := state["error"].(map[string]interface{}); ok {
-		message := stringField(errorValue, "message")
-		code := stringField(errorValue, "code")
-		if message != "" && code != "" {
-			return code + "：" + message
-		}
-		if message != "" {
-			return message
-		}
+	detail, _ := state["error"].(map[string]interface{})
+	message := strings.TrimSpace(stringField(detail, "message"))
+	code := firstNonEmptyString(stringField(detail, "code"), stringField(state, "error_code"))
+	if code == "" {
+		return providerErrorDetail(message)
 	}
-	code := stringField(state, "error_code")
-	if code != "" {
-		return code
+	if message == "" {
+		// 纯数字错误码会被 providerErrorDetail 视为不含消息字段的 JSON 数值。
+		if _, err := strconv.ParseUint(code, 10, 64); err == nil {
+			return code
+		}
+		return providerErrorDetail(code)
 	}
-	return ""
+	return providerErrorDetail(code + "：" + message)
 }
 
 // shouldStreamVideoDownloadToFile returns true when a real task worker is

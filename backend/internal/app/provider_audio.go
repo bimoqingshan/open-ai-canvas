@@ -174,7 +174,7 @@ func asyncAudioResultURL(state map[string]interface{}) string {
 
 func asyncAudioErrorMessage(state map[string]interface{}) string {
 	_, message := providerFailureDetails(state)
-	return defaultString(message, firstNonEmptyString(stringField(state, "message"), "上游返回失败状态"))
+	return defaultString(providerErrorDetail(message), "上游返回失败状态")
 }
 
 func decodeProviderDataURL(value string) (string, []byte, error) {
