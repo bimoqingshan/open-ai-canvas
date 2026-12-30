@@ -233,6 +233,63 @@ test("创作历史网格与详情保留超长模型全名，整卡悬停也能�
     }
 });
 
+test("创作历史仅播放选中的一项，下载选中的原件，不重发任务或重复展示首条", async () => {
+    useUserStore.setState({ user: searchUser, features: { ...initialFeatures, shortDramaEnabled: false } });
+    const videos = [{ storageKey: "resource:clip-one" }, { storageKey: "resource:clip-two" }];
+    const audios = [{ storageKey: "resource:track-one" }, { resourceId: "track-two" }];
+    const createdAt = "2026-11-27T02:00:00.000Z";
+    const task = { id: "mixed", type: "canvas_video", status: "succeeded", prompt: "多路输出", attempts: 1, provider: "runninghub", createdAt, updatedAt: createdAt };
+    const calls: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        let data: unknown;
+        if (config.url === "/tasks" && config.method === "get") data = { tasks: [task] };
+        else if (config.url === "/tasks/mixed") data = { ...task, resultJson: JSON.stringify({ videos, video: videos[0], audios, audio: audios[0] }) };
+        else if (config.url === "/tasks/mixed/logs") data = [];
+        else if (config.url === "/resources/access") {
+            const items = JSON.parse(config.data).map(({ resourceId, variant, purpose }: { resourceId: string; variant: string; purpose: string }) => {
+                calls.push(`${purpose}:${variant}:${resourceId}`);
+                return { access: { url: `https://media.example.test/${variant}/${resourceId}`, delivery: "origin" } };
+            });
+            data = { items };
+        } else throw new Error(`Unexpected request ${config.method} ${config.url}`);
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data, msg: "" } };
+    };
+    let downloaded = "";
+    const captureDownload = (event: Event) => {
+        if (!(event.target instanceof dom.HTMLAnchorElement)) return;
+        event.preventDefault();
+        downloaded = event.target.href;
+    };
+    const waitFor = async (condition: () => boolean) => {
+        const deadline = Date.now() + 2000;
+        while (!condition() && Date.now() < deadline) await frame();
+        expect(condition()).toBe(true);
+    };
+    const preference = "task-center-view." + searchUser.id;
+    localStorage.setItem(preference, "grid");
+    document.addEventListener("click", captureDownload, true);
+    try {
+        await render(["/tasks"]);
+        await waitFor(() => Boolean(host.querySelector(".task-center-card-hit")));
+        await act(async () => host.querySelector<HTMLButtonElement>(".task-center-card-hit")!.click());
+        await waitFor(() => Boolean(document.querySelector('.task-detail-main video[src$="/clip-one"]')));
+        const options = document.querySelectorAll<HTMLButtonElement>(".task-detail-main button[aria-pressed]");
+        expect(options).toHaveLength(4);
+        expect(calls).toEqual(["display:playback:clip-one"]);
+        await act(async () => options[3].click());
+        await waitFor(() => Boolean(document.querySelector('.task-detail-main audio[src$="/track-two"]')));
+        expect(document.querySelector(".task-detail-main video")).toBeNull();
+        expect(options[3].getAttribute("aria-pressed")).toBe("true");
+        await act(async () => document.querySelector<HTMLButtonElement>('.task-detail-main button[aria-label^="下载"]')!.click());
+        await waitFor(() => Boolean(downloaded));
+        expect(downloaded).toBe("https://media.example.test/original/track-two");
+        expect(calls).toEqual(["display:playback:clip-one", "display:playback:track-two", "download:original:track-two"]);
+    } finally {
+        document.removeEventListener("click", captureDownload, true);
+        localStorage.removeItem(preference);
+    }
+});
+
 test("工作台搜索优先匹配可用场景的内置别名，不请求封面，回车直达改名后的图片场景", async () => {
     useUserStore.setState({ user: searchUser, features: allWorkbenches });
     const calls = serveDirectory();

@@ -8,7 +8,7 @@ import { ApiError } from "@/services/api/request";
 import { linkProjectAsset, moveProjectAsset, updateProjectAssetCategory } from "@/services/api/projects";
 import type { GenerationTask, GenerationTaskOutput } from "@/services/api/task-center";
 import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
-import { createGenerationTaskMaterializer, createIdempotentMaterializeOutput, materializeEffectKey, type MaterializeGenerationTaskOutput } from "@/services/generation-task-materializer";
+import { createGenerationTaskMaterializer, createIdempotentMaterializeOutput, generationTaskMediaOutputs, materializeEffectKey, type MaterializeGenerationTaskOutput } from "@/services/generation-task-materializer";
 import { withGenerationArtifactCommitLock } from "@/services/generation-asset-repository";
 import { uploadGeneratedAssetToConfiguredSources } from "@/services/external-asset-sources";
 import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-storage";
@@ -23,6 +23,7 @@ import { hasRemoteUserDataSyncSession, loadAssetsForUse, saveRemoteUserDataNow, 
 import { getActiveUserScope } from "@/lib/user-scope";
 import { normalizeAssetCategory } from "@/lib/asset-category";
 import { generationAssetTitle } from "@/lib/generation-asset-title";
+import { generationMediaList } from "@/lib/generation-result-media";
 import { runGenerationConsumer } from "@/services/generation-consumer-lifecycle";
 import { ASSET_STORE_KEY, flushAssetStorePersistence, generationAssetId, useAssetStore, type AssetCategory, type AssetStatus, type NewAsset } from "@/stores/use-asset-store";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -431,29 +432,8 @@ function generationTaskResult(task: GenerationTask): BackendGenerationResult {
 
 export function projectGenerationTaskResult(task: GenerationTask, result?: BackendGenerationResult): GenerationTask {
     const projectedResult = result ?? generationTaskResult(task);
-    const outputs: GenerationTaskOutput[] = projectedResult.images?.length
-        ? projectedResult.images.map((image, outputIndex) => ({
-              outputIndex,
-              mediaType: "image" as const,
-              ...(image.storageKey ? { providerArtifactRef: image.storageKey } : {}),
-          }))
-        : projectedResult.video
-          ? [
-                {
-                    outputIndex: 0,
-                    mediaType: "video" as const,
-                    ...(projectedResult.video.storageKey ? { providerArtifactRef: projectedResult.video.storageKey } : {}),
-                },
-            ]
-          : projectedResult.audio
-            ? [
-                  {
-                      outputIndex: 0,
-                      mediaType: "audio" as const,
-                      ...(projectedResult.audio.storageKey ? { providerArtifactRef: projectedResult.audio.storageKey } : {}),
-                  },
-              ]
-            : (task.outputs?.map((output) => ({ ...output })) ?? []);
+    const mediaOutputs = generationTaskMediaOutputs(projectedResult, task.type);
+    const outputs: GenerationTaskOutput[] = mediaOutputs.length ? mediaOutputs : (task.outputs?.map((output) => ({ ...output })) ?? []);
 
     return {
         ...task,
@@ -538,13 +518,13 @@ async function storedGenerationMedia(dataUrl: string, effectKey: string, mediaTy
     };
 }
 
-async function cachedRemoteGenerationVideo(video: NonNullable<BackendGenerationResult["video"]>, signal?: AbortSignal) {
+async function cachedRemoteGenerationVideo(video: NonNullable<BackendGenerationResult["video"]>, primary: boolean, signal?: AbortSignal) {
     if (!video.storageKey) throw new Error("生成视频缺少云端资源标识");
     throwIfAborted(signal);
     // 后端任务成功即代表视频已作为资源持久化；登记素材只需要可用的展示地址。
     // 整段下载到浏览器只是本地缓存加速层：大视频超时或跨域下载失败不能让已落库的作品在页面上“消失”，
     // 所以缓存放到后台预热，不阻塞素材登记或画布节点回写。
-    void getCachedResourceBlob(video.storageKey).catch(() => undefined);
+    if (primary) void getCachedResourceBlob(video.storageKey).catch(() => undefined);
     const url = await resolveMediaUrl(video.storageKey, video.dataUrl);
     throwIfAborted(signal);
     if (!url) throw new Error("生成视频资源地址为空，未标记为成功");
@@ -562,19 +542,23 @@ async function cachedRemoteGenerationVideo(video: NonNullable<BackendGenerationR
 async function generationOutputAsset(input: Parameters<MaterializeGenerationTaskOutput>[0], scope: string): Promise<NewAsset> {
     throwIfAborted(input.signal);
     const result = generationTaskResult(input.task);
-    const title = generationAssetTitle(input.task, input.output.mediaType, input.output.outputIndex, input.task.outputs?.length || result.images?.length || 1);
+    const outputs = input.task.outputs!;
+    const siblings = outputs.filter((output) => output.mediaType === input.output.mediaType);
+    const mediaIndex = siblings.findIndex((output) => output.outputIndex === input.output.outputIndex);
+    const title = generationAssetTitle(input.task, input.output.mediaType, mediaIndex, siblings.length);
     const metadata = {
         source: "generation-task",
         generationEffectKey: input.effectKey,
         taskId: input.task.id,
         outputIndex: input.output.outputIndex,
+        ...(input.output.mediaType !== outputs[0].mediaType ? { secondaryGenerationOutput: true } : {}),
         conversationId: input.task.clientContext?.conversationId,
         messageId: input.task.clientContext?.messageId,
         batchIndex: input.task.clientContext?.batchIndex,
     };
 
     if (input.output.mediaType === "image") {
-        const image = result.images?.[input.output.outputIndex];
+        const image = result.images?.[mediaIndex];
         if (!image) throw new Error("生成任务缺少图片输出");
         const stored = await storedGenerationImage(image, input.effectKey, scope, input.signal);
         return {
@@ -598,10 +582,10 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
     }
 
     if (input.output.mediaType === "video") {
-        const video = result.video;
+        const video = generationMediaList(result.videos, result.video)[mediaIndex];
         if (!video) throw new Error("生成任务缺少视频输出");
         const stored = video.storageKey
-            ? await cachedRemoteGenerationVideo(video, input.signal)
+            ? await cachedRemoteGenerationVideo(video, input.output.outputIndex === 0, input.signal)
             : await storedGenerationMedia(
                   video.dataUrl,
                   input.effectKey,
@@ -638,7 +622,7 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
         };
     }
 
-    const audio = result.audio;
+    const audio = generationMediaList(result.audios, result.audio)[mediaIndex];
     if (!audio) throw new Error("生成任务缺少音频输出");
     const stored = audio.storageKey
         ? {
@@ -880,8 +864,9 @@ export async function consumeGenerationTaskMessage(
     const resultUrls = (dependencies.materializedUrls ?? generationTaskMaterializedUrls)(materialized);
     const resultStorageKeys = (dependencies.materializedStorageKeys ?? generationTaskMaterializedStorageKeys)(materialized);
     const attach = dependencies.attachMessage ?? attachGenerationTaskMessage;
-    const outputs = materialized.outputs?.filter((output) => output.materializedAssetId) ?? [];
-    for (const output of outputs) {
+    const outputs = primaryGenerationOutputs(materialized).filter((output) => output.materializedAssetId);
+    // 音视频消息整组写入一次；依旧逐项登记素材，保留图片原有的批次恢复语义。
+    for (const output of outputs[0]?.mediaType === "image" ? outputs : outputs.slice(0, 1)) {
         await attach(
             materialized,
             messageId,
@@ -895,9 +880,15 @@ export async function consumeGenerationTaskMessage(
     return materialized;
 }
 
+// 快速创作的一条消息只有一种播放器；伴随输出可从任务详情和素材库访问。
+function primaryGenerationOutputs(task: GenerationTask) {
+    const outputs = task.outputs || [];
+    return outputs.filter((output) => output.mediaType === outputs[0].mediaType);
+}
+
 export function generationTaskMaterializedUrls(task: GenerationTask): string[] {
     const assets = useAssetStore.getState().assets;
-    return (task.outputs || []).flatMap((output) => {
+    return primaryGenerationOutputs(task).flatMap((output) => {
         const asset = output.materializedAssetId ? assets.find((candidate) => candidate.id === output.materializedAssetId) : undefined;
         if (!asset) return [];
         if (asset.kind === "image") return [asset.data.dataUrl || asset.coverUrl].filter(Boolean);
@@ -912,7 +903,7 @@ export function generationTaskMaterializedUrls(task: GenerationTask): string[] {
  */
 export function generationTaskMaterializedStorageKeys(task: GenerationTask): string[] {
     const assets = useAssetStore.getState().assets;
-    return (task.outputs || []).flatMap((output) => {
+    return primaryGenerationOutputs(task).flatMap((output) => {
         const asset = output.materializedAssetId ? assets.find((candidate) => candidate.id === output.materializedAssetId) : undefined;
         const storageKey = asset && (asset.kind === "image" || asset.kind === "video" || asset.kind === "audio") ? asset.data.storageKey : "";
         if (storageKey) return [storageKey];

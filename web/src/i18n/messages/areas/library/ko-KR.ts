@@ -130,6 +130,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
             previewTitle: "생성 결과 미리보기",
             generated: "생성 결과",
             generatedItem: "생성 결과 {{index}}",
+            download: "다운로드",
             info: "작업 정보",
             billing: "크레딧",
             failedReason: "실패 원인",

@@ -19,18 +19,22 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { buildBackendToolRequests, type ResponseFunctionTool, type ResponseInputMessage, type ToolChoice, type ToolResponseResult } from "@/services/api/image";
 import { assertAgentExchangeBudget } from "@/lib/canvas/agent-context-budget";
 import { parseLayeredGenerationMetadata } from "@/lib/canvas/canvas-image-layers";
+import { generationMediaList, type GeneratedMediaFile } from "@/lib/generation-result-media";
 
 export { logicalModelIDForConfig };
 
 export type BackendGenerationMode = "text" | "image" | "video" | "audio";
+type GeneratedVideo = GeneratedMediaFile & { width?: number; height?: number };
+type GeneratedAudio = GeneratedMediaFile & { format?: string };
 
 export type BackendGenerationResult = {
     projectAssetImageStatus?: "bound" | "stale";
     mode?: BackendGenerationMode;
     images?: Array<{ dataUrl: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string }>;
-    video?: { dataUrl: string; storageKey?: string; width?: number; height?: number; durationMs?: number; bytes?: number; mimeType?: string };
-    audio?: { dataUrl: string; storageKey?: string; durationMs?: number; bytes?: number; mimeType?: string; format?: string };
-    audios?: Array<{ dataUrl: string; storageKey?: string; durationMs?: number; bytes?: number; mimeType?: string; format?: string }>;
+    video?: GeneratedVideo;
+    videos?: GeneratedVideo[];
+    audio?: GeneratedAudio;
+    audios?: GeneratedAudio[];
     text?: string;
     assetId?: string;
     toolCalls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string }; thoughtSignature?: string }>;
@@ -603,8 +607,9 @@ export function parseBackendGenerationResult(task: GenerationTask): BackendGener
     if (!task.resultJson) throw new Error("后端任务没有返回结果");
     const result = JSON.parse(task.resultJson) as BackendGenerationResult & { text?: unknown };
     if (!result || typeof result !== "object") throw new Error("后端任务结果格式错误");
-    const audios = result.audios?.length ? result.audios : result.audio ? [result.audio] : undefined;
-    return { ...result, ...(audios ? { audios, audio: result.audio || audios[0] } : {}), text: normalizeBackendText(result.text) };
+    const videos = generationMediaList(result.videos, result.video);
+    const audios = generationMediaList(result.audios, result.audio);
+    return { ...result, ...(videos.length ? { videos, video: videos[0] } : {}), ...(audios.length ? { audios, audio: audios[0] } : {}), text: normalizeBackendText(result.text) };
 }
 
 function normalizeBackendText(value: unknown): string | undefined {

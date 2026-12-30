@@ -1,4 +1,16 @@
+import { generationMediaGroups } from "@/lib/generation-result-media";
+import type { BackendGenerationResult } from "@/services/api/generation-task";
 import type { GenerationTask, GenerationTaskOutput } from "@/services/api/task-center";
+
+export function generationTaskMediaOutputs(result: BackendGenerationResult, taskType: string): GenerationTaskOutput[] {
+    const outputs: GenerationTaskOutput[] = [];
+    for (const { kind, files } of generationMediaGroups(result, taskType)) {
+        for (const file of files) {
+            outputs.push({ outputIndex: outputs.length, mediaType: kind, ...(file.storageKey ? { providerArtifactRef: file.storageKey } : {}) });
+        }
+    }
+    return outputs;
+}
 
 export type GenerationTaskEffectResult = {
     materializedAssetId?: string;

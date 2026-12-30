@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { MediaPreview } from "@/components/media-preview";
+import { GenerationMediaPreview, generationPreviewItems } from "@/components/generation-media-preview";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { RelativeTime } from "@/components/ui/product/relative-time";
 import { currentLocale, translate } from "@/i18n";
@@ -100,7 +101,7 @@ function TaskDetailContent({
     const failed = isTaskFailed(task);
     const retryBlocked = isTaskRetryBlocked(task);
     const stageLabel = generationTaskStageLabel(task);
-    const mediaUrls = resultMediaUrls(task.resultJson);
+    const { mediaUrls, items } = resultMedia(task);
     const title = task.prompt || t("library.tasks.row.untitled");
     const parameters = taskParameterFields(task.inputJson);
     const facts: Array<{ label: string; value: string }> = [
@@ -164,10 +165,10 @@ function TaskDetailContent({
                         </div>
                     ) : null}
 
-                    {mediaUrls.length ? (
+                    {items.length || mediaUrls.length ? (
                         <section className="task-detail-section">
                             <h3>{t("library.tasks.detail.generated")}</h3>
-                            <TaskResultGallery urls={mediaUrls} taskType={task.type} title={title} onPreview={onPreviewMedia} />
+                            {items.length ? <GenerationMediaPreview items={items} stageClassName="task-detail-stage" /> : <TaskResultGallery urls={mediaUrls} taskType={task.type} title={title} onPreview={onPreviewMedia} />}
                         </section>
                     ) : task.status === "succeeded" && /image|video/.test(task.type) ? (
                         <section className="task-detail-section">
@@ -317,14 +318,16 @@ function TaskResultGallery({ urls, taskType, title, onPreview }: { urls: string[
     );
 }
 
-function resultMediaUrls(value?: string) {
-    if (!value) return [];
+function resultMedia({ resultJson: value, type }: GenerationTask) {
+    if (!value) return { items: [], mediaUrls: [] };
     let parsed: unknown;
     try {
         parsed = JSON.parse(value);
     } catch {
         parsed = value;
     }
+    const items = parsed && typeof parsed === "object" ? generationPreviewItems(parsed, type) : [];
+    if (items.length) return { items, mediaUrls: [] };
     const urls: string[] = [];
     const visit = (item: unknown, key = "") => {
         if (typeof item === "string") {
@@ -338,7 +341,7 @@ function resultMediaUrls(value?: string) {
         if (item && typeof item === "object") Object.entries(item).forEach(([field, value]) => visit(value, field));
     };
     visit(parsed);
-    return urls.slice(0, 12);
+    return { items, mediaUrls: urls.slice(0, 12) };
 }
 
 function isVideoResult(value: string, taskType: string) {

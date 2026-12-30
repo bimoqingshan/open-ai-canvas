@@ -69,9 +69,11 @@ export function uninsertedCanvasAssetHandoffPayloads(nodes: Iterable<{ metadata?
 
 function creationResultAssets(assets: Asset[], input: { messageId: string; taskIds: string[] }) {
     const taskOrder = new Map(input.taskIds.map((taskId, index) => [taskId, index]));
+    // 伴随输出也保存在素材库，但不能把封面误当作主视频恢复或转入画布。
     return assets
         .filter((asset) => asset.kind === "image" || asset.kind === "video")
         .filter((asset) => asset.metadata?.source === "create-generation" || asset.metadata?.source === "generation-task")
+        .filter((asset) => !asset.metadata?.secondaryGenerationOutput)
         .filter((asset) => asset.metadata?.messageId === input.messageId || (typeof asset.metadata?.taskId === "string" && taskOrder.has(asset.metadata.taskId)))
         .sort((left, right) => {
             const leftTask = typeof left.metadata?.taskId === "string" ? (taskOrder.get(left.metadata.taskId) ?? Number.MAX_SAFE_INTEGER) : 0;

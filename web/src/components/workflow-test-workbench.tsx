@@ -2,6 +2,7 @@ import "@/styles/features/workflow-editor.css";
 import { createClientUUID } from "@/lib/client-id";
 import { App, Button, Input, InputNumber, Progress } from "antd";
 import { Switch } from "@/components/ui/base/switch";
+import { GenerationMediaPreview, generationPreviewItems } from "@/components/generation-media-preview";
 import { EmptyState } from "@/components/ui/product/empty-state";
 import { FileAudio, FileImage, Film, Grip, Play, RotateCcw, Square, Upload, PenLine } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -64,7 +65,8 @@ export function WorkflowTestWorkbench({ provider, workflowId, workflowKind = "wo
     const maskEnabled = useMemo(() => activeFields.some((field) => field.source === "mask"), [activeFields]);
     const parameterFields = useMemo(() => uniqueParameterFields(activeFields), [activeFields]);
     const visibleMediaKinds = (Object.keys(slots) as MediaKind[]).filter((kind) => slots[kind] > 0);
-    const resultUrls = generationResultUrls(result, capability);
+    const items = result ? generationPreviewItems(result, `canvas_${capability}`) : [];
+    const imageUrls = generationImageUrls(result);
 
     useEffect(() => {
         setFieldValues(initialFieldValues(fields, config));
@@ -259,7 +261,7 @@ export function WorkflowTestWorkbench({ provider, workflowId, workflowKind = "wo
                         position={positions.output}
                         onMove={(point) => setPositions((current) => ({ ...current, output: point }))}
                     >
-                        <div className="workflow-test-output">{resultUrls.length ? <ResultPreview capability={capability} urls={resultUrls} /> : <EmptyState size="compact" title={error || stage} />}</div>
+                        <div className="workflow-test-output">{items.length ? <GenerationMediaPreview items={items} /> : imageUrls.length ? <ImageResults urls={imageUrls} /> : <EmptyState size="compact" title={error || stage} />}</div>
                         <Progress percent={progress} size="small" status={error ? "exception" : running ? "active" : undefined} showInfo={running || progress > 0} />
                     </WorkflowNode>
                 </div>
@@ -384,9 +386,7 @@ function WorkflowParameter({ field, value, onChange }: { field: WorkflowFieldMap
     );
 }
 
-function ResultPreview({ capability, urls }: { capability: RunningHubCapability; urls: string[] }) {
-    if (capability === "video") return <video src={urls[0]} controls playsInline />;
-    if (capability === "audio") return <audio src={urls[0]} controls />;
+function ImageResults({ urls }: { urls: string[] }) {
     return (
         <div className="workflow-test-image-results">
             {urls.map((url) => (
@@ -504,9 +504,8 @@ function isPromptOrMediaSource(source: string) {
     return ["prompt", "referenceImage", "referenceVideo", "referenceAudio", "mask"].includes(source);
 }
 
-function generationResultUrls(result: BackendGenerationResult | null, capability: RunningHubCapability) {
-    const media = capability === "image" ? result?.images || [] : capability === "video" ? (result?.video ? [result.video] : []) : result?.audio ? [result.audio] : [];
-    return media
+function generationImageUrls(result: BackendGenerationResult | null) {
+    return (result?.images || [])
         .map((item) => {
             const resourceId = resourceIdFromStorageKey(item.storageKey);
             return resourceId ? resourceFileUrl(resourceId) : item.dataUrl || "";

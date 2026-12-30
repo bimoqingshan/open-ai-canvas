@@ -130,6 +130,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
             previewTitle: "生成結果のプレビュー",
             generated: "生成結果",
             generatedItem: "生成結果 {{index}}",
+            download: "ダウンロード",
             info: "タスク情報",
             billing: "クレジット",
             failedReason: "失敗の理由",

@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import localforage from "localforage";
 
 import { apiClient } from "@/services/api/request";
-import { materializeGenerationTaskAssets } from "@/services/project-asset-sync";
+import { consumeGenerationTaskMessage, generationTaskMaterializedStorageKeys, materializeGenerationTaskAssets, projectGenerationTaskResult } from "@/services/project-asset-sync";
+import { parseBackendGenerationResult } from "@/services/api/generation-task";
+import { workbenchTaskOutputs } from "@/pages/workbench/workbench-batches";
 import { initializeRemoteUserDataSession, resetRemoteUserDataSync } from "@/services/user-data-sync";
 import { createProviderNeutralGenerationTaskEffectStore } from "@/services/provider-neutral-generation-effects";
 import { ASSET_STORE_KEY, flushAssetStorePersistence, generationAssetId, useAssetStore, withAssetStorePersistenceSuppressed, type VideoAsset } from "@/stores/use-asset-store";
 import { applyMaterializedGenerationTaskResultToNodes } from "@/lib/canvas/canvas-generation-task-sync";
+import { creationResultStorageKeysForMessage } from "@/lib/canvas/canvas-asset-handoff";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const originalAdapter = apiClient.defaults.adapter;
@@ -95,6 +98,56 @@ afterEach(async () => {
 });
 
 describe("已完成生成资产恢复", () => {
+    test("兼容单条、完整列表和混合结果，工作台不重复首条，首项按任务类型确定", () => {
+        const video = { dataUrl: "/video1.mp4" };
+        const videos = [video, { dataUrl: "/video2.mp4" }];
+        const audios = [{ dataUrl: "/audio1.mp3" }, { dataUrl: "/audio2.mp3" }];
+        const mixed = { ...task, type: "canvas_audio", resultJson: JSON.stringify({ video, videos, audios }) };
+        expect(parseBackendGenerationResult(task).videos).toHaveLength(1);
+        expect(parseBackendGenerationResult(mixed).audio).toEqual(audios[0]);
+        expect(parseBackendGenerationResult(mixed).video).toEqual(video);
+        expect(projectGenerationTaskResult(mixed).outputs?.map((output) => output.mediaType)).toEqual(["audio", "audio", "video", "video"]);
+        expect(workbenchTaskOutputs(task, "video", mixed).map((item) => item.url)).toEqual(["/video1.mp4", "/video2.mp4"]);
+    });
+
+    test("多路视频、预览图和伴音独立归档，创作只用主类型，重放不重复登记或增建画布节点", async () => {
+        const file = (id: string) => ({ storageKey: `resource:${id}`, dataUrl: `/api/resources/${id}/file`, width: 640, height: 360, bytes: 100 });
+        const videos = [file("movie-one"), file("movie-two")];
+        const images = [file("poster")];
+        const audios = [file("track-one"), file("track-two")];
+        const resultJson = JSON.stringify({ images, video: videos[0], videos, audio: audios[0], audios });
+        const mixed = { ...task, id: "task-multi-results", resultJson };
+        const expected = [...videos, ...images, ...audios];
+        apiClient.defaults.adapter = async (config) => {
+            if (config.url === "/resources/access") {
+                const items = JSON.parse(config.data).map(({ resourceId }: { resourceId: string }) => ({ access: { url: `https://media.example.test/${resourceId}`, delivery: "origin" } }));
+                return { config, headers: {}, status: 200, statusText: "OK", data: { code: 0, data: { items } } };
+            }
+            if (config.url === "/assets/batch") return { config, headers: {}, status: 200, statusText: "OK", data: { code: 0, data: { assets: [] } } };
+            return { config, headers: {}, status: 200, statusText: "OK", data: { code: 0, data: {} } };
+        };
+        const materialized = await materializeGenerationTaskAssets(mixed);
+        const outputs = materialized.outputs!;
+        expect(outputs.map((item) => item.providerArtifactRef)).toEqual(expected.map((item) => item.storageKey));
+        expect(generationTaskMaterializedStorageKeys(materialized)).toEqual(videos.map((item) => item.storageKey));
+        expect((await materializeGenerationTaskAssets(mixed)).outputs).toEqual(outputs);
+        const messages: string[][] = [];
+        await consumeGenerationTaskMessage(mixed, "message-mixed", ({ resultStorageKeys }) => {
+            messages.push(resultStorageKeys);
+        });
+        expect(messages).toEqual([videos.map((item) => item.storageKey)]);
+        const assets = useAssetStore.getState().assets;
+        expect(assets).toHaveLength(expected.length);
+        expect(creationResultStorageKeysForMessage(assets, { messageId: "message-mixed", taskIds: [mixed.id] })).toEqual(videos.map((item) => item.storageKey));
+        for (const [index, item] of expected.entries()) {
+            expect(assets.find((asset) => asset.id === outputs[index].materializedAssetId)).toMatchObject({ data: { storageKey: item.storageKey }, metadata: { taskId: mixed.id, outputIndex: index } });
+        }
+        const node: CanvasNodeData = { id: "node-mixed", type: CanvasNodeType.Video, title: "镜头", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { taskId: mixed.id, status: "loading" } };
+        const applied = await applyMaterializedGenerationTaskResultToNodes([node], materialized, outputs[0], `attach-node:${mixed.id}:${node.id}:0`, node.id);
+        expect(applied.nodes).toHaveLength(1);
+        expect(applied.node?.metadata).toMatchObject({ assetId: outputs[0].materializedAssetId, storageKey: videos[0].storageKey, status: "success" });
+    });
+
     test("完成effect中的资产ID尚未加载时，定点查询并用于真实画布结果投影", async () => {
         const requests: string[] = [];
         apiClient.defaults.adapter = async (config) => {

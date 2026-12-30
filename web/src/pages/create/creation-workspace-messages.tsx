@@ -422,6 +422,7 @@ export function MediaResult({
 
     const isVideo = item.mode === "video";
     const isAudio = item.mode === "audio";
+    const [selectedMediaKey, setSelectedMediaKey] = useState("");
     // 每个结果的加载状态与重试次数按 storageKey 记录；重试会换一个元素重新请求，并强制续签访问地址。
     const [mediaStates, setMediaStates] = useState<Record<string, "loaded" | "error">>({});
     const [mediaAttempts, setMediaAttempts] = useState<Record<string, number>>({});
@@ -484,17 +485,16 @@ export function MediaResult({
                 }
             />
         );
-    const videoKey = resultEntries[0]?.key || resultStorageKeys[0] || "video";
-    const videoState = displayResultUrls[0] ? mediaStates[videoKey] || "loading" : "loading";
+    const activeKey = selectedMediaKey || resultStorageKeys[0];
+    const current = resultEntries.find((entry) => entry.key === activeKey) || (!resolving || !activeKey ? resultEntries[0] : undefined);
+    const videoKey = current?.key || resultStorageKeys[0] || "video";
+    const videoState = current?.url ? mediaStates[videoKey] || "loading" : "loading";
     // 远端地址还在解析的结果位先按同样尺寸占位，不让结果区塌成一行操作按钮。
     const pendingImageKeys = !isVideo && resolving ? resultStorageKeys.filter((storageKey) => !resultEntries.some((entry) => entry.key === storageKey)) : [];
     return (
         <div className="creation-media-result">
             {isAudio ? (
-                <div className="creation-audio-result">
-                    {displayResultUrls[0] ? <audio controls preload="metadata" src={displayResultUrls[0]} aria-label="生成的音频" /> : null}
-                    {!displayResultUrls[0] ? <span>正在加载音频…</span> : null}
-                </div>
+                <div className="creation-audio-result">{current?.url ? <audio controls preload="metadata" src={current.url} aria-label="生成的音频" /> : <span>正在加载音频…</span>}</div>
             ) : isVideo ? (
                 <button
                     type="button"
@@ -502,15 +502,15 @@ export function MediaResult({
                     data-media-state={videoState}
                     onClick={() => {
                         if (videoState === "error") return retryResultMedia(videoKey);
-                        if (!displayResultUrls[0] && !resourceIdFromStorageKey(videoKey)) return;
+                        if (!current?.url && !resourceIdFromStorageKey(videoKey)) return;
                         setPreviewType("video");
                         setPreviewStorageKey(resourceIdFromStorageKey(videoKey) ? videoKey : undefined);
-                        setPreviewUrl(displayResultUrls[0] || "");
+                        setPreviewUrl(current?.url || "");
                     }}
                     aria-label={videoState === "error" ? "视频加载失败，点击重新加载" : "预览生成视频"}
                 >
-                    {displayResultUrls[0] ? (
-                        <video key={`${videoKey}:${mediaAttempts[videoKey] || 0}`} muted preload="metadata" src={displayResultUrls[0]} onLoadedMetadata={() => markResultMedia(videoKey, "loaded")} onError={() => markResultMedia(videoKey, "error")} />
+                    {current?.url ? (
+                        <video key={`${videoKey}:${mediaAttempts[videoKey] || 0}`} muted preload="metadata" src={current.url} onLoadedMetadata={() => markResultMedia(videoKey, "loaded")} onError={() => markResultMedia(videoKey, "error")} />
                     ) : null}
                     {videoState === "error" ? <CreationResultMediaError label="视频加载失败，点击重试" /> : null}
                     <span>
@@ -572,6 +572,13 @@ export function MediaResult({
             )}
             <div className="creation-media-actions">
                 <span>{isAudio ? "音频结果" : isVideo ? "视频结果" : `${displayResultUrls.length} 张图片`}</span>
+                {(isVideo || isAudio) && resultEntries.length > 1
+                    ? resultEntries.map(({ key }, index) => (
+                          <Button key={key} type={current?.key === key ? "primary" : "default"} size="small" aria-pressed={current?.key === key} onClick={() => setSelectedMediaKey(key)}>
+                              {isAudio ? "音频" : "视频"} {index + 1}
+                          </Button>
+                      ))
+                    : null}
                 {item.mode === "image" && item.status === "done"
                     ? resultEntries.map(({ key }, index) => (
                           <Button key={key} type="link" size="small" disabled={imageReferenceBusy} onClick={() => onUseImageReference({ messageId: item.id, resultKey: key })}>

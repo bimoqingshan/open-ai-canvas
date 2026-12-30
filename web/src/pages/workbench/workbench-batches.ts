@@ -154,7 +154,8 @@ function resultMedia(resultJson: string | undefined, kind: WorkbenchKind) {
     if (!parsed || typeof parsed !== "object") return [];
     const result = parsed as Record<string, unknown>;
     const collect = (value: unknown) => (Array.isArray(value) ? value : value ? [value] : []).map(rawMedia).filter((item): item is RawMedia => Boolean(item));
-    const primary = kind === "video" ? [...collect(result.video), ...collect(result.videos)] : [...collect(result.images), ...collect(result.image)];
+    const videos = kind === "video" ? collect(result.videos) : [];
+    const primary = kind === "video" ? (videos.length ? videos : collect(result.video)) : [...collect(result.images), ...collect(result.image)];
     if (primary.length) return primary;
     return collect(result.url || result.resultUrl || result.outputUrl);
 }

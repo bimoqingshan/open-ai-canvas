@@ -130,6 +130,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
             previewTitle: "Result preview",
             generated: "Result",
             generatedItem: "Result {{index}}",
+            download: "Download",
             info: "Task info",
             billing: "Credits",
             failedReason: "Why it failed",

@@ -63,4 +63,16 @@ describe("首页图片结果在加载完成前就占好位置", () => {
         expect(markup).toContain('src="/audio.mp3"');
         expect(markup).not.toContain("图片加载中");
     });
+
+    for (const mode of ["audio", "video"] as const) {
+        test(`快速创作的多路 ${mode} 默认显示首条，其他结果可切换和独立下载`, () => {
+            const markup = renderResult({ mode, resultUrls: ["/media-one", "/media-two"] });
+            expect(markup.match(new RegExp(`<${mode} `, "g"))).toHaveLength(1);
+            expect(markup).toContain('src="/media-one"');
+            expect(markup).toContain('aria-pressed="true"');
+            expect(markup).toContain('aria-pressed="false"');
+            expect(markup).toContain('href="/media-one"');
+            expect(markup).toContain('href="/media-two"');
+        });
+    }
 });

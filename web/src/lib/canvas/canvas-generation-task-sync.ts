@@ -400,6 +400,7 @@ export async function applyMaterializedGenerationTaskResultToNodes(nodes: Canvas
         const images = [...(result.images || [])];
         // materialize 已保存整个任务；画布按真实输出序号接收每张图及其素材绑定。
         for (const item of task.outputs?.length ? task.outputs : [output]) {
+            if (item.mediaType !== "image") continue;
             const imageAsset = useAssetStore.getState().assets.find((candidate) => candidate.id === item.materializedAssetId);
             if (!imageAsset || imageAsset.kind !== "image") throw new Error("生成任务图片输出素材不存在");
             images[item.outputIndex] = {
@@ -413,8 +414,11 @@ export async function applyMaterializedGenerationTaskResultToNodes(nodes: Canvas
         }
         result.images = images;
     } else if (asset.kind === "video") {
+        // 画布节点只回写已绑定的主结果，不按其余音视频输出自动增建节点。
+        delete result.videos;
         result.video = { dataUrl: asset.data.url, ...asset.data };
     } else if (asset.kind === "audio") {
+        delete result.audios;
         result.audio = { dataUrl: asset.data.url, ...asset.data };
     } else {
         throw new Error("生成任务输出素材类型不支持画布节点");

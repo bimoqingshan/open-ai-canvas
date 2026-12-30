@@ -129,6 +129,7 @@ export const zhCN = {
             previewTitle: "生成结果预览",
             generated: "生成结果",
             generatedItem: "生成结果 {{index}}",
+            download: "下载",
             info: "任务信息",
             billing: "积分",
             failedReason: "失败原因",
