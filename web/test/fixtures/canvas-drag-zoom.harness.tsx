@@ -130,6 +130,94 @@ function flushFrames(now = performance.now()) {
     pending.forEach((callback) => callback(now));
 }
 
+test("连续捏合只逐帧补偿活动标题，普通标题按倍率校正，退出预览、取消和提交均清理局部倍率", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const containerRef = { current: null as HTMLDivElement | null };
+    const selected: CanvasNodeData = { id: "selected", type: CanvasNodeType.Text, title: "选中", position: { x: 0, y: 80 }, width: 240, height: 160 };
+    const normal = { ...selected, id: "normal", title: "普通", position: { x: 300, y: 80 } };
+    function Harness({ preview = false }) {
+        const [viewport, setViewport] = useState({ x: 0, y: 0, k: 1 });
+        const props = {
+            scale: viewport.k,
+            isRelated: false,
+            isFocusRelated: false,
+            isConnectionTarget: false,
+            showImageInfo: false,
+            onMouseDown: noop,
+            onHoverStart: noop,
+            onHoverEnd: noop,
+            onConnectStart: noop,
+            onResize: noop,
+            onContentChange: noop,
+            onContextMenu: noop,
+        };
+        return (
+            <CanvasViewport containerRef={containerRef} viewport={viewport} onViewportChange={setViewport}>
+                <CanvasNode {...props} data={selected} isSelected />
+                <CanvasNode {...props} data={normal} isSelected={false} renderLOD={preview ? "preview" : "full"} />
+            </CanvasViewport>
+        );
+    }
+    const title = (id: string) => host.querySelector<HTMLElement>(`[data-node-id="${id}"] .canvas-node-external-header`)!;
+    const expectScale = (element: HTMLElement, scale?: number) => {
+        expect(element.style.getPropertyValue("--canvas-live-scale")).toBe(scale === undefined ? "" : String(scale));
+        expect(element.style.getPropertyValue("--canvas-live-inverse-scale")).toBe(scale === undefined ? "" : String(1 / scale));
+    };
+    try {
+        await act(() => root.render(<Harness />));
+        const surface = containerRef.current!;
+        const start = () =>
+            act(() => {
+                surface.dispatchEvent(touchPointer("pointerdown", { x: 100, y: 100 }));
+                surface.dispatchEvent(touchPointer("pointerdown", { x: 200, y: 100 }, 2));
+            });
+        const pinch = (x: number) =>
+            act(() => {
+                window.dispatchEvent(touchPointer("pointermove", { x, y: 100 }, 2));
+                flushFrames();
+            });
+        start();
+        pinch(225);
+        expectScale(surface, 1);
+        expectScale(title("selected"), 1.25);
+        const first = title("normal");
+        expectScale(first);
+        pinch(300);
+        expectScale(first, 2);
+        pinch(350);
+        expectScale(title("selected"), 2.5);
+        expectScale(first, 2);
+        await act(() => root.render(<Harness preview />));
+        expect(first.isConnected).toBe(false);
+        pinch(500);
+        expectScale(first);
+        await act(() => root.render(<Harness />));
+        expectScale(title("normal"), 4);
+        pinch(250);
+        expectScale(title("normal"), 1.5);
+        act(() => {
+            window.dispatchEvent(touchPointer("pointercancel", { x: 250, y: 100 }, 2));
+        });
+        expectScale(surface, 1);
+        expectScale(title("normal"));
+        expectScale(title("selected"));
+        start();
+        pinch(400);
+        act(() => {
+            window.dispatchEvent(touchPointer("pointerup", { x: 400, y: 100 }, 2));
+        });
+        expectScale(surface, 3);
+        expectScale(title("normal"));
+        expectScale(title("selected"));
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
 test.each(["pointercancel", "blur", "pagehide", "visibilitychange"])("平移转双指捏合时隔离滚轮，%s 恢复手势前的视口且不提交", async (interruption) => {
     const host = document.createElement("div");
     document.body.append(host);

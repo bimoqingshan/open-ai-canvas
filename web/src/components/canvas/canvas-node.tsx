@@ -40,7 +40,7 @@ import type { CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { canvasConnectionTilt } from "@/lib/canvas/canvas-connection-tilt";
 import { isCanvasNodeBodyTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import { effectiveCanvasImageDpr, isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
-import { CANVAS_SCREEN_CONTROL_SCALE, registerCanvasScreenControl } from "@/lib/canvas/canvas-live-viewport";
+import { CANVAS_SCREEN_CONTROL_SCALE, NODE_EXTERNAL_HEADER_MIN_SCALE, registerActiveCanvasTitle, registerCanvasScreenControl, registerCanvasTitle } from "@/lib/canvas/canvas-live-viewport";
 import { storyboardMinNodeHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { currentMediaVersion, hasMediaVersionHistory } from "@/lib/canvas/canvas-media-versions";
 import { canvasImagePreviewVariant, canvasMediaPreviewVariant } from "@/lib/canvas/canvas-media-preview";
@@ -299,6 +299,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     scale={scale}
                     dimensionLabel={mediaDimensionLabel}
                     active={isSelected || isFocusRelated}
+                    hovered={hovered}
                     editable={!onPickReference && !readOnly && !data.metadata?.locked && Boolean(onTitleChange)}
                     editing={!onPickReference && isEditingTitle}
                     draft={titleDraft}
@@ -794,8 +795,6 @@ function ResizeHandle({ corner, onPointerDown }: { corner: NodeResizeCorner; onP
     return <div data-resize-corner={corner} className={`absolute z-[var(--node-z-handle)] size-7 touch-none ${positionClass}`} onPointerDown={(event) => onPointerDown(event, corner)} onMouseDown={(event) => event.stopPropagation()} />;
 }
 
-const NODE_EXTERNAL_HEADER_MIN_SCALE = 0.35;
-
 function formatMediaDimensionLabel(node: CanvasNodeData, hasVisualMediaContent: boolean) {
     const width = node.metadata?.naturalWidth;
     const height = node.metadata?.naturalHeight;
@@ -808,6 +807,7 @@ function NodeExternalHeader({
     scale,
     dimensionLabel,
     active,
+    hovered,
     editable,
     editing,
     draft,
@@ -821,6 +821,7 @@ function NodeExternalHeader({
     scale: number;
     dimensionLabel: string | null;
     active: boolean;
+    hovered: boolean;
     editable: boolean;
     editing: boolean;
     draft: string;
@@ -838,6 +839,7 @@ function NodeExternalHeader({
 
     return (
         <div
+            ref={active || hovered || editing ? registerActiveCanvasTitle : registerCanvasTitle}
             data-node-kind={node.metadata?.workflowKind === "character" ? "character" : node.type}
             className="canvas-node-external-header absolute bottom-full left-0 z-[var(--node-z-overlay)] flex h-6 items-center gap-1 overflow-hidden"
             style={

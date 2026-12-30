@@ -10,12 +10,22 @@ const CANVAS_INTERACTION_CHANGE_EVENT = "canvas:interaction-change";
 const SCREEN_CONTROL_INVERSE_SCALE = "--canvas-control-inverse-scale";
 export const CANVAS_SCREEN_CONTROL_INVERSE_SCALE = `var(${SCREEN_CONTROL_INVERSE_SCALE}, var(--canvas-live-inverse-scale, 1))`;
 export const CANVAS_SCREEN_CONTROL_SCALE = `scale(${CANVAS_SCREEN_CONTROL_INVERSE_SCALE})`;
+export const NODE_EXTERNAL_HEADER_MIN_SCALE = 0.35;
+const TITLE_SCALE_DRIFT_LIMIT = 1.6;
 
 export function setCanvasGestureActive(container: HTMLDivElement | null, attribute: "canvasNodeDragging" | "canvasViewportInteracting", active: boolean) {
     if (!container || (container.dataset[attribute] === "true") === active) return;
     if (active) container.dataset[attribute] = "true";
     else delete container.dataset[attribute];
-    if (attribute === "canvasViewportInteracting") container.closest("#canvas-main")?.toggleAttribute("data-canvas-reduce-effects", active);
+    if (attribute === "canvasViewportInteracting") {
+        container.closest("#canvas-main")?.toggleAttribute("data-canvas-reduce-effects", active);
+        const state = liveViewportElements.get(container);
+        if (!active && state) {
+            // 取消或缩放回原倍率时可能没有 React 提交，标题也要恢复继承视口倍率。
+            updateTitleGroup(state.activeTitles);
+            updateTitleGroup(state.titles);
+        }
+    }
     container.ownerDocument.dispatchEvent(new Event(CANVAS_INTERACTION_CHANGE_EVENT));
 }
 
@@ -50,11 +60,15 @@ type NodeSelectionPreviewDomState = {
     previousStates: Map<string, "include" | "remove">;
 };
 
+type TitleGroup = { elements: Set<HTMLElement>; scale?: number };
+
 type LiveViewportDomState = {
     worldLayer: HTMLElement | null;
     gridLayer: HTMLElement | null;
     controlInverseScale?: string;
     screenControls: Set<HTMLElement>;
+    titles: TitleGroup;
+    activeTitles: TitleGroup;
     updateMs: number;
 };
 
@@ -70,7 +84,7 @@ const liveViewportElements = new WeakMap<HTMLDivElement, LiveViewportDomState>()
 function liveViewportDomState(container: HTMLDivElement) {
     let state = liveViewportElements.get(container);
     if (!state) {
-        state = { worldLayer: null, gridLayer: null, screenControls: new Set(), updateMs: 0 };
+        state = { worldLayer: null, gridLayer: null, screenControls: new Set(), titles: { elements: new Set() }, activeTitles: { elements: new Set() }, updateMs: 0 };
         liveViewportElements.set(container, state);
     }
     return state;
@@ -87,6 +101,40 @@ export function registerCanvasScreenControl(element: HTMLElement | null) {
         element.style.removeProperty(SCREEN_CONTROL_INVERSE_SCALE);
     };
 }
+
+function setTitlePreviewScale(element: HTMLElement, scale?: number) {
+    if (scale === undefined) {
+        element.style.removeProperty("--canvas-live-scale");
+        element.style.removeProperty("--canvas-live-inverse-scale");
+        return;
+    }
+    // 标题可用宽度与文字反向缩放须配对更新，否则尺寸标签会越过卡片右缘。
+    element.style.setProperty("--canvas-live-scale", String(scale));
+    element.style.setProperty("--canvas-live-inverse-scale", String(1 / scale));
+}
+
+function updateTitleGroup(group: TitleGroup, scale?: number) {
+    if (group.scale === scale) return;
+    group.scale = scale;
+    for (const title of group.elements) setTitlePreviewScale(title, scale);
+}
+
+function canvasTitleRef(key: "titles" | "activeTitles") {
+    return (element: HTMLElement | null) => {
+        const viewport = element?.closest<HTMLDivElement>("[data-canvas-viewport]");
+        if (!element || !viewport) return;
+        const group = liveViewportDomState(viewport)[key];
+        group.elements.add(element);
+        if (group.scale !== undefined) setTitlePreviewScale(element, group.scale);
+        return () => {
+            group.elements.delete(element);
+            if (group.scale !== undefined) setTitlePreviewScale(element);
+        };
+    };
+}
+
+export const registerCanvasTitle = canvasTitleRef("titles");
+export const registerActiveCanvasTitle = canvasTitleRef("activeTitles");
 
 /** 网格层向左上多铺的像素，需大于最大网格间距，保证平移取模后仍覆盖视口。 */
 export const CANVAS_GRID_BLEED = 64;
@@ -153,8 +201,12 @@ export function applyCanvasLiveViewport(container: HTMLDivElement | null, viewpo
     }
     // 交互期不要修改根容器上的继承变量。它们会让整棵节点 DOM 子树失效并
     // 触发样式重算；交互结束后由 CanvasViewport 的 committed render 一次性校正。
-    // 标题和选框在交互期暂时跟随世界层缩放，换取连续帧的合成路径。
     if (interacting) {
+        // 只逐帧补偿活动标题。普通标题随世界层缩放，超出可读范围才批量校正。
+        const scale = viewport.k === committedScale ? undefined : Math.max(viewport.k, NODE_EXTERNAL_HEADER_MIN_SCALE);
+        updateTitleGroup(elements.activeTitles, scale);
+        const drift = (scale ?? committedScale) / (elements.titles.scale ?? committedScale);
+        if (scale === undefined || drift > TITLE_SCALE_DRIFT_LIMIT || drift < 1 / TITLE_SCALE_DRIFT_LIMIT) updateTitleGroup(elements.titles, scale);
         elements.updateMs += performance.now() - started;
     } else {
         container.style.setProperty("--canvas-live-scale", String(viewport.k));
