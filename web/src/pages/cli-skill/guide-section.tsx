@@ -133,12 +133,12 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
         unix: {
             label: "macOS / Linux 一键安装（需要 Node.js 18+）",
             code: `curl -fsSL ${downloads.installSh} | bash\n\n# 验证安装\nlinghua --version`,
-            note: "自动安装 linghua CLI 到 ~/.local/bin/linghua，并同步安装 Agent Skill 到 ~/.agents/skills/linghua-tv/SKILL.md（存在 ~/.claude 时同步写入）。",
+            note: "将 CLI 安装到 ~/.local/bin/linghua，将完整 Skill 安装到 ~/.agents/skills/linghua-tv/。已有 ~/.claude 时也会安装到 Claude Code。",
         },
         windows: {
             label: "Windows PowerShell 一键安装（需要 Node.js 18+）",
             code: `irm ${downloads.installPs1} | iex\n\n# 如未自动加入 PATH，请将 $HOME\\.local\\bin 加入系统环境变量后重新打开终端\nlinghua --version`,
-            note: "自动写入 linghua.mjs 与 linghua.cmd 到 %USERPROFILE%\\.local\\bin，并同步下载 SKILL.md。",
+            note: "将 linghua.mjs 与 linghua.cmd 安装到 %USERPROFILE%\\.local\\bin，并将完整 Skill 安装到 %USERPROFILE%\\.agents\\skills\\linghua-tv。",
         },
         manual: {
             label: "手动下载单文件脚本（零外部依赖）",
@@ -150,8 +150,8 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
     const clientGuides: Record<AgentClient, { title: string; installCmd: string; promptExample: string; pathNote: string }> = {
         claude: {
             title: "Claude Code",
-            pathNote: "安装到 ~/.claude/skills/linghua-tv/SKILL.md 后，新建会话即可自动识别。",
-            installCmd: `linghua skill install-self --target claude\n\n# 或直接下载\nmkdir -p ~/.claude/skills/linghua-tv\ncurl -fsSL ${downloads.skillMd} -o ~/.claude/skills/linghua-tv/SKILL.md`,
+            pathNote: "安装到 ~/.claude/skills/linghua-tv/ 后，新建会话即可自动识别。",
+            installCmd: "linghua skill install-self --target claude",
             promptExample: `使用 ${brandName} CLI 帮我生成一张赛博朋克雨夜 16:9 封面保存到 ./cover.png，再创建一个画布把这张图添加为图片节点。`,
         },
         codex: {
@@ -162,14 +162,14 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
         },
         cursor: {
             title: "Cursor / Windsurf",
-            pathNote: "可全局安装，也可放入当前仓库 .agents/skills/linghua-tv/SKILL.md 随项目共享。",
-            installCmd: `linghua skill install-self --target cursor\n\n# 或安装到当前项目目录\nmkdir -p .agents/skills/linghua-tv\ncurl -fsSL ${downloads.skillMd} -o .agents/skills/linghua-tv/SKILL.md`,
+            pathNote: "全局安装到 ~/.cursor/skills/linghua-tv/。要随项目共享，可将上方 ZIP 解压到仓库的 .agents/skills/ 目录。",
+            installCmd: "linghua skill install-self --target cursor",
             promptExample: `参考 linghua-tv Skill，把 ./assets/hero.png 上传并生成 5 秒推镜视频保存到 ./intro.mp4。`,
         },
         generic: {
             title: "Antigravity / OpenClaw / 通用 Agent",
             pathNote: "标准 SKILL.md（含 scripts/linghua.mjs 与 references/api.md）ZIP 包，解压即可导入。",
-            installCmd: `curl -fsSL ${downloads.skillBundleZip} -o linghua-tv-skill.zip\nunzip -o linghua-tv-skill.zip -d ~/.agents/skills/`,
+            installCmd: `curl -fsSL ${downloads.skillBundleZip} -o linghua-tv-skill.zip\nunzip -n linghua-tv-skill.zip -d ~/.agents/skills/`,
             promptExample: `调用 linghua-tv 技能，先运行 linghua whoami --json 确认连接，再帮我拉取平台上的分镜技能到本地目录。`,
         },
     };
@@ -340,7 +340,10 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 ))}
                             </div>
                             <CodeSnippet label={`${currentClient.title} Skill 安装命令`} code={currentClient.installCmd} />
-                            <CodeSnippet label="检查各客户端已安装的 SKILL.md 与站点版本（只读）" code={`linghua skill status\n\n# 离线时仅查看本地版本\nlinghua skill status --offline`} />
+                            <p className="cli-skill-step-desc">
+                                安装命令会补齐 <code>SKILL.md</code>、<code>scripts/linghua.mjs</code> 和 <code>references/api.md</code>。遇到内容冲突时先检查并备份本地修改，确认要替换后再给 <code>install-self</code> 加上 <code>--force</code>。
+                            </p>
+                            <CodeSnippet label="只读检查各客户端的 Skill 文件与站点版本" code={`linghua skill status\n\n# 离线查看本地版本和缺少的文件\nlinghua skill status --offline`} />
                             <CodeSnippet label={`在 ${currentClient.title} 中可以直接这样对话`} code={currentClient.promptExample} />
                         </div>
                     </div>
@@ -353,7 +356,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                         <div className="cli-skill-step-body">
                             <h3>常用命令速查（生成 · 画布节点 · 短剧项目 · 技能）</h3>
                             <p className="cli-skill-step-desc">
-                                所有命令均可追加 <code>--json</code> 输出标准 JSON，适合 Agent 自动编排或批处理脚本。
+                                所有命令均可追加 <code>--json</code> 输出标准 JSON。生成或等待任务时，默认每 2.5 秒查询一次，等待时间不限。超时后服务端仍会继续处理，请使用原任务 ID 查询进度，避免重复提交。
                             </p>
                             <div className="cli-skill-command-grid">
                                 <CodeSnippet
@@ -364,6 +367,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                     label="图片 / 视频生成（支持本地参考图直传）"
                                     code={`# 查看可用模型\nlinghua models --type image\n\n# 文生图并下载\nlinghua image "赛博雨夜街头，宽银幕电影感" \\\n  --model ${imageModel} --ratio 16:9 --out ./scene.png\n\n# 图生视频并等待下载\nlinghua video "镜头缓慢推进，微风拂过发丝" \\\n  --model ${videoModel} --ref ./scene.png \\\n  --duration 5 --quality 1080p --out ./clip.mp4`}
                                 />
+                                <CodeSnippet label="等待已有任务，最多等 10 分钟，每 3 秒查询一次" code="linghua task get <taskId> --wait --timeout 10m --interval 3s --json" />
                                 <CodeSnippet
                                     label="搜索与创建画布、增删改节点 / 连线"
                                     code={`# 按标题搜索已有画布\nlinghua canvas list --q "分镜" --page 1 --limit 20 --json\n\n# 1. 创建新画布\nlinghua canvas create "赛博短剧分镜板" --json\n\n# 2. 添加文本节点与图片节点并自动连线\nlinghua canvas add-node <canvasId> --type text --title "开场脚本" --content "雨夜追逐"\nlinghua canvas add-node <canvasId> --type image --title "分镜01" --ref ./scene.png --from <textNodeId>\n\n# 3. 编辑节点内容或坐标 / 删除节点\nlinghua canvas edit-node <canvasId> <nodeId> --title "分镜01-定稿" --x 520 --y 160\nlinghua canvas delete-node <canvasId> <nodeId>`}

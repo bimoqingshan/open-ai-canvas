@@ -3,6 +3,7 @@ package handler
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,10 +24,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func externalCLICommand(t *testing.T, home, token string, args ...string) *exec.Cmd {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, "node", append([]string{filepath.Join(home, "linghua.mjs")}, args...)...)
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "LINGHUA_URL=", "LINGHUA_TOKEN="+token)
+	return cmd
+}
+
 func externalCLIProcess(t *testing.T, origin, token string) (string, func(...string) string) {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
+	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed; skipping live CLI execution check")
 	}
 	home := t.TempDir()
@@ -36,9 +45,7 @@ func externalCLIProcess(t *testing.T, origin, token string) (string, func(...str
 	}
 	return home, func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command(node, append([]string{script}, args...)...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "LINGHUA_URL=", "LINGHUA_TOKEN="+token)
-		out, err := cmd.CombinedOutput()
+		out, err := externalCLICommand(t, home, token, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("cli %s failed: %v\noutput:\n%s", args[0], err, out)
 		}
@@ -247,6 +254,8 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	// 10. End-to-end Node.js CLI execution against a live HTTP test server.
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
+	t.Run("builtin skill package", func(t *testing.T) { checkExternalBuiltinSkill(t, srv.URL) })
+	t.Run("install scripts", func(t *testing.T) { checkExternalInstallScripts(t, srv.URL) })
 	fakeHome, runCLI := externalCLIProcess(t, srv.URL, "")
 
 	loginOut := runCLI("auth", "login", "--url", srv.URL, "--token", fullToken, "--json")

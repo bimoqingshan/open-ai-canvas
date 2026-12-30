@@ -3,8 +3,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
-const CLI_VERSION = "1.2.0";
+const CLI_VERSION = "1.3.0";
 const DEFAULT_ORIGIN = "__LINGHUA_DEFAULT_ORIGIN__";
 const CONFIG_DIR = path.join(os.homedir(), ".config", "linghua");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
@@ -119,6 +120,7 @@ async function apiRequest(auth, apiPath, options = {}) {
         method: options.method || "GET",
         headers,
         body,
+        signal: options.signal,
     });
     if (options.raw) {
         if (!res.ok) {
@@ -222,27 +224,49 @@ async function downloadResource(auth, resourceId, outPath) {
     return { path: resolved, bytes: buf.length, contentType: res.headers.get("content-type") || "" };
 }
 
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+function waitDuration(value, name, minimumMs) {
+    const parts = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(value);
+    const ms = parts && Number(parts[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000 }[parts[2]];
+    if (!parts || ms < minimumMs || ms > 2147483647) {
+        throw new Error(`--${name} 需要带单位的时长（ms/s/m/h，如 2.5s），范围 ${minimumMs}–2147483647 毫秒`);
+    }
+    return Math.round(ms);
 }
 
-async function waitForTask(auth, taskId, asJson, intervalMs = 2500) {
+function waitOptions(flags, enabled) {
+    if (!enabled && (flags.timeout !== undefined || flags.interval !== undefined)) {
+        throw new Error("--timeout 和 --interval 仅用于等待任务，请为 task get 添加 --wait 或移除生成命令的 --no-wait");
+    }
+    return {
+        timeoutMs: flags.timeout === undefined ? undefined : waitDuration(flags.timeout, "timeout", 1),
+        intervalMs: flags.interval === undefined ? 2500 : waitDuration(flags.interval, "interval", 1000),
+    };
+}
+
+async function waitForTask(auth, taskId, asJson, { timeoutMs, intervalMs }, status = null) {
+    const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     let lastStage = "";
-    for (;;) {
-        const data = await apiRequest(auth, `/api/linghua/cli/tasks/${encodeURIComponent(taskId)}`);
-        const task = data.task;
-        const stageLine = `${task.status} ${task.progress ?? 0}% ${task.stage || ""}`.trim();
-        if (!asJson && stageLine !== lastStage) {
-            process.stderr.write(`[linghua] 任务 ${task.id}: ${stageLine}\n`);
-            lastStage = stageLine;
+    try {
+        for (;;) {
+            const { task } = await apiRequest(auth, `/api/linghua/cli/tasks/${encodeURIComponent(taskId)}`, { signal });
+            status = task.status;
+            const stageLine = `${status} ${task.progress ?? 0}% ${task.stage || ""}`.trim();
+            if (!asJson && stageLine !== lastStage) {
+                process.stderr.write(`[linghua] 任务 ${task.id}: ${stageLine}\n`);
+                lastStage = stageLine;
+            }
+            if (status === "succeeded" || status === "completed") return task;
+            if (status === "failed" || status === "cancelled" || status === "canceled") {
+                throw new Error(`任务 ${task.id} 未成功 (${status}): ${task.error || task.stage || "未知错误"}`);
+            }
+            await sleep(intervalMs, undefined, { signal });
         }
-        if (task.status === "succeeded" || task.status === "completed") {
-            return task;
-        }
-        if (task.status === "failed" || task.status === "cancelled" || task.status === "canceled") {
-            throw new Error(`任务 ${task.id} 未成功 (${task.status}): ${task.error || task.stage || "未知错误"}`);
-        }
-        await sleep(intervalMs);
+    } catch (err) {
+        if (!signal?.aborted) throw err;
+        const resumeCommand = `linghua task get ${taskId} --wait`;
+        throw Object.assign(new Error(`等待任务 ${taskId} 超时，未取消任务。请勿重复提交，可继续查询：${resumeCommand}`), {
+            reason: "wait_timeout", taskId, status, resumeCommand,
+        });
     }
 }
 
@@ -447,6 +471,8 @@ async function handleGenerate(capability, positionals, flags) {
     if (!prompt) {
         throw new Error(`请提供提示词，例如: linghua ${capability} "一段描述"`);
     }
+    const shouldWait = !flags["no-wait"];
+    const wait = waitOptions(flags, shouldWait);
     const imageResourceIds = await resolveMediaRefs(auth, flags.ref, "image", asJson);
     const videoResourceIds = await resolveMediaRefs(auth, flags["video-ref"], "video", asJson);
     const audioResourceIds = await resolveMediaRefs(auth, flags["audio-ref"], "audio", asJson);
@@ -477,13 +503,12 @@ async function handleGenerate(capability, positionals, flags) {
         jsonBody: body,
     });
     let task = created.task;
-    const shouldWait = !flags["no-wait"];
     let downloaded = [];
     if (shouldWait) {
         if (!asJson) {
             process.stderr.write(`[linghua] 已创建 ${capability} 任务: ${task.id} (model=${task.model})\n`);
         }
-        task = await waitForTask(auth, task.id, asJson);
+        task = await waitForTask(auth, task.id, asJson, wait, task.status);
         downloaded = await maybeDownloadOutputs(auth, task, flags.out, asJson);
     }
     printOutput({ task, downloaded }, asJson, (result) => {
@@ -528,9 +553,10 @@ async function handleTask(sub, positionals, flags) {
     }
     if (sub === "get") {
         const taskId = positionals[0];
-        if (!taskId) throw new Error("用法: linghua task get <taskId> [--wait] [--out <path>]");
-        let task = flags.wait
-            ? await waitForTask(auth, taskId, asJson)
+        if (!taskId) throw new Error("用法: linghua task get <taskId> [--wait [--timeout 10m] [--interval 3s]] [--out <path>]");
+        const wait = waitOptions(flags, flags.wait);
+        const task = flags.wait
+            ? await waitForTask(auth, taskId, asJson, wait)
             : (await apiRequest(auth, `/api/linghua/cli/tasks/${encodeURIComponent(taskId)}`)).task;
         const downloaded = await maybeDownloadOutputs(auth, task, flags.out, asJson);
         printOutput({ task, downloaded }, asJson, (result) => {
@@ -1080,6 +1106,11 @@ function safeJoinUnder(baseDir, relPath) {
 }
 
 const SKILL_TARGETS = ["agents", "claude", "codex", "cursor"];
+const SKILL_FILES = {
+    "SKILL.md": "skill.md",
+    "scripts/linghua.mjs": "cli.mjs",
+    "references/api.md": "api.md",
+};
 
 function skillDestinations(target, checking) {
     const selected = String(target || "").toLowerCase();
@@ -1101,28 +1132,71 @@ function skillVersion(text) {
 }
 
 async function downloadBuiltinSkill(url) {
-    const res = await apiRequest({ url }, "/api/linghua/cli/download/skill.md", { raw: true, allowAnonymous: true });
-    const text = (await res.text()).replace(/\r\n/g, "\n");
-    const version = skillVersion(text);
+    const files = {};
+    await Promise.all(Object.entries(SKILL_FILES).map(async ([name, asset]) => {
+        const res = await apiRequest({ url }, `/api/linghua/cli/download/${asset}`, { raw: true, allowAnonymous: true });
+        files[name] = (await res.text()).replace(/\r\n/g, "\n");
+    }));
+    const version = skillVersion(files["SKILL.md"]);
     if (!version) throw new Error("站点提供的内置 Skill 缺少版本信息");
-    return { text, version };
+    if (!files["scripts/linghua.mjs"].startsWith("#!/usr/bin/env node") || !files["references/api.md"].startsWith("# ")) {
+        throw new Error("站点提供的内置 Skill 脚本或 API 文档格式异常");
+    }
+    return { files, version };
 }
 
 function inspectSkill(dest, site) {
-    let text;
-    try {
-        text = fs.readFileSync(dest.path, "utf8").replace(/\r\n/g, "\n");
-    } catch (err) {
-        if (err.code === "ENOENT") return { ...dest, installedVersion: null, status: "missing" };
-        throw err;
+    const missingFiles = [];
+    const modifiedFiles = [];
+    let installedVersion = null;
+    for (const name of Object.keys(SKILL_FILES)) {
+        const file = path.join(path.dirname(dest.path), name);
+        let text;
+        try {
+            text = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+        } catch (err) {
+            if (err.code !== "ENOENT") throw err;
+            missingFiles.push(name);
+            continue;
+        }
+        if (name === "SKILL.md") installedVersion = skillVersion(text);
+        if (site && text !== site.files[name]) modifiedFiles.push(name);
     }
-    const installedVersion = skillVersion(text);
     let status;
-    if (!installedVersion) status = "unversioned";
+    if (missingFiles.includes("SKILL.md")) status = "missing";
+    else if (missingFiles.length) status = "incomplete";
+    else if (!installedVersion) status = "unversioned";
     else if (!site) status = "unchecked";
-    else if (installedVersion === site.version) status = text === site.text ? "current" : "modified";
+    else if (installedVersion === site.version) status = modifiedFiles.length ? "modified" : "current";
     else status = installedVersion.localeCompare(site.version, "en", { numeric: true }) < 0 ? "outdated" : "newer";
-    return { ...dest, installedVersion, status };
+    return { ...dest, installedVersion, status, missingFiles, modifiedFiles: site ? modifiedFiles : null };
+}
+
+function installBuiltinSkill(destinations, site, force) {
+    const targets = destinations.map((dest) => inspectSkill(dest, site));
+    const conflicts = targets.filter((row) => row.modifiedFiles.length);
+    if (conflicts.length && !force) {
+        const steps = conflicts.map(({ target, modifiedFiles }) =>
+            `${target} (${modifiedFiles.join(", ")})：linghua skill status --target ${target}，确认覆盖后执行 linghua skill install-self --target ${target} --force`);
+        throw new Error(`已有 Skill 文件与站点不同，未写入任何文件。请先核对并备份本地修改。\n${steps.join("\n")}`);
+    }
+    const writes = [];
+    for (const row of targets) {
+        for (const name of [...row.missingFiles, ...row.modifiedFiles]) {
+            const file = path.join(path.dirname(row.path), name);
+            const parent = fs.lstatSync(path.dirname(file), { throwIfNoEntry: false });
+            const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+            if ((parent && !parent.isDirectory()) || (existing && (!existing.isFile() || existing.nlink > 1))) {
+                throw new Error(`无法安装，目标是链接或类型异常：${file}`);
+            }
+            writes.push({ file, name, replace: row.modifiedFiles.includes(name) });
+        }
+    }
+    for (const { file, name, replace } of writes) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, site.files[name], { flag: replace ? "w" : "wx" });
+    }
+    return targets.map((row) => row.path);
 }
 
 async function handleSkill(sub, positionals, flags) {
@@ -1142,24 +1216,26 @@ async function handleSkill(sub, positionals, flags) {
         printOutput({ cliVersion: CLI_VERSION, siteVersion: site?.version || null, targets }, asJson, (report) => {
             const labels = {
                 current: "与站点一致", outdated: "可更新", newer: "高于站点版本", modified: "与站点同版本但内容不同",
-                missing: "未安装", unversioned: "缺少版本信息", unchecked: "离线，未比对版本",
+                missing: "未安装", incomplete: "安装不完整", unversioned: "缺少版本信息", unchecked: "离线，未比对版本",
             };
             process.stdout.write(`CLI ${report.cliVersion} · 站点 Skill ${report.siteVersion || "未查询"}\n`);
             for (const row of report.targets) {
                 process.stdout.write(`${row.target}: ${labels[row.status]} ${row.installedVersion || ""} (${row.path})\n`);
+                if (row.missingFiles.length) process.stdout.write(`  缺少：${row.missingFiles.join(", ")}\n`);
+                if (row.modifiedFiles?.length) process.stdout.write(`  与站点不同：${row.modifiedFiles.join(", ")}\n`);
+                if (row.modifiedFiles?.length || row.missingFiles.length) {
+                    const action = row.modifiedFiles?.length ? "核对并备份后可覆盖" : "安装或补全";
+                    process.stdout.write(`  ${action}：linghua skill install-self --target ${row.target}${row.modifiedFiles?.length ? " --force" : ""}\n`);
+                }
             }
         });
         return;
     }
     if (sub === "install-self") {
+        if (flags.force !== undefined && flags.force !== true) throw new Error("--force 不接受参数，仅在确认覆盖时使用");
         const destinations = skillDestinations(flags.target, false);
         const site = await downloadBuiltinSkill(auth.url);
-        const installed = [];
-        for (const { path: dest } of destinations) {
-            fs.mkdirSync(path.dirname(dest), { recursive: true });
-            fs.writeFileSync(dest, site.text, "utf8");
-            installed.push(dest);
-        }
+        const installed = installBuiltinSkill(destinations, site, flags.force);
         printOutput({ installed, version: site.version }, asJson, ({ installed: files }) => {
             for (const f of files) {
                 process.stdout.write(`已安装 Agent Skill: ${f}\n`);
@@ -1257,8 +1333,12 @@ function printHelp() {
 
 任务管理:
   linghua task list [--active] [--limit 20]              查看最近任务
-  linghua task get <taskId> [--wait] [--out <file>]      查询任务详情 / 等待完成并下载产物
+  linghua task get <taskId> [--wait [--timeout 10m] [--interval 3s]] [--out <file>]
   linghua task cancel <taskId>                           取消排队或运行中的任务
+
+生成命令与 task get --wait 的等待参数（单位 ms/s/m/h）:
+  --timeout <时长>       仅限制轮询等待时间，默认不限。超时后用原任务 ID 继续查询，请勿重复提交
+  --interval <时长>      轮询间隔，默认 2.5s，最短 1s
 
 素材与画布:
   linghua asset list [--kind image|video|audio] [--q <词>]
@@ -1288,7 +1368,8 @@ function printHelp() {
   linghua skill list [--scope public|mine|added] [--q <词>]
   linghua skill get <skillId>                            读取平台技能 SKILL.md
   linghua skill pull <skillId> [--dir <dir>]             拉取平台技能包到本地目录
-  linghua skill install-self [--target all|claude|agents|codex|cursor]
+  linghua skill install-self [--target all|claude|agents|codex|cursor] [--force]
+    补全 SKILL.md、scripts/linghua.mjs、references/api.md。先核对并备份，确认覆盖这三个文件时才加 --force
   linghua skill status [--target all|claude|agents|codex|cursor] [--offline]   只读检查内置 Skill 安装与版本
 
 全局参数:
@@ -1354,7 +1435,9 @@ async function main() {
 main().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
     if (process.argv.includes("--json")) {
-        process.stdout.write(JSON.stringify({ error: message }, null, 2) + "\n");
+        const { reason, taskId, status, resumeCommand } = err;
+        const details = reason === "wait_timeout" ? { reason, taskId, status, resumeCommand } : {};
+        process.stdout.write(JSON.stringify({ error: message, ...details }, null, 2) + "\n");
     } else {
         process.stderr.write(`[linghua] 错误: ${message}\n`);
     }

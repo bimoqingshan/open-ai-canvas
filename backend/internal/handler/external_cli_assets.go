@@ -48,6 +48,7 @@ func renderExternalInstallSh(origin string, brandName string) string {
 set -euo pipefail
 
 ORIGIN="${LINGHUA_URL:-%s}"
+ORIGIN="${ORIGIN%%/}"
 BIN_DIR="${LINGHUA_BIN_DIR:-$HOME/.local/bin}"
 INSTALL_SKILL="${LINGHUA_INSTALL_SKILL:-1}"
 
@@ -68,20 +69,17 @@ trap 'rm -f "$TMP_FILE"' EXIT
 
 echo "[%s CLI] 正在从 $ORIGIN 下载 CLI..."
 curl -fsSL "$ORIGIN/api/linghua/cli/download/cli.mjs" -o "$TMP_FILE"
-mv "$TMP_FILE" "$BIN_DIR/linghua"
-chmod +x "$BIN_DIR/linghua"
+mv "$TMP_FILE" "$BIN_DIR/linghua.mjs"
+chmod +x "$BIN_DIR/linghua.mjs"
+ln -sf linghua.mjs "$BIN_DIR/linghua"
 
 if [ "$INSTALL_SKILL" = "1" ]; then
-  SKILL_TMP="$(mktemp)"
-  curl -fsSL "$ORIGIN/api/linghua/cli/download/skill.md" -o "$SKILL_TMP"
-  mkdir -p "$HOME/.agents/skills/linghua-tv"
-  cp "$SKILL_TMP" "$HOME/.agents/skills/linghua-tv/SKILL.md"
+  echo "[%s CLI] 已安装 $BIN_DIR/linghua，正在安装内置 Skill..."
   if [ -d "$HOME/.claude" ]; then
-    mkdir -p "$HOME/.claude/skills/linghua-tv"
-    cp "$SKILL_TMP" "$HOME/.claude/skills/linghua-tv/SKILL.md"
+    node "$BIN_DIR/linghua.mjs" skill install-self --url "$ORIGIN"
+  else
+    node "$BIN_DIR/linghua.mjs" skill install-self --url "$ORIGIN" --target agents
   fi
-  rm -f "$SKILL_TMP"
-  echo "[%s CLI] 已安装 Agent Skill 到 ~/.agents/skills/linghua-tv/SKILL.md"
 fi
 
 echo ""
@@ -95,9 +93,9 @@ case ":$PATH:" in
 esac
 echo ""
 echo "下一步：在网页端「CLI & Skill」页面创建密钥，然后执行："
-echo "  linghua auth login --url %s --token <你的_lhtv_密钥>"
+echo "  linghua auth login --url $ORIGIN --token <你的_lhtv_密钥>"
 echo "  linghua whoami"
-`, cleanOrigin, brandName, brandName, brandName, brandName, cleanOrigin)
+`, cleanOrigin, brandName, brandName, brandName, brandName)
 }
 
 func renderExternalInstallPs1(origin string, brandName string) string {
@@ -108,8 +106,10 @@ $Origin = if ($env:LINGHUA_URL) { $env:LINGHUA_URL.TrimEnd('/') } else { "%s" }
 $BinDir = if ($env:LINGHUA_BIN_DIR) { $env:LINGHUA_BIN_DIR } else { Join-Path $HOME ".local\bin" }
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "[%s CLI] 未检测到 Node.js，请先安装 Node.js 18 或更高版本。"
-    exit 1
+    throw "[%s CLI] 未检测到 Node.js，请先安装 Node.js 18 或更高版本。"
+}
+if ([int](& node -p "parseInt(process.versions.node)") -lt 18) {
+    throw "当前 Node.js 版本低于 18，请升级后重试。"
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
@@ -120,9 +120,12 @@ Write-Host "[%s CLI] 正在从 $Origin 下载 CLI..."
 Invoke-WebRequest -UseBasicParsing "$Origin/api/linghua/cli/download/cli.mjs" -OutFile $ScriptPath
 "@echo off`+"`r`n"+`node ""%%~dp0linghua.mjs"" %%*" | Set-Content -Path $ShimPath -Encoding ASCII
 
-$SkillDir = Join-Path $HOME ".agents\skills\linghua-tv"
-New-Item -ItemType Directory -Force -Path $SkillDir | Out-Null
-Invoke-WebRequest -UseBasicParsing "$Origin/api/linghua/cli/download/skill.md" -OutFile (Join-Path $SkillDir "SKILL.md")
+if ($env:LINGHUA_INSTALL_SKILL -ne "0") {
+    & node $ScriptPath skill install-self --url $Origin --target agents
+    if ($LASTEXITCODE -ne 0) {
+        throw "CLI 已安装到 $ShimPath，内置 Skill 安装失败，请按上述提示处理。"
+    }
+}
 
 Write-Host ""
 Write-Host "安装完成: $ShimPath"
@@ -142,7 +145,7 @@ func renderExternalSkillMarkdown(origin string, brandName string) string {
 	return fmt.Sprintf(`---
 name: linghua-tv
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 description: Operate %s creative workspace via the linghua CLI to list available AI models, generate images, videos, text, and audio, upload/download assets, inspect canvas projects, and pull platform skills. Use whenever the user asks to generate visual/video/audio media with %s, check credits/models, upload reference images, or inspect their %s assets, canvases, or skills.
 ---
 
@@ -223,8 +226,15 @@ For long-running video tasks, you may submit with `+"`--no-wait`"+` and poll lat
 
 `+"```bash"+`
 linghua video "..." --no-wait --json
-linghua task get <taskId> --wait --out ./output/clip.mp4 --json
+linghua task get <taskId> --wait --timeout 10m --interval 3s --out ./output/clip.mp4 --json
 `+"```"+`
+
+Generation commands wait by default. They and `+"`task get --wait`"+` accept
+`+"`--timeout`"+` and `+"`--interval`"+` with units ms, s, m or h. Waiting starts
+after submission and defaults to unlimited time with a 2.5s poll interval (minimum 1s).
+On timeout the CLI exits with code 1 and reports `+"`reason=wait_timeout`"+`,
+taskId, last known status and resumeCommand in JSON. The server task stays active.
+Resume with the same ID and add --out for downloads. Never resubmit on timeout.
 
 ### 4. Text & Audio Generation
 
@@ -315,7 +325,13 @@ linghua skill pull <skillId> --dir ~/.agents/skills/<skill-slug> --json
 linghua skill status --json
 `+"```"+`
 
-Compare installed versions before updating. An explicit `+"`linghua skill install-self --target <target>`"+` replaces the selected SKILL.md. Review local edits first if the status is `+"`modified`"+`.
+The built-in Skill includes SKILL.md, scripts/linghua.mjs and references/api.md.
+Use `+"`node <skill-directory>/scripts/linghua.mjs`"+` if the CLI is outside PATH.
+Check missingFiles and modifiedFiles for each target. Offline checks list missing
+files and the installed version only. Run `+"`linghua skill install-self --target <target>`"+`
+to add missing files. If any files differ, review the changes and back up local
+edits. Only with explicit approval, run `+"`linghua skill install-self --target <target> --force`"+`
+to replace those files. Other files are preserved.
 
 ### 8. MCP Server Endpoint (No Local CLI Needed)
 
