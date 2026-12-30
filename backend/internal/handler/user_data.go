@@ -349,7 +349,7 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 		}
 		resource, err := svc.Resource(ownerKey, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusNotFound, err)
+			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"resource": resource})
@@ -559,7 +559,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		asset, err := svc.UserAsset(ownerKey, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusNotFound, err)
+			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"asset": asset})
@@ -648,7 +648,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		metadata, err := svc.UserCanvasProjectMetadata(ownerKey, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusNotFound, err)
+			failService(c, err)
 			return
 		}
 		etag := canvasProjectResponseETag(metadata)
@@ -661,7 +661,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		project, fetchedMeta, err := svc.UserCanvasProjectWithMetadata(ownerKey, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusNotFound, err)
+			failService(c, err)
 			return
 		}
 		// 用同一次读取对应的实际 revision 重写 ETag，避免元数据查询与正文读取之间发生并发修改导致错配。

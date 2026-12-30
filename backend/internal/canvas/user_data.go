@@ -166,6 +166,9 @@ func (s *Service) UserAssetSummaries(userID, after string, limit int) ([]UserDat
 
 func (s *Service) UserAsset(userID string, id string) (json.RawMessage, error) {
 	asset, err := s.repo.AssetForUser(userID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, kernel.WrapAppError(kernel.CodeNotFound, "素材不存在", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +344,11 @@ func (s *Service) UserCanvasProjectSummaries(userID, after string, limit int) ([
 }
 
 func (s *Service) UserCanvasProjectMetadata(userID string, id string) (*model.CanvasProject, error) {
-	return s.repo.CanvasProjectMetadataForUser(userID, id)
+	project, err := s.repo.CanvasProjectMetadataForUser(userID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, kernel.WrapAppError(kernel.CodeNotFound, "画布不存在", err)
+	}
+	return project, err
 }
 
 func (s *Service) UserCanvasProject(userID string, id string) (json.RawMessage, error) {
@@ -351,12 +358,15 @@ func (s *Service) UserCanvasProject(userID string, id string) (json.RawMessage, 
 
 func (s *Service) UserCanvasProjectWithMetadata(userID string, id string) (json.RawMessage, *model.CanvasProject, error) {
 	project, err := s.repo.CanvasProjectForUser(userID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, kernel.WrapAppError(kernel.CodeNotFound, "画布不存在", err)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	raw, err := canvasProjectPayload(*project)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, kernel.WrapAppError(http.StatusInternalServerError, "读取画布数据失败，请稍后重试", err)
 	}
 	return raw, project, nil
 }

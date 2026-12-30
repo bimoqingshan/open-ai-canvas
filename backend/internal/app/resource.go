@@ -18,6 +18,8 @@ import (
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
+
+	"gorm.io/gorm"
 )
 
 var errInvalidGeneratedDataURL = errors.New("生成内容 data URL 无效")
@@ -36,10 +38,15 @@ func (s *Service) Resources(userID string, limit int) ([]model.Resource, error) 
 
 func (s *Service) Resource(userID string, id string) (*model.Resource, error) {
 	resource, err := s.repo.ResourceForUser(userID, id)
-	if resource != nil {
-		resource.PublicURL = ""
+	if err != nil {
+		// 主记录存在时，找不到它绑定的存储对象属于内部故障，不能让客户端缓存为资源已删除。
+		if resource == nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, kernel.WrapAppError(kernel.CodeNotFound, "资源不存在", err)
+		}
+		return nil, err
 	}
-	return resource, err
+	resource.PublicURL = ""
+	return resource, nil
 }
 
 func (s *Service) verifyPublicResourceSignature(resourceID string, expires string, signature string) error {
