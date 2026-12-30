@@ -5,6 +5,14 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 搜索入口、并发编辑与任务等待
+
+- `web/src/components/layout/workspace-command-palette.tsx` 根据个人工作区的开放配置展示电商入口，复用 `AppModal` 处理弹窗焦点。`web/src/pages/ecommerce/index.tsx` 恢复项目和草稿后消费单次 `scene` 参数。
+- `backend/internal/app/cloud_agent_approval_preview.go` 的 `prepareCloudAgentCanvasMutation` 在预览和执行前检查整批操作。单节点更新可以使用匹配的节点快照，连线需要当前整图快照。保存时继续检查画布修订号。
+- `backend/internal/app/drama_orchestrator.go` 的 `applySegmentPrompt` 区分空稿、短稿、超长稿和对白冲突。前端沿用 `web/src/pages/projects/studio/segment-dialog.tsx` 的复核操作。
+- `backend/internal/app/video_transcode.go` 在领取或归还转码租约出错时记录资源标识和错误类型。其他进程已领取的情况不记为错误。
+- `backend/internal/handler/external_cli_script.mjs` 处理轮询时限和内置 Skill 文件比对。`external_cli_assets.go` 生成安装器与内置指南，使用示例见 `web/src/pages/cli-skill/guide-section.tsx`。
+
 ## 任务查询、视频回填与创作选项
 
 - `backend/internal/app/task_creation.go` 区分回放存档与服务端文本生成，`task_lifecycle.go` 阻止旧 `text` 任务重新入队，`creation.go` 转换智能创作的旧类型。`video_transcode.go` 在临时文件交付前核对 H.264 编码。
