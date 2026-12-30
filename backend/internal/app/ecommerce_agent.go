@@ -535,6 +535,14 @@ func (s *Service) GenerateEcommerceAgent(ctx context.Context, userID string, req
 		if err != nil {
 			return nil, err
 		}
+		// 每页需要保存图片，在分析商品和预扣积分之前沿用图片任务的容量检查。
+		policy, err := s.RuntimePolicy()
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireStoredFileCapacityForTask(userID, "canvas_image", policy); err != nil {
+			return nil, err
+		}
 	}
 	// 先校验生图所需积分余额，避免 0 积分账号在预扣之前免费消耗多模态视觉与推荐大模型调用。
 	quote, quoteErr := s.QuoteEcommerceAgent(userID, req)

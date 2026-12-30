@@ -65,6 +65,9 @@ var publicCanvasForbiddenKeys = map[string]bool{
 
 func (s *Service) CanvasShareStatus(userID string, projectID string) (CanvasShareStatus, error) {
 	if _, err := s.repo.CanvasProjectMetadataForUser(userID, projectID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return CanvasShareStatus{}, kernel.WrapAppError(kernel.CodeNotFound, "画布不存在", err)
+		}
 		return CanvasShareStatus{}, err
 	}
 	share, err := s.repo.CanvasShareForProject(userID, projectID)

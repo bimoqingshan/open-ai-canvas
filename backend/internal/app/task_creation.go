@@ -71,6 +71,10 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if err != nil {
 		return nil, err
 	}
+	// 样片转成片会替换参考素材，必须对最终进入选价、能力校验和计费的引用做校正。
+	if err := s.applyStoredReferenceMediaMetadata(ownerKey, normalizedInput); err != nil {
+		return nil, err
+	}
 	if err := s.requireTaskGenerationFeatures(userID, req.ProjectID, taskType, req.Operation, req.workbenchKind, normalizedInput); err != nil {
 		return nil, err
 	}
@@ -390,6 +394,68 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	return taskForOutput(task), nil
 }
 
+func (s *Service) applyStoredReferenceMediaMetadata(ownerKey string, input map[string]any) error {
+	type reference struct {
+		id    string
+		index int
+		media map[string]any
+	}
+	var refs []reference
+	var ids []string
+	for _, field := range []string{"referenceImages", "referenceVideos", "referenceAudios"} {
+		list, _ := input[field].([]any)
+		for i, raw := range list {
+			media, _ := raw.(map[string]any)
+			id, stored := strings.CutPrefix(strings.TrimSpace(stringValue(media["storageKey"])), "resource:")
+			if !stored {
+				continue
+			}
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return BadAuthRequest(fmt.Sprintf("第 %d 个参考素材缺少资源 ID", i+1))
+			}
+			refs = append(refs, reference{id: id, index: i + 1, media: media})
+			ids = append(ids, id)
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	resources, err := loadResolvedResourcesForUserIDs(s.repo, ownerKey, ids)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		resource := resources[ref.id]
+		if resource == nil {
+			// 官方素材和已下架的历史引用沿用实际生成时的读取权限。
+			resource, err = s.officialResourceForUser(ownerKey, ref.id)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return BadAuthRequest(fmt.Sprintf("第 %d 个参考素材不存在或不属于当前账号", ref.index))
+			}
+			if err != nil {
+				return err
+			}
+			resources[ref.id] = resource
+		}
+		if resource.Status != model.ResourceStatusReady {
+			return BadAuthRequest(fmt.Sprintf("第 %d 个参考素材尚未就绪", ref.index))
+		}
+		// 未知时长也要覆盖客户端值，让报价按未知时长预留，实际计费仍需实测。
+		ref.media["storageKey"] = "resource:" + ref.id
+		ref.media["bytes"] = resource.Size
+		ref.media["durationMs"] = resource.DurationMs
+		if resource.Width > 0 && resource.Height > 0 {
+			ref.media["width"] = resource.Width
+			ref.media["height"] = resource.Height
+		}
+		if strings.TrimSpace(stringValue(ref.media["mimeType"])) == "" {
+			ref.media["mimeType"] = resource.MimeType
+		}
+	}
+	return nil
+}
+
 // Admission uses server-owned workbench identity and an owned ecommerce project.
 // Client metadata can request a stricter gate, but cannot grant an exemption.
 func (s *Service) requireTaskGenerationFeatures(userID, projectID, taskType, operation, workbenchKind string, input map[string]any) error {
@@ -624,23 +690,32 @@ func containsNonDataMediaDataURL(input map[string]any) bool {
 }
 
 func taskInputRequestsLayeredGeneration(input map[string]any) (bool, error) {
-	mode := strings.TrimSpace(stringValue(input["mode"]))
-	layering, hasLayering := input["layering"]
-	if hasLayering && layering != nil {
-		if mode != "image" {
-			return false, BadAuthRequest("只有图片任务可以携带分层生成规格")
+	settings, _ := input["layering"].(map[string]any)
+	if input["layering"] == nil {
+		metadata, _ := input["metadata"].(map[string]any)
+		settings, _ = metadata["layeredGeneration"].(map[string]any)
+		if settings["enabled"] != true {
+			return false, nil
 		}
-		return true, nil
 	}
-	metadata, _ := input["metadata"].(map[string]any)
-	settings, _ := metadata["layeredGeneration"].(map[string]any)
-	if settings == nil || settings["enabled"] != true {
-		return false, nil
-	}
-	if mode != "image" {
+	if strings.TrimSpace(stringValue(input["mode"])) != "image" {
 		return false, BadAuthRequest("只有图片任务可以开启分层生成")
 	}
+	// 模型路由和计费使用能力选项，实际生成使用分层规格，两处显式层数必须一致。
+	config, _ := input["config"].(map[string]any)
+	count := imageLayerCountOption(input, config)
+	if count != nil && strings.TrimSpace(fmt.Sprint(count)) != strings.TrimSpace(fmt.Sprint(settings[ImageOptionLayerCount])) {
+		return false, newModelCapabilityArgumentError(ImageOptionLayerCount, "unsupported_value", BadAuthRequest("分层生成图层数与模型请求规格不一致"))
+	}
 	return true, nil
+}
+
+func imageLayerCountOption(input, config map[string]any) any {
+	options, _ := input["capabilityOptions"].(map[string]any)
+	if count := options[ImageOptionLayerCount]; count != nil {
+		return count
+	}
+	return config[ImageOptionLayerCount]
 }
 
 func workbenchKindFromTaskInput(input map[string]any, taskType string) string {
@@ -731,8 +806,11 @@ func (s *Service) loadSystemChannelSelectionModel(access *userGroupAccess, confi
 		return nil, nil, InvalidModelSelection("必须指定系统渠道和模型")
 	}
 	channel, err := s.repo.SystemChannel(channelID)
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, InvalidModelSelection("指定的渠道不存在")
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	if !channel.Enabled || channel.Scope != model.ChannelScopeSystem {
 		return nil, nil, InvalidModelSelection("指定的渠道不可用")
@@ -741,8 +819,11 @@ func (s *Service) loadSystemChannelSelectionModel(access *userGroupAccess, confi
 		return nil, nil, err
 	}
 	channelModel, err := s.repo.ChannelModelByKey(channelID, modelKey)
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, InvalidModelSelection("指定的模型不存在")
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	if !channelModel.Enabled {
 		return nil, nil, InvalidModelSelection("指定的模型已停用")
@@ -789,7 +870,7 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 
 	capabilityConfig, err := normalizedChannelModelCapability(channelModel, s.protocolRegistry())
 	if err != nil {
-		return input, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+		return input, WrapAppError(http.StatusInternalServerError, "指定的模型能力配置无效，请联系管理员", err)
 	}
 	if legacyImageResolutionProtocol(string(channelModel.Protocol)) && capabilityConfig != nil && capabilityConfig.Image != nil && capabilityConfig.Image.Resolution.Supported {
 		legacyQuality := strings.ToLower(strings.TrimSpace(metadataString(nextConfig, "quality")))
@@ -811,23 +892,13 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 	if normalizeCapability(channelModel.Capability) != "audio" {
 		spec, specErr := CapabilitySpecFromModelCapabilityConfig(capabilityConfig, channelModel.Capability)
 		if specErr != nil {
-			return input, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+			return input, WrapAppError(http.StatusInternalServerError, "指定的模型能力配置无效，请联系管理员", specErr)
 		}
 		capabilitySpec = &spec
 	}
 	applyChannelCapabilityDefaults(nextConfig, channelModel.Capability, capabilityConfig)
 	// layerCount 属于路由与计价规格，不属于协议声明的图片参数，不能交给参数解析器。
-	var layeredLayerCount any
-	if explicit, ok := input["capabilityOptions"].(map[string]any); ok {
-		if value, exists := explicit[ImageOptionLayerCount]; exists {
-			layeredLayerCount = value
-		}
-	}
-	if layeredLayerCount == nil {
-		if value, exists := nextConfig[ImageOptionLayerCount]; exists && value != nil {
-			layeredLayerCount = value
-		}
-	}
+	layeredLayerCount := imageLayerCountOption(input, nextConfig)
 	if capabilityConfig != nil && capabilityConfig.Image != nil && capabilityConfig.Image.Parameters != nil {
 		parameters := capabilityConfig.Image.Parameters
 		values := declaredImageParameterValues(nextConfig, parameters)

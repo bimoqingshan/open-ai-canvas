@@ -131,18 +131,6 @@ func (r *dramaRun) scheduleDramaRetry(job *model.DramaJob, task *model.Task) (bo
 	if !retryableDramaMediaFailure(task, call) || (textJob && !dramaModelTransient(call)) {
 		return false, nil
 	}
-	if task.BillingOrderID != "" {
-		order, err := r.s.repo.BillingOrder(task.BillingOrderID)
-		if err != nil {
-			return false, &dramaSyncDeferred{err: err}
-		}
-		if order.Status == model.BillingStatusReserved || order.Status == model.BillingStatusRunning {
-			return false, &dramaSyncDeferred{err: errors.New("等待本次生成费用结算")}
-		}
-		if order.Status != model.BillingStatusRefunded {
-			return false, nil
-		}
-	}
 	next := *job
 	due := time.Now().Add(dramaMediaBackoff[min(job.AutoRetry, len(dramaMediaBackoff)-1)])
 	next.AutoRetry, next.RetryLimit, next.NextRetryAt = job.AutoRetry+1, limit, &due
@@ -186,15 +174,26 @@ func (r *dramaRun) requeueDramaJob(job *model.DramaJob, next model.DramaJob, pay
 	return nil
 }
 
+// 供应商可能同时返回 failed 和明确的拒绝码。原样重试和切换备用模型都应先排除永久错误。
+func dramaCallRetryReason(call model.ApiCallLog) (agentModelFailureReason, bool) {
+	if call.Status != model.ApiCallStatusFailed || call.ProviderStatus == "cancelled" {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(call.ErrorCode)) {
+	case "task_cancelled", "content_policy", "content_policy_violation", "sensitive_words_detected", "safety", "content_filter":
+		return "", false
+	}
+	reason := agentModelUpstreamReason(call.StatusCode, call.ErrorCode)
+	return reason, reason != agentModelFailurePermanent
+}
+
 func retryableDramaMediaFailure(task *model.Task, call model.ApiCallLog) bool {
 	diagnostic := taskExecutionDiagnostic(task)
 	if diagnostic != nil && (diagnostic.Phase != "execution" || diagnostic.Code == string(agentModelFailureSubmission) || diagnostic.RetryClass == "recover_result") {
 		return false
 	}
-	if call.Status != model.ApiCallStatusFailed {
-		return false
-	}
-	if call.ProviderStatus == "cancelled" || call.ErrorCode == "task_cancelled" {
+	reason, eligible := dramaCallRetryReason(call)
+	if !eligible {
 		return false
 	}
 	if call.ProviderStatus == "failed" || call.ErrorCode == "task_failed" {
@@ -207,11 +206,5 @@ func retryableDramaMediaFailure(task *model.Task, call model.ApiCallLog) bool {
 	if call.StatusCode == 0 && (diagnostic == nil || diagnostic.SubmissionOutcome != "not_submitted") {
 		return false
 	}
-	// HTTP 拒绝和供应商明确的内容拦截都有终态回执。其他 4xx 需要修正配置或输入。
-	switch strings.ToLower(call.ErrorCode) {
-	case "content_policy", "content_policy_violation", "sensitive_words_detected", "safety", "content_filter":
-		return true
-	}
-	reason := agentModelUpstreamReason(call.StatusCode, call.ErrorCode)
 	return reason == agentModelFailureTransient || reason == agentModelFailureTimeout || call.StatusCode == 0 && call.ErrorCode == string(ReasonUpstreamDNSFailed)
 }

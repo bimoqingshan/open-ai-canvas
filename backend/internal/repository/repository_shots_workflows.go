@@ -511,31 +511,45 @@ func (r *Repository) WorkflowStepForProject(projectID string, stepID string) (*m
 	return &step, nil
 }
 
+func requireWorkflowUpdate(result *gorm.DB) error {
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 func (r *Repository) UpdateWorkflowStep(step *model.WorkflowStepInstance) error {
-	return r.db.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", step.ID, step.WorkflowInstanceID).Updates(map[string]any{"status": step.Status, "output_json": step.OutputJSON, "error": step.Error, "started_at": step.StartedAt, "completed_at": step.CompletedAt, "updated_at": step.UpdatedAt}).Error
+	result := r.db.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", step.ID, step.WorkflowInstanceID).Updates(map[string]any{
+		"status": step.Status, "output_json": step.OutputJSON, "error": step.Error, "started_at": step.StartedAt,
+		"completed_at": step.CompletedAt, "updated_at": step.UpdatedAt,
+	})
+	return requireWorkflowUpdate(result)
 }
 
 // UpdateWorkflowProgress 原子保存当前步骤、下一步骤和实例状态，确保刷新后流程依赖仍可恢复。
 func (r *Repository) UpdateWorkflowProgress(step *model.WorkflowStepInstance, next *model.WorkflowStepInstance, instance *model.WorkflowInstance, projectID string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", step.ID, step.WorkflowInstanceID).Updates(map[string]any{
-			"status": step.Status, "output_json": step.OutputJSON, "error": step.Error, "started_at": step.StartedAt,
-			"completed_at": step.CompletedAt, "updated_at": step.UpdatedAt,
-		}).Error; err != nil {
+	return r.Transaction(func(tx *Repository) error {
+		if err := tx.UpdateWorkflowStep(step); err != nil {
 			return err
 		}
 		if next != nil {
-			if err := tx.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", next.ID, next.WorkflowInstanceID).
-				Updates(map[string]any{"status": next.Status, "updated_at": next.UpdatedAt}).Error; err != nil {
+			result := tx.db.Model(&model.WorkflowStepInstance{}).Where("id = ? AND workflow_instance_id = ?", next.ID, next.WorkflowInstanceID).
+				Updates(map[string]any{"status": next.Status, "updated_at": next.UpdatedAt})
+			if err := requireWorkflowUpdate(result); err != nil {
 				return err
 			}
 		}
-		if err := tx.Model(&model.WorkflowInstance{}).Where("id = ? AND project_id = ?", instance.ID, projectID).
-			Updates(map[string]any{"status": instance.Status, "revision": instance.Revision, "updated_at": instance.UpdatedAt}).Error; err != nil {
+		result := tx.db.Model(&model.WorkflowInstance{}).Where("id = ? AND project_id = ?", instance.ID, projectID).
+			Updates(map[string]any{"status": instance.Status, "revision": instance.Revision, "updated_at": instance.UpdatedAt})
+		if err := requireWorkflowUpdate(result); err != nil {
 			return err
 		}
-		return tx.Model(&model.Project{}).Where("id = ?", projectID).
-			Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_at": step.UpdatedAt}).Error
+		result = tx.db.Model(&model.Project{}).Where("id = ?", projectID).
+			Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_at": step.UpdatedAt})
+		return requireWorkflowUpdate(result)
 	})
 }
 

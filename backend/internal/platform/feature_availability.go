@@ -9,6 +9,7 @@ import (
 	"yingce/backend/internal/kernel"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 
 	"gorm.io/gorm"
 )
@@ -247,17 +248,17 @@ func (s *Service) RequireFeature(feature string) error {
 
 func (s *Service) readFeatureAvailability() (*model.SystemSetting, FeatureAvailability, error) {
 	if s.featureCache == nil {
-		return s.loadFeatureAvailabilityUncached(context.Background())
+		return LoadFeatureAvailability(context.Background(), s.repo)
 	}
 	cached, err := s.featureCache.Get(context.Background(), featureAvailabilitySettingKey, func(ctx context.Context) (cachedFeatureAvailability, int, error) {
-		setting, value, loadErr := s.loadFeatureAvailabilityUncached(ctx)
+		setting, value, loadErr := LoadFeatureAvailability(ctx, s.repo)
 		if loadErr != nil {
 			return cachedFeatureAvailability{}, 0, loadErr
 		}
 		return cachedFeatureAvailability{setting: setting, value: value}, 1024, nil
 	})
 	if errors.Is(err, ErrReadCacheBusy) {
-		return s.loadFeatureAvailabilityUncached(context.Background())
+		return LoadFeatureAvailability(context.Background(), s.repo)
 	}
 	if err != nil {
 		return nil, FeatureAvailability{}, err
@@ -265,8 +266,9 @@ func (s *Service) readFeatureAvailability() (*model.SystemSetting, FeatureAvaila
 	return cached.setting, cached.value, nil
 }
 
-func (s *Service) loadFeatureAvailabilityUncached(ctx context.Context) (*model.SystemSetting, FeatureAvailability, error) {
-	setting, err := s.repo.WithContext(ctx).SystemSetting(featureAvailabilitySettingKey)
+// LoadFeatureAvailability 直接使用传入的数据库连接，事务内的读取不经过共享缓存。
+func LoadFeatureAvailability(ctx context.Context, repo *repository.Repository) (*model.SystemSetting, FeatureAvailability, error) {
+	setting, err := repo.WithContext(ctx).SystemSetting(featureAvailabilitySettingKey)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, DefaultFeatureAvailability(), nil
 	}

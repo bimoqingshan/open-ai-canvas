@@ -187,13 +187,13 @@ func parseDramaBibleResult(task *model.Task, batch dramaBibleBatch) (production.
 func (r *dramaRun) applyBibleJob(job *model.DramaJob, task *model.Task) error {
 	batch, err := readDramaBibleBatch(job)
 	if err != nil {
-		return err
+		return r.failJob(job, err.Error())
 	}
 	bible, text, err := parseDramaBibleResult(task, batch)
 	if err != nil {
 		reason := "上游模型未返回有效的作品圣经：" + err.Error()
 		truncated := production.JSONObjectTruncated(text)
-		if r.production.Status == model.DramaStatusRunning && (job.Attempt == 0 || truncated && batch.sourceRunes() > dramaBibleMinRunes) {
+		if !isDramaRecoveryTask(task) && r.production.Status == model.DramaStatusRunning && (job.Attempt == 0 || truncated && batch.sourceRunes() > dramaBibleMinRunes) {
 			if err := requeueDramaBible(r.s.repo, job, batch, text, reason, true); err != nil {
 				return &dramaSyncDeferred{err: err}
 			}

@@ -70,11 +70,17 @@ func (s *Service) withMaintenanceLease(ctx context.Context, scope string, ttl ti
 
 func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 	s.runWorkerLoop(func(ctx context.Context) {
-		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func(ctx context.Context) {
-			s.backfillTaskResourceReferences(ctx)
+		var afterTaskID string
+		fastCleanup := func(ctx context.Context) {
+			nextID, err := s.repo.WithContext(ctx).BackfillTaskResourceReferences(afterTaskID, 50)
+			afterTaskID = nextID
+			if err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "task resource reference backfill failed", "error", err)
+			}
 			s.drainResourceDeletionJobsContext(ctx, 32)
 			s.cleanupExpiredTeamAssetPublications()
-		})
+		}
+		s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, fastCleanup)
 		s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func(ctx context.Context) {
 			s.cleanupExpiredDirectS3UploadSessions(ctx)
 		})
@@ -94,11 +100,7 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, func(ctx context.Context) {
-					s.backfillTaskResourceReferences(ctx)
-					s.drainResourceDeletionJobsContext(ctx, 32)
-					s.cleanupExpiredTeamAssetPublications()
-				})
+				s.withMaintenanceLease(ctx, "resource-cleanup-fast", 2*time.Minute, fastCleanup)
 				if time.Since(lastDirectUploadCleanup) >= 5*time.Minute {
 					s.withMaintenanceLease(ctx, "resource-cleanup-direct-upload", 5*time.Minute, func(ctx context.Context) {
 						s.cleanupExpiredDirectS3UploadSessions(ctx)
@@ -123,12 +125,6 @@ func (s *Service) startResourceDeletionWorker(ctx context.Context) {
 func (s *Service) cleanupCanvasTransferSessions() {
 	if err := s.repo.CleanupCanvasTransfers(time.Now().Add(-7 * 24 * time.Hour)); err != nil {
 		log.Printf("canvas transfer cleanup failed: %v", err)
-	}
-}
-
-func (s *Service) backfillTaskResourceReferences(ctx context.Context) {
-	if err := s.repo.WithContext(ctx).BackfillTaskResourceReferences(50); err != nil && ctx.Err() == nil {
-		slog.WarnContext(ctx, "task resource reference backfill failed", "error", err)
 	}
 }
 

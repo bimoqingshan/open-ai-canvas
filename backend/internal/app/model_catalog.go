@@ -218,7 +218,10 @@ func (s *Service) loadSystemModelCatalogSnapshot() (*systemModelCatalogSnapshot,
 			}
 			cachedChannels = append(cachedChannels, cachedSystemChannel{channel: channel, models: entries})
 		}
-		groupOrder, _ := s.publicModelGroupOrder()
+		groupOrder, err := s.publicModelGroupOrder()
+		if err != nil {
+			slog.Warn("读取模型一级目录排序失败，前台使用默认顺序", "key", ModelGroupOrderKey, "error", err)
+		}
 		snapshot := &systemModelCatalogSnapshot{
 			loadedAt:       time.Now(),
 			catalogVersion: version,
@@ -390,15 +393,19 @@ func (s *Service) sanitizeChannelModel(cm *model.ChannelModel) (PublicChannelMod
 		if !tier.Enabled || !tier.PriceConfigured || !ValidatePriceTierPrice(&tier, cm.Capability, cm.Protocol) {
 			continue
 		}
+		selector, err := model.DecodeSKUSelector(tier.SelectorJSON)
+		if err != nil {
+			continue
+		}
 		if normalized != nil && normalized.Image != nil && normalized.Image.Parameters != nil {
-			if validateImageParameterPriceSelector(normalized.Image.Parameters, model.DecodeSKUSelector(tier.SelectorJSON)) != nil {
+			if validateImageParameterPriceSelector(normalized.Image.Parameters, selector) != nil {
 				continue
 			}
 		}
 		publicTiers = append(publicTiers, PublicChannelModelPriceTier{
 			ImagePricing:                     tier.ImagePricing,
 			ID:                               tier.ID,
-			Selector:                         model.DecodeSKUSelector(tier.SelectorJSON),
+			Selector:                         selector,
 			Resolution:                       tier.Resolution,
 			VideoSeconds:                     tier.VideoSeconds,
 			BillingMode:                      tier.BillingMode,

@@ -125,39 +125,8 @@ type ModelPricingRequest struct {
 
 const (
 	analyticsScanBatchSize   = 2000
-	analyticsDurationCap     = 50_000
 	analyticsBillingChunkLen = 500
 )
-
-// boundedDurationSampler keeps exact samples up to analyticsDurationCap and
-// switches to deterministic reservoir sampling beyond that bound so multi-month
-// analytics never allocate unbounded duration slices.
-type boundedDurationSampler struct {
-	samples []int64
-	seen    uint64
-	state   uint64
-}
-
-func (b *boundedDurationSampler) add(ms int64) {
-	b.seen++
-	if len(b.samples) < analyticsDurationCap {
-		b.samples = append(b.samples, ms)
-		return
-	}
-	if b.state == 0 {
-		b.state = 0x9e3779b97f4a7c15
-	}
-	// xorshift64*
-	x := b.state
-	x ^= x >> 12
-	x ^= x << 25
-	x ^= x >> 27
-	b.state = x
-	idx := (x * 2685821657736338717) % b.seen
-	if idx < uint64(len(b.samples)) {
-		b.samples[idx] = ms
-	}
-}
 
 func (s *Service) AdminAnalytics(actor *model.User, query AnalyticsQuery) (*AnalyticsOverview, error) {
 	return s.AdminAnalyticsContext(context.Background(), actor, query)
@@ -260,7 +229,6 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 		taskTotal      int
 		requestSuccess int
 		requestTotal   int
-		durations      boundedDurationSampler
 	}
 	modelItems := map[string]*modelAccumulator{}
 	getModel := func(modelName, capability string) *modelAccumulator {
@@ -287,7 +255,6 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 	failureItems := map[string]*AnalyticsFailureRow{}
 	activeUsers := map[string]struct{}{}
 	knownUserIDs := map[string]struct{}{}
-	var globalDurations boundedDurationSampler
 	var totalTasks, totalRequests, reqSucceeded, reqFailed int
 
 	var windowLoggedTasks, rollingLoggedTasks map[string]struct{}
@@ -305,108 +272,99 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 	billableByOrder := map[analyticsFinanceLogKey]financeLogCandidate{}
 	billableOrderIDSet := map[string]struct{}{}
 
-	logScanFilter := filter
-	if widerRolling {
-		logScanFilter = activityFilter
+	rollingFilter := filter
+	rollingFilter.From = mauFrom
+	if err := repo.ScanAnalyticsCreateUsers(rollingFilter, recordRollingUser); err != nil {
+		return nil, err
 	}
-	if err := repo.ScanAnalyticsAPICallLogs(logScanFilter, analyticsScanBatchSize, func(batch []model.ApiCallLog) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	if filter.ChannelID != "" {
+		if err := repo.ScanAnalyticsLogTasks(activityFilter, func(taskID string, latest time.Time) {
+			rollingLoggedTasks[taskID] = struct{}{}
+			if !latest.Before(filter.From) {
+				windowLoggedTasks[taskID] = struct{}{}
+			}
+		}); err != nil {
+			return nil, err
 		}
-		for _, entry := range batch {
-			inWindow := !entry.CreatedAt.Before(filter.From)
-			if filter.ChannelID != "" && entry.TaskID != "" {
-				rollingLoggedTasks[entry.TaskID] = struct{}{}
-				if inWindow {
-					windowLoggedTasks[entry.TaskID] = struct{}{}
+	}
+
+	if err := repo.ScanAnalyticsCreateGroups(filter, func(group repository.AnalyticsCreateGroup) {
+		totalRequests += group.Requests
+		reqSucceeded += group.Succeeded
+		reqFailed += group.Failed
+		activeUsers[group.UserID] = struct{}{}
+		knownUserIDs[group.UserID] = struct{}{}
+		if point := points[group.Day]; point != nil {
+			point.Requests += group.Requests
+			requestTotalsByDay[group.Day] += group.Succeeded + group.Failed
+			requestSuccessByDay[group.Day] += group.Succeeded
+			recordDayUser(group.Day, group.UserID)
+		}
+		item := getModel(group.Model, group.Capability)
+		item.row.Requests += group.Requests
+		item.users[group.UserID] = struct{}{}
+		item.requestTotal += group.Succeeded + group.Failed
+		item.requestSuccess += group.Succeeded
+		item.row.UsageAvailable = item.row.UsageAvailable || group.UsageAvailable
+		item.row.InputTokens += group.InputTokens
+		item.row.OutputTokens += group.OutputTokens
+		item.row.CachedTokens += group.CachedTokens
+		item.row.MediaCount += group.MediaCount
+		item.row.VideoSeconds += group.VideoSeconds
+		if creationFiltered {
+			getUserRow(group.UserID)
+			if userActiveDays[group.UserID] == nil {
+				userActiveDays[group.UserID] = map[string]struct{}{}
+			}
+			userActiveDays[group.UserID][group.Day] = struct{}{}
+		}
+	}); err != nil {
+		return nil, err
+	}
+
+	durations, err := repo.AnalyticsCreateDurations(filter)
+	if err != nil {
+		return nil, err
+	}
+	var globalP95 int64
+	for _, duration := range durations {
+		if duration.Overall {
+			globalP95 = duration.P95
+			continue
+		}
+		item := getModel(duration.Model, duration.Capability)
+		item.row.P50DurationMs = duration.P50
+		item.row.P95DurationMs = duration.P95
+	}
+
+	if err := repo.ScanAnalyticsLogDetails(filter, func(entry model.ApiCallLog) {
+		if entry.Billable && entry.BillingOrderID != "" && isAnalyticsBillableKind(entry.RequestKind) {
+			key := analyticsFinanceLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
+			prev, exists := billableByOrder[key]
+			if !exists || entry.CreatedAt.Before(prev.createdAt) || (entry.CreatedAt.Equal(prev.createdAt) && entry.ID < prev.id) {
+				billableByOrder[key] = financeLogCandidate{
+					id:         entry.ID,
+					model:      entry.Model,
+					capability: entry.Capability,
+					createdAt:  entry.CreatedAt,
 				}
-			}
-			if entry.RequestKind == "create" {
-				recordRollingUser(entry.UserID, entry.CreatedAt)
-			}
-			if !inWindow {
-				continue
-			}
-			if entry.Billable && entry.BillingOrderID != "" && isAnalyticsBillableKind(entry.RequestKind) {
-				key := analyticsFinanceLogKey{orderID: entry.BillingOrderID, userID: entry.UserID, channelID: entry.ChannelID}
-				prev, exists := billableByOrder[key]
-				if !exists || entry.CreatedAt.Before(prev.createdAt) || (entry.CreatedAt.Equal(prev.createdAt) && entry.ID < prev.id) {
-					billableByOrder[key] = financeLogCandidate{
-						id:         entry.ID,
-						model:      entry.Model,
-						capability: entry.Capability,
-						createdAt:  entry.CreatedAt,
-					}
-					billableOrderIDSet[entry.BillingOrderID] = struct{}{}
-				}
-			}
-			if entry.RequestKind != "create" {
-				continue
-			}
-			totalRequests++
-			activeUsers[entry.UserID] = struct{}{}
-			knownUserIDs[entry.UserID] = struct{}{}
-			globalDurations.add(entry.DurationMs)
-			switch entry.Status {
-			case model.ApiCallStatusSucceeded:
-				reqSucceeded++
-			case model.ApiCallStatusFailed:
-				reqFailed++
-			}
-			day := entry.CreatedAt.UTC().Format("2006-01-02")
-			if point := points[day]; point != nil {
-				point.Requests++
-				switch entry.Status {
-				case model.ApiCallStatusSucceeded:
-					requestTotalsByDay[day]++
-					requestSuccessByDay[day]++
-				case model.ApiCallStatusFailed:
-					requestTotalsByDay[day]++
-				}
-				recordDayUser(day, entry.UserID)
-			}
-			item := getModel(entry.Model, entry.Capability)
-			item.row.Requests++
-			item.users[entry.UserID] = struct{}{}
-			item.durations.add(entry.DurationMs)
-			switch entry.Status {
-			case model.ApiCallStatusSucceeded:
-				item.requestTotal++
-				item.requestSuccess++
-			case model.ApiCallStatusFailed:
-				item.requestTotal++
-			}
-			if entry.UsageAvailable {
-				item.row.UsageAvailable = true
-				item.row.InputTokens += entry.InputTokens
-				item.row.OutputTokens += entry.OutputTokens
-				item.row.CachedTokens += entry.CachedTokens
-			}
-			item.row.MediaCount += entry.MediaCount
-			item.row.VideoSeconds += entry.VideoSeconds
-			if creationFiltered {
-				getUserRow(entry.UserID)
-				if userActiveDays[entry.UserID] == nil {
-					userActiveDays[entry.UserID] = map[string]struct{}{}
-				}
-				userActiveDays[entry.UserID][day] = struct{}{}
-			}
-			if entry.Status == model.ApiCallStatusFailed {
-				typeName := classifyAPICallError(entry)
-				modelName := firstNonEmpty(entry.Model, "未识别")
-				fKey := typeName + "\x00" + modelName
-				if failureItems[fKey] == nil {
-					failureItems[fKey] = &AnalyticsFailureRow{Type: typeName, Model: modelName}
-				}
-				fItem := failureItems[fKey]
-				fItem.Count++
-				if entry.CreatedAt.After(fItem.LastSeenAt) {
-					fItem.LastSeenAt = entry.CreatedAt
-					fItem.LastError = truncateRunes(entry.Error, 180)
-				}
+				billableOrderIDSet[entry.BillingOrderID] = struct{}{}
 			}
 		}
-		return nil
+		if entry.RequestKind == "create" && entry.Status == model.ApiCallStatusFailed {
+			typeName := classifyAPICallError(entry)
+			modelName := firstNonEmpty(entry.Model, "未识别")
+			fKey := typeName + "\x00" + modelName
+			if failureItems[fKey] == nil {
+				failureItems[fKey] = &AnalyticsFailureRow{Type: typeName, Model: modelName}
+			}
+			fItem := failureItems[fKey]
+			fItem.Count++
+			if entry.CreatedAt.After(fItem.LastSeenAt) {
+				fItem.LastSeenAt = entry.CreatedAt
+				fItem.LastError = truncateRunes(entry.Error, 180)
+			}
+		}
 	}); err != nil {
 		return nil, err
 	}
@@ -531,7 +489,7 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 	result.KPI.DAU = len(dauUsers)
 	result.KPI.WAU = len(wauUsers)
 	result.KPI.MAU = len(mauUsers)
-	result.KPI.P95DurationMs = percentile(globalDurations.samples, 0.95)
+	result.KPI.P95DurationMs = globalP95
 	result.KPI.TotalBalanceMicrocredits = totalBalance
 	result.KPI.CurrentQueuedTasks = queued
 
@@ -550,8 +508,6 @@ func (s *Service) computeAdminAnalytics(ctx context.Context, filter repository.A
 		item.row.UniqueUsers = len(item.users)
 		item.row.TaskSuccessRate = optionalRatio(item.taskSuccess, item.taskTotal)
 		item.row.RequestSuccessRate = optionalRatio(item.requestSuccess, item.requestTotal)
-		item.row.P50DurationMs = percentile(item.durations.samples, 0.5)
-		item.row.P95DurationMs = percentile(item.durations.samples, 0.95)
 		result.Models = append(result.Models, item.row)
 	}
 	sort.Slice(result.Models, func(i, j int) bool {

@@ -90,6 +90,25 @@ func TestParsePlanCoversEveryChapterInBatch(t *testing.T) {
 	}
 }
 
+func TestParsePlanKeepsValidFieldsAndReportsChapterGaps(t *testing.T) {
+	batch := []Chapter{{Index: 1, Title: "甲"}, {Index: 2, Title: "乙"}, {Index: 3, Title: "丙"}, {Index: 4, Title: "丁"}}
+	episodes, err := ParsePlan(`{"episodes":[{"chapters":[1,3],"title":42,"hook":"来客","synopsis":["错位"]}]}`, batch)
+	if err != nil || len(episodes) != 2 {
+		t.Fatalf("episodes = %+v, %v", episodes, err)
+	}
+	first := episodes[0]
+	if first.Title != "甲" || first.Hook != "来客" || first.Synopsis != "" || fmt.Sprint(first.Chapters) != "[1 2 3]" {
+		t.Fatalf("lost usable plan: %+v", first)
+	}
+	if len(first.Warnings) != 2 || !strings.Contains(first.Warnings[0], "标题、梗概") || !strings.Contains(first.Warnings[1], "第 2 章") ||
+		len(episodes[1].Warnings) != 1 || !strings.Contains(episodes[1].Warnings[0], "第 4 章") {
+		t.Fatalf("missing diagnostics: %+v", episodes)
+	}
+	if _, err := ParsePlan(`{"episodes":[{"chapters":[9],"title":"范围外"}]}`, batch); err == nil {
+		t.Fatal("a completely unusable plan must not become one episode per chapter")
+	}
+}
+
 func TestParseBibleDeduplicatesNames(t *testing.T) {
 	raw := `{"characters":[{"name":"萧炎"},{"name":" 萧炎 "},{"name":"药老"}],"scenes":[{"name":"萧家"},{"name":"萧家"}]}`
 	bible, err := ParseBible(raw)
@@ -699,6 +718,14 @@ func TestCastImagePromptUsesPropTemplate(t *testing.T) {
 	}
 	if problem := ValidateAssetPrompts(AssetSettings{PropPrompt: "{{道具名称}}{{角色名称}}"}.Normalized()); !strings.Contains(problem, "道具参考图提示词") || !strings.Contains(problem, "{{角色名称}}") {
 		t.Fatalf("unknown prop placeholder must be rejected, got %q", problem)
+	}
+}
+
+func TestCastImagePromptDoesNotExpandPlaceholdersInValues(t *testing.T) {
+	template := AssetSettings{PropPrompt: "{{道具名称}}｜{{道具设定}}｜{{道具名称}}"}
+	got := CastImagePrompt(template, "prop", "刻着{{道具设定}}的印章", " 落款为{{道具名称}} ", "", "")
+	if got != "刻着{{道具设定}}的印章｜落款为{{道具名称}}｜刻着{{道具设定}}的印章" {
+		t.Fatalf("unexpected placeholder expansion in asset data: %q", got)
 	}
 }
 

@@ -95,6 +95,10 @@ func cloudAgentLessonFingerprint(situation, lesson, stepsJSON string) string {
 	return normalized
 }
 
+func cloudAgentLessonCanMerge(status string) bool {
+	return status != model.AgentLessonStatusRejected && status != model.AgentLessonStatusExpired
+}
+
 func cloudAgentFindDuplicateLesson(repo *repository.Repository, userID string, candidate *model.AgentLesson) (*model.AgentLesson, error) {
 	existing, err := repo.UserAgentLessons(userID, "", cloudAgentLessonDedupScanMax)
 	if err != nil {
@@ -103,7 +107,7 @@ func cloudAgentFindDuplicateLesson(repo *repository.Repository, userID string, c
 	want := cloudAgentLessonFingerprint(candidate.Situation, candidate.Lesson, candidate.StepsJSON)
 	for index := range existing {
 		lesson := existing[index]
-		if lesson.Status == model.AgentLessonStatusRejected || lesson.Status == model.AgentLessonStatusExpired {
+		if !cloudAgentLessonCanMerge(lesson.Status) {
 			continue
 		}
 		if cloudAgentLessonFingerprint(lesson.Situation, lesson.Lesson, lesson.StepsJSON) == want {
@@ -445,17 +449,16 @@ func (s *Service) ExportUserAgentMemories(userID string) (AgentMemoryBundle, err
 	if strings.TrimSpace(userID) == "" {
 		return AgentMemoryBundle{}, kernel.Unauthorized("请先登录")
 	}
-	lessons, err := s.repo.UserAgentLessons(userID, "", 500)
-	if err != nil {
-		return AgentMemoryBundle{}, err
-	}
-	items := make([]AgentMemoryExportItem, 0, len(lessons))
-	for _, lesson := range lessons {
+	items := make([]AgentMemoryExportItem, 0)
+	err := s.repo.ForEachUserAgentLesson(userID, func(lesson model.AgentLesson) {
 		view := agentLessonViewOf(lesson)
 		items = append(items, AgentMemoryExportItem{
 			Topic: view.Topic, Category: view.Category, Situation: view.Situation,
 			Lesson: view.Lesson, Steps: view.Steps, Source: view.Source, Status: view.Status,
 		})
+	})
+	if err != nil {
+		return AgentMemoryBundle{}, err
 	}
 	return AgentMemoryBundle{Version: 1, Kind: "agent-memories", ExportedAt: time.Now().UTC(), Memories: items}, nil
 }
@@ -471,6 +474,27 @@ func (s *Service) ImportUserAgentMemories(userID string, bundle AgentMemoryBundl
 		return AgentMemoryImportResult{}, BadAuthRequest(fmt.Sprintf("一次最多导入 %d 条", cloudAgentMemoryImportMax))
 	}
 	result := AgentMemoryImportResult{}
+	if len(bundle.Memories) == 0 {
+		return result, nil
+	}
+	byFingerprint := make(map[string]model.AgentLesson)
+	approved := 0
+	err := s.repo.ForEachUserAgentLesson(userID, func(lesson model.AgentLesson) {
+		if lesson.Status == model.AgentLessonStatusApproved {
+			approved++
+		}
+		if !cloudAgentLessonCanMerge(lesson.Status) {
+			return
+		}
+		key := cloudAgentLessonFingerprint(lesson.Situation, lesson.Lesson, lesson.StepsJSON)
+		// 历史上已有多条重复记忆时，延续列表按最近更新优先合并的规则。
+		if previous, ok := byFingerprint[key]; !ok || lesson.UpdatedAt.After(previous.UpdatedAt) {
+			byFingerprint[key] = lesson
+		}
+	})
+	if err != nil {
+		return result, err
+	}
 	for _, item := range bundle.Memories {
 		status := strings.TrimSpace(item.Status)
 		if status == "" {
@@ -480,15 +504,9 @@ func (s *Service) ImportUserAgentMemories(userID string, bundle AgentMemoryBundl
 			result.Skipped++
 			continue
 		}
-		if status == model.AgentLessonStatusApproved {
-			approved, err := s.repo.CountAgentLessonsByAuthor(userID, model.AgentLessonStatusApproved)
-			if err != nil {
-				return result, err
-			}
-			if approved >= cloudAgentRememberLessonApprovedMax {
-				result.Skipped++
-				continue
-			}
+		if status == model.AgentLessonStatusApproved && approved >= cloudAgentRememberLessonApprovedMax {
+			result.Skipped++
+			continue
 		}
 		entry, err := s.buildUserAgentMemory(userID, AgentMemoryRequest{
 			Topic: item.Topic, Category: item.Category, Situation: item.Situation,
@@ -498,22 +516,29 @@ func (s *Service) ImportUserAgentMemories(userID string, bundle AgentMemoryBundl
 			result.Skipped++
 			continue
 		}
-		now := time.Now()
-		if duplicate, findErr := cloudAgentFindDuplicateLesson(s.repo, userID, entry); findErr != nil {
-			return result, findErr
-		} else if duplicate != nil {
+		key := cloudAgentLessonFingerprint(entry.Situation, entry.Lesson, entry.StepsJSON)
+		if duplicate, found := byFingerprint[key]; found {
 			if status == model.AgentLessonStatusApproved && duplicate.Status != model.AgentLessonStatusApproved {
 				if err := s.repo.SetAgentLessonStatus(userID, duplicate.ID, model.AgentLessonStatusApproved); err != nil {
 					return result, err
 				}
+				duplicate.Status = model.AgentLessonStatusApproved
+				byFingerprint[key] = duplicate
+				approved++
 			}
 			result.Merged++
 			continue
 		}
 		entry.ID = newID()
-		entry.CreatedAt = now
+		entry.CreatedAt = time.Now()
 		if err := s.repo.Create(entry); err != nil {
 			return result, err
+		}
+		if cloudAgentLessonCanMerge(status) {
+			byFingerprint[key] = *entry
+		}
+		if status == model.AgentLessonStatusApproved {
+			approved++
 		}
 		result.Imported++
 	}

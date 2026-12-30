@@ -199,12 +199,9 @@ func publicLogicalModelPriceTiers(cached cachedLogicalModel) []PublicLogicalMode
 			if !tier.Enabled || !tier.PriceConfigured {
 				continue
 			}
-			selector := skuSelectorForTier(tier)
-			if parameters := route.CapabilitySpec.ImageParameters; parameters != nil {
-				selector = model.DecodeSKUSelector(tier.SelectorJSON)
-				if validateImageParameterPriceSelector(parameters, selector) != nil {
-					continue
-				}
+			selector, err := skuSelectorForTier(tier, route.CapabilitySpec.ImageParameters)
+			if err != nil {
+				continue
 			}
 			_, selectorKey, selectorErr := model.CanonicalSKUSelector(selector)
 			if selectorErr != nil {

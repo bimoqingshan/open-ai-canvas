@@ -267,10 +267,13 @@ func ValidateAssetPrompts(a AssetSettings) string {
 }
 
 func renderAssetTemplate(template string, values map[string]string) string {
-	rendered := template
-	for key, value := range values {
-		rendered = strings.ReplaceAll(rendered, "{{"+key+"}}", strings.TrimSpace(value))
-	}
+	// 只匹配模板中的占位符，设定原文里的同名标记不参与下一轮替换。
+	rendered := assetPlaceholderPattern.ReplaceAllStringFunc(template, func(placeholder string) string {
+		if value, ok := values[placeholder[2:len(placeholder)-2]]; ok {
+			return strings.TrimSpace(value)
+		}
+		return placeholder
+	})
 	// 变量为空时清掉残留的孤立句号，避免出现“。。”。
 	rendered = strings.NewReplacer("。。", "。", "：。", "。").Replace(rendered)
 	return strings.TrimSpace(rendered)

@@ -8,6 +8,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -253,6 +254,19 @@ func channelModelPriceTierKey(tier model.ChannelModelPriceTier) string {
 	return key
 }
 
+func groupChannelModelPriceTiers(tiers []model.ChannelModelPriceTier) (map[string][]model.ChannelModelPriceTier, error) {
+	grouped := make(map[string][]model.ChannelModelPriceTier)
+	for _, tier := range tiers {
+		selector, err := model.DecodeSKUSelector(tier.SelectorJSON)
+		if err != nil {
+			return nil, fmt.Errorf("解析渠道模型价格档 %s 的条件：%w", tier.ID, err)
+		}
+		tier.Selector = selector
+		grouped[tier.ChannelModelID] = append(grouped[tier.ChannelModelID], tier)
+	}
+	return grouped, nil
+}
+
 func (r *Repository) attachChannelModelPriceTiers(items []*model.ChannelModel) error {
 	if len(items) == 0 {
 		return nil
@@ -267,12 +281,9 @@ func (r *Repository) attachChannelModelPriceTiers(items []*model.ChannelModel) e
 			return err
 		}
 	}
-	for index := range tiers {
-		tiers[index].Selector = model.DecodeSKUSelector(tiers[index].SelectorJSON)
-	}
-	tiersByModelID := make(map[string][]model.ChannelModelPriceTier, len(items))
-	for _, tier := range tiers {
-		tiersByModelID[tier.ChannelModelID] = append(tiersByModelID[tier.ChannelModelID], tier)
+	tiersByModelID, err := groupChannelModelPriceTiers(tiers)
+	if err != nil {
+		return err
 	}
 	for _, item := range items {
 		item.PriceTiers = tiersByModelID[item.ID]

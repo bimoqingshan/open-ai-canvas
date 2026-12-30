@@ -597,28 +597,12 @@ func runningHubCode(value interface{}) (int, bool) {
 		}
 		return code, true
 	case json.Number, string:
-		code := mapNumber(item)
-		return code, code >= 0
+		code, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(item)))
+		if err != nil || code < 0 {
+			return 0, false
+		}
+		return code, true
 	default:
 		return 0, false
-	}
-}
-
-func mapNumber(value interface{}) int {
-	switch item := value.(type) {
-	case int:
-		return item
-	case int64:
-		return int(item)
-	case float64:
-		return int(item)
-	case json.Number:
-		parsed, _ := strconv.Atoi(string(item))
-		return parsed
-	case string:
-		parsed, _ := strconv.Atoi(strings.TrimSpace(item))
-		return parsed
-	default:
-		return -1
 	}
 }

@@ -6,7 +6,42 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"yingce/backend/internal/model"
 )
+
+func TestValidateImageTaskRejectsInvalidOutputCountAndLayerSpecifications(t *testing.T) {
+	profile := DefaultImageCapabilityConfig(string(model.ChannelInterfaceOpenAIImage), "gpt-image-1")
+	profile.MaxOutputs = 4
+	profile.LayeredGeneration = ImageLayeringCapabilityConfig{Supported: true, MinLayers: 3, MaxLayers: 4, DefaultLayers: 3}
+	input := canvasGenerationInput{
+		Mode: "image", Prompt: "海报",
+		Config: providerConfig{InterfaceType: string(model.ChannelInterfaceOpenAIImage), Model: "gpt-image-1", Size: "1024x1024"},
+	}
+	for _, count := range []string{"", "1", " 4 "} {
+		input.Config.Count = count
+		if err := validateImageTask(profile, input); err != nil {
+			t.Fatalf("count=%q err=%v", count, err)
+		}
+	}
+	for _, count := range []string{"0", "-2", "1.5", "1e0", "invalid", "5"} {
+		input.Config.Count = count
+		var argErr *modelCapabilityArgumentError
+		if err := validateImageTask(profile, input); !errors.As(err, &argErr) || argErr.Field != "count" {
+			t.Fatalf("invalid count=%q err=%v", count, err)
+		}
+	}
+	input.Config.Count = "1"
+	input.Layering = &canvasImageLayering{LayerCount: 5}
+	if err := validateImageTask(profile, input); err == nil || !strings.Contains(err.Error(), "图层数") {
+		t.Fatalf("out-of-range layer count err=%v", err)
+	}
+	input.Layering = nil
+	input.Metadata = map[string]any{"layeredGeneration": map[string]any{"enabled": true, "layerCount": 3, "layerDescriptions": []any{"背景", "文字"}}}
+	if err := validateImageTask(profile, input); err == nil || !strings.Contains(err.Error(), "3 项") {
+		t.Fatalf("invalid legacy descriptions err=%v", err)
+	}
+}
 
 func TestKlingFlashReleaseRejectsExpandedCapabilityAtSave(t *testing.T) {
 	const provider, modelName = "kling-v4-official", "kling-4.0-flash"

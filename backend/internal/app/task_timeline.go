@@ -189,7 +189,8 @@ func prepareWhisperWav(ctx context.Context, reader io.ReadCloser, mime string) (
 }
 
 func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.ReadCloser, mime string) (string, func(), error) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	ffmpegBin, err := renderFfmpegBinary()
+	if err != nil {
 		return "", nil, fmt.Errorf("音频预处理依赖未安装（需要 ffmpeg）")
 	}
 	if stagingDir != "" {
@@ -241,7 +242,7 @@ func prepareWhisperWavInDir(ctx context.Context, stagingDir string, reader io.Re
 		cleanup()
 		return "", nil, ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2",
+	cmd := exec.CommandContext(ctx, ffmpegBin, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2",
 		"-protocol_whitelist", safeFFmpegProtocolWhitelist,
 		"-format_whitelist", safeAudioVideoFormatWhitelist,
 		"-i", inPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath)

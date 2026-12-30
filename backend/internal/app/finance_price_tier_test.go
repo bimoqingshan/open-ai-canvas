@@ -13,6 +13,47 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestMalformedPriceTierCannotBecomeWildcard(t *testing.T) {
+	tier := model.ChannelModelPriceTier{ID: "bad", ChannelModelID: "image", Enabled: true, PriceConfigured: true, SelectorJSON: `{"quality":"2k"`}
+	cm := model.ChannelModel{ID: "image", PriceConfigured: true, Capability: "image", PriceTiers: []model.ChannelModelPriceTier{tier}}
+	intent := ModelRequestIntent{Capability: "image", Options: map[string]any{"quality": "1.5k"}}
+	if found := channelModelPriceTierForIntent(cm, intent); found != nil || channelModelHasCompatiblePriceTier(cm, intent) {
+		t.Fatalf("malformed price tier available for routing: %+v", found)
+	}
+	svc := &Service{}
+	if found, err := svc.channelModelPriceTierForBilling(cm, tier.ID, cm.Capability, intent); err == nil || found != nil {
+		t.Fatalf("explicit billing tier = %+v, %v", found, err)
+	}
+	cm.PriceTiers = append(cm.PriceTiers, model.ChannelModelPriceTier{ID: "good", Enabled: true, PriceConfigured: true, SelectorJSON: `{"quality":"2k"}`})
+	if found := channelModelPriceTierForIntent(cm, intent); found == nil || found.ID != "good" {
+		t.Fatalf("1.5k adjacent tier = %+v", found)
+	}
+	cached := cachedLogicalModel{
+		Model:  model.LogicalModel{PricePolicy: "channel"},
+		Routes: []cachedLogicalRoute{{Route: model.LogicalModelRoute{Enabled: true, Weight: 1}, ChannelModel: cm}},
+	}
+	if tiers := publicLogicalModelPriceTiers(cached); len(tiers) != 1 || tiers[0].Selector["resolution"] != "2k" {
+		t.Fatalf("public tiers = %+v", tiers)
+	}
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(&model.ChannelModel{}, &model.ChannelModelPriceTier{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&cm).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&tier).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.New(db)
+	if err := repo.PopulateChannelModelPriceTier(&cm); err == nil || !strings.Contains(err.Error(), tier.ID) {
+		t.Fatalf("load malformed pricing = %v", err)
+	}
+	if _, err := repo.ChannelModelsForBatchUpdate([]string{cm.ID}); err == nil || !strings.Contains(err.Error(), tier.ID) {
+		t.Fatalf("batch edit malformed pricing = %v", err)
+	}
+}
+
 func TestImageSpecificationQuoteAgreesWithTaskBilling(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -55,7 +96,10 @@ func TestImageSpecificationQuoteAgreesWithTaskBilling(t *testing.T) {
 	}
 	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{"logical-image": cached}}
 	for _, tier := range channelModel.PriceTiers {
-		selector := model.DecodeSKUSelector(tier.SelectorJSON)
+		selector, err := model.DecodeSKUSelector(tier.SelectorJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
 		imageCount := 0
 		if selector["operation"] == "image_to_image" {
 			imageCount = 1

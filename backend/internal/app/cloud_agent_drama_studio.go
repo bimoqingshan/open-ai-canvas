@@ -250,7 +250,10 @@ func prepareCloudAgentDramaSettings(repo *repository.Repository, userID string, 
 	if target.Production.Revision != *args.ExpectedRevision {
 		return nil, dramaSettingsConflict()
 	}
-	settings := parseDramaSettings(target.Production.SettingsJSON)
+	settings, err := parseDramaSettingsStrict(target.Production.SettingsJSON)
+	if err != nil {
+		return nil, err
+	}
 	previousResolution := settings.VideoResolution
 	names, changes := []string{}, []string{}
 	for _, field := range dramaStudioParameters {

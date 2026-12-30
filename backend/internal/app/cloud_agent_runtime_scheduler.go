@@ -52,7 +52,10 @@ func (s *Service) cloudAgentExecutionOutput(task *model.Task, initial cloudAgent
 			return nil, err
 		}
 	} else {
-		out.Events = s.cloudAgentRunEventsForView(task.UserID, run, &state, view.SinceSeq, view.EventLimit, view.FromStart)
+		out.Events, err = s.cloudAgentRunEventsForView(task.UserID, run, &state, view.SinceSeq, view.EventLimit, view.FromStart)
+		if err != nil {
+			return nil, err
+		}
 		out.EventCount = s.cloudAgentRunEventCount(task.UserID, run, &state)
 	}
 	// EventSeqBase 必须与真正返回的这一页对齐（eventLimit 把它收窄时也一样），

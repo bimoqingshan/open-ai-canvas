@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
@@ -75,9 +76,17 @@ func (s *Service) editPipelineReference(project *model.Project, p *model.DramaPr
 	}
 	// 正文仍是旧编号，先只解析新附件布局，再按资源身份改写正文。
 	draft.passthrough = passthrough
-	prepare := dramaSegmentPreparation{videoProfile: s.dramaVideoProfile, resource: s.repo.Resource, referencesOnly: true}
+	var lookupErr error
+	prepare := dramaSegmentPreparation{videoProfile: s.dramaVideoProfile, referencesOnly: true, resource: func(id string) (*model.Resource, error) {
+		resource, err := s.dramaReferenceImage(project.UserID, id)
+		lookupErr = err
+		return resource, err
+	}}
 	preview, _, _, err := prepare.prepare(settings, draft, next, previous, byID)
 	if err != nil {
+		if lookupErr != nil {
+			return lookupErr
+		}
 		return BadAuthRequest(err.Error())
 	}
 	labels := map[string]string{}
@@ -153,6 +162,14 @@ func remapDramaSegmentPromptReferences(prompt string, before, after []DramaSegme
 	return production.RewriteReferenceTokens(prompt, replacements), nil
 }
 
+func (s *Service) dramaReferenceImage(userID, id string) (*model.Resource, error) {
+	resource, err := s.repo.ResourceForUser(userID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, BadAuthRequest("参考图片不存在或无权使用")
+	}
+	return resource, err
+}
+
 // 外部参考只接受当前用户已经入库的图片，不能直接把浏览器 URL 带入生成任务。
 func (s *Service) dramaReferenceImages(userID string, images []model.DramaReferenceImage) ([]model.DramaReferenceImage, error) {
 	if len(images) > dramaMaxReferenceLimit {
@@ -165,7 +182,7 @@ func (s *Service) dramaReferenceImages(userID string, images []model.DramaRefere
 		if id == "" {
 			return nil, BadAuthRequest("请选择已上传的图片")
 		}
-		resource, err := s.repo.ResourceForUser(userID, id)
+		resource, err := s.dramaReferenceImage(userID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -188,6 +205,9 @@ func (s *Service) dramaSegmentAudioIDs(projectID, episodeID string, index int, i
 	}
 	for _, id := range ids {
 		cast, err := s.repo.DramaCast(projectID, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, BadAuthRequest("参考设定不存在")
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -152,6 +152,30 @@ func (r *Repository) ReferralCommissions(inviterID string, limit, offset int) ([
 	return rows, total, err
 }
 
+// MissingPaymentReferrals 按对账批次只查有邀请关系且没有返佣记录的订单。
+func (r *Repository) MissingPaymentReferrals(orderIDs []string) (map[string]model.ReferralBinding, error) {
+	if len(orderIDs) == 0 {
+		return nil, nil
+	}
+	var rows []struct {
+		OrderID string
+		model.ReferralBinding
+	}
+	err := r.db.Table("payment_orders AS p").
+		Select("p.id AS order_id, b.invitee_user_id, b.inviter_user_id, b.created_at").
+		Joins("JOIN referral_bindings AS b ON b.invitee_user_id = p.user_id").
+		Where("p.id IN ? AND NOT EXISTS (SELECT 1 FROM referral_commissions AS c WHERE c.payment_order_id = p.id)", orderIDs).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	bindings := make(map[string]model.ReferralBinding, len(rows))
+	for _, row := range rows {
+		bindings[row.OrderID] = row.ReferralBinding
+	}
+	return bindings, nil
+}
+
 // GrantReferralCommission 在同一事务里写返佣记录、积分流水并加余额。
 // 订单已返佣时返回 false 且不改动余额，供支付回调和对账重复调用。
 func (r *Repository) GrantReferralCommission(commission *model.ReferralCommission, note string) (bool, error) {

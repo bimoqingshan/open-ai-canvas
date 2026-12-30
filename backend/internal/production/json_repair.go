@@ -10,22 +10,41 @@ import (
 var (
 	modelReasoning = regexp.MustCompile(`(?is)^\s*(?:<think>.*?</think>\s*)+`)
 	modelJSONFence = regexp.MustCompile("(?is)```(?:json|javascript|js)?\\s*(.*?)```")
+	scriptIntro    = regexp.MustCompile(`^\[[0-9]+\]\s*\p{L}`)
 )
 
 // ExtractJSONObject 只修补模型输出。手写分镜导入仍使用原始 JSON，不改用户文本。
 func ExtractJSONObject(raw string) (string, error) {
+	return extractModelJSON(raw, false)
+}
+
+func extractModelJSON(raw string, allowShotArray bool) (string, error) {
 	raw = modelReasoning.ReplaceAllString(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"), "")
-	if !strings.HasPrefix(raw, "{") {
-		blocks := modelJSONFence.FindAllStringSubmatch(raw, -1)
+	if allowShotArray && scriptIntro.MatchString(raw) {
+		// “[1] 剧本 …” 开头的序号不属于镜头列表。
+		_, raw, _ = strings.Cut(raw, "]")
+	}
+	if !strings.HasPrefix(raw, "{") && !(allowShotArray && strings.HasPrefix(raw, "[")) {
+		blocks := modelJSONFence.FindAllStringSubmatchIndex(raw, 2)
 		if len(blocks) > 1 {
 			return "", ErrNoJSON
 		}
 		if len(blocks) == 1 {
-			raw = strings.TrimSpace(blocks[0][1])
+			block := blocks[0]
+			if allowShotArray && (strings.ContainsAny(raw[:block[0]], "[{") || strings.ContainsAny(raw[block[1]:], "[{")) {
+				return "", ErrNoJSON
+			}
+			raw = strings.TrimSpace(raw[block[2]:block[3]])
+		} else if allowShotArray && strings.Contains(raw, "```") {
+			return "", ErrNoJSON
 		}
 	}
-	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
-	if start < 0 || end <= start || strings.Contains(raw[end+1:], "{") {
+	opening, closing := "{", "}"
+	if allowShotArray {
+		opening, closing = "[{", "]}"
+	}
+	start, end := strings.IndexAny(raw, opening), strings.LastIndexAny(raw, closing)
+	if start < 0 || end <= start || strings.ContainsAny(raw[end+1:], opening) {
 		return "", ErrNoJSON
 	}
 	candidate := raw[start : end+1]
@@ -52,6 +71,10 @@ func ExtractJSONObject(raw string) (string, error) {
 	}
 	if !modelJSONHasUniqueKeys(json.NewDecoder(strings.NewReader(candidate)), 0) {
 		return "", ErrNoJSON
+	}
+	// 整组校验通过后再包装，不能把截断数组里的首镜当作整稿，也不能只取第一份 JSON。
+	if candidate[0] == '[' {
+		return `{"shots":` + candidate + `}`, nil
 	}
 	return candidate, nil
 }

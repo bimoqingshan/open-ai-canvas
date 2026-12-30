@@ -23,6 +23,32 @@ func (c DramaModelChoice) Empty() bool {
 	return strings.TrimSpace(c.LogicalModelID) == "" && (strings.TrimSpace(c.ChannelID) == "" || strings.TrimSpace(c.ModelKey) == "")
 }
 
+func (c DramaModelChoice) validateReference() error {
+	logical, channel, key := strings.TrimSpace(c.LogicalModelID) != "", strings.TrimSpace(c.ChannelID) != "", strings.TrimSpace(c.ModelKey) != ""
+	if channel != key || logical && channel {
+		return BadAuthRequest("模型引用须使用逻辑模型或完整的渠道型号")
+	}
+	return nil
+}
+
+type DramaFallbackModels struct {
+	Text  DramaModelChoice `json:"text,omitzero"`
+	Image DramaModelChoice `json:"image,omitzero"`
+	Video DramaModelChoice `json:"video,omitzero"`
+}
+
+func (m DramaFallbackModels) choice(capability string) DramaModelChoice {
+	switch capability {
+	case "text":
+		return m.Text
+	case "image":
+		return m.Image
+	case "video":
+		return m.Video
+	}
+	return DramaModelChoice{}
+}
+
 // DramaModels 是制作用到的三类模型：文本（改编、分镜、视频提示词）、图片（角色/道具/场景参考图）、
 // 视频（按剧情段生成带对白与音效的视频）。文字步骤与参考图类型可以单独指定模型，为空沿用同能力的默认模型。
 type DramaModels struct {
@@ -195,9 +221,10 @@ type DramaSettings struct {
 	Models           DramaModels       `json:"models"`
 	TextThinking     DramaTextThinking `json:"textThinking,omitempty"`
 	// AutoFallbackModel 允许文字任务也按 MediaRetries 重试，并在连续故障时选择兼容备选。
-	AutoFallbackModel    bool `json:"autoFallbackModel,omitempty"`
-	StrictCastReferences bool `json:"strictCastReferences,omitempty"`
-	KeyframeFirst        bool `json:"keyframeFirst,omitempty"`
+	AutoFallbackModel    bool                `json:"autoFallbackModel,omitempty"`
+	FallbackModels       DramaFallbackModels `json:"fallbackModels,omitzero"`
+	StrictCastReferences bool                `json:"strictCastReferences,omitempty"`
+	KeyframeFirst        bool                `json:"keyframeFirst,omitempty"`
 	// ReferenceLimit 是每段实际随请求发送的张数，0 表示按视频模型上限。
 	ReferenceLimit int `json:"referenceLimit"`
 	// EpisodeMode 是小说的分集方式：chapter 按章节固定分组（每 ChaptersPerEpisode 章一集），auto 由文本模型规划。
@@ -249,6 +276,11 @@ const dramaMaxReferenceLimit = 20
 const dramaMaxLinkedAssets = 30
 
 func (s DramaSettings) validateBatchOptions() error {
+	for _, capability := range dramaCapabilities {
+		if err := s.FallbackModels.choice(capability).validateReference(); err != nil {
+			return err
+		}
+	}
 	if s.MediaRetries < 0 || s.MediaRetries > 5 {
 		return BadAuthRequest("自动重试次数须为 1 至 5 次，默认 3 次")
 	}
@@ -311,8 +343,20 @@ func (s DramaSettings) normalized() DramaSettings {
 }
 
 func parseDramaSettings(raw string) DramaSettings {
-	var settings DramaSettings
-	_ = json.Unmarshal([]byte(raw), &settings)
+	settings, _ := parseDramaSettingsStrict(raw)
+	return settings
+}
+
+// 展示允许读取保守值；调度和放行必须检查错误，不能把损坏的设置当成旧版自动生图。
+func parseDramaSettingsStrict(raw string) (DramaSettings, error) {
+	var decoded *DramaSettings
+	var err error
+	if json.Unmarshal([]byte(raw), &decoded) != nil || decoded == nil ||
+		(decoded.MediaMode != "" && decoded.MediaMode != DramaMediaManual && decoded.MediaMode != DramaMediaAuto) {
+		decoded = &DramaSettings{MediaMode: DramaMediaManual}
+		err = BadAuthRequest(dramaSettingsPauseReason)
+	}
+	settings := *decoded
 	if settings.SoundMode == "" {
 		settings.SoundMode = production.SoundAsWritten
 	}
@@ -328,7 +372,7 @@ func parseDramaSettings(raw string) DramaSettings {
 	if settings.Storyboard.CameraMotion == 0 {
 		settings.Storyboard.CameraMotion = 3
 	}
-	return settings.normalized()
+	return settings.normalized(), err
 }
 
 func encodeDramaSettings(settings DramaSettings) string {
@@ -419,8 +463,9 @@ type AddDramaEpisodeRequest struct {
 
 // UpdateDramaChapterRequest 修改原文；已写好的剧本不会自动重写，需要用户点重新改编。
 type UpdateDramaChapterRequest struct {
-	Title *string `json:"title"`
-	Text  *string `json:"text"`
+	Title             *string    `json:"title"`
+	Text              *string    `json:"text"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
 }
 
 type UpdateDramaEpisodeRequest struct {
@@ -697,6 +742,22 @@ type DramaJobDetail struct {
 	Job      DramaJobView          `json:"job"`
 	Target   string                `json:"target"`
 	Attempts []DramaJobAttemptView `json:"attempts"`
+	Recovery *DramaJobRecovery     `json:"recovery,omitempty"`
+}
+
+type DramaJobRecovery struct {
+	Action               string `json:"action"`
+	SourceTaskID         string `json:"sourceTaskId"`
+	ModelLabel           string `json:"modelLabel"`
+	ReservedMicrocredits int64  `json:"reservedMicrocredits"`
+	Token                string `json:"token"`
+}
+
+type RecoverDramaJobRequest struct {
+	Action        string `json:"action"`
+	SourceTaskID  string `json:"sourceTaskId"`
+	Token         string `json:"token"`
+	ConfirmCharge bool   `json:"confirmCharge"`
 }
 
 type DramaInboxRetryCounts struct {

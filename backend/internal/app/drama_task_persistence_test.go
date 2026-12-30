@@ -97,9 +97,26 @@ func TestPersistDramaTaskHonorsPauseAfterQueueRead(t *testing.T) {
 	if err != nil || stored.Status != model.DramaJobQueued || stored.TaskID != "" {
 		t.Fatalf("ordinary job after pause: %+v, %v", stored, err)
 	}
-	selected := model.DramaJob{ID: newID(), ProjectID: projectID, Status: model.DramaJobQueued, Kind: model.DramaJobSegmentVideo, ShotID: newID(), RunWhilePaused: true}
+	segment := model.DramaSegment{ID: newID(), ProjectID: projectID, EpisodeID: newID(), Revision: 2, VideoStatus: model.DramaMediaQueued}
+	if err := fake.db.Create(&segment).Error; err != nil {
+		t.Fatal(err)
+	}
+	selected := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: segment.EpisodeID, Status: model.DramaJobQueued, Kind: model.DramaJobSegmentVideo, ShotID: segment.ID, RunWhilePaused: true, PayloadJSON: encodeDramaRevision(segment.Revision)}
 	if err := svc.repo.CreateDramaJobs([]model.DramaJob{selected}); err != nil {
 		t.Fatal(err)
+	}
+	for _, payload := range []string{encodeDramaRevision(segment.Revision - 1), "{"} {
+		stale := selected
+		stale.PayloadJSON = payload
+		if _, err := svc.persistDramaTask(&stale, task, order); err == nil {
+			t.Fatalf("accepted invalid segment version %s", payload)
+		}
+		if _, err := svc.repo.Task(task.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("stale dispatch retained task: %v", err)
+		}
+		if _, err := svc.repo.BillingOrder(order.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("stale dispatch retained billing reservation: %v", err)
+		}
 	}
 	if _, err := svc.persistDramaTask(&selected, task, order); err != nil {
 		t.Fatalf("persist selected task while paused: %v", err)
@@ -111,6 +128,51 @@ func TestPersistDramaTaskHonorsPauseAfterQueueRead(t *testing.T) {
 	bill, err := svc.repo.BillingOrder(order.ID)
 	if err != nil || bill.TaskID != task.ID || bill.ReservedAmountMicrocredits != order.AmountMicrocredits {
 		t.Fatalf("selected reservation: %+v, %v", bill, err)
+	}
+}
+
+func TestDramaDispatchRequiresCurrentCastAndPrompt(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	project := createTestDrama(t, svc, DramaReviewAuto).Project
+	cast := model.DramaCast{ID: newID(), ProjectID: project.ID, Revision: 3, ImageStatus: model.DramaMediaQueued}
+	segment := model.DramaSegment{ID: newID(), ProjectID: project.ID, EpisodeID: newID(), Revision: 3, PromptStatus: model.DramaMediaQueued}
+	for _, row := range []any{&cast, &segment} {
+		if err := fake.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, kind, taskType string
+		revision             int64
+		locked               bool
+	}{
+		{"prompt edited", model.DramaJobSegmentPrompt, "canvas_text", 2, false},
+		{"cast edited", model.DramaJobCastImage, "canvas_image", 2, false},
+		{"cast locked", model.DramaJobCastImage, "canvas_image", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.locked {
+				if err := fake.db.Model(&cast).Update("locked", true).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := model.DramaJob{ID: newID(), ProjectID: project.ID, Status: model.DramaJobQueued, Kind: tc.kind, PayloadJSON: encodeDramaRevision(tc.revision)}
+			if tc.kind == model.DramaJobCastImage {
+				job.CastID = cast.ID
+			} else {
+				job.EpisodeID, job.ShotID = segment.EpisodeID, segment.ID
+			}
+			if err := fake.db.Create(&job).Error; err != nil {
+				t.Fatal(err)
+			}
+			task := &model.Task{ID: newID(), UserID: project.UserID, ProjectID: project.ID, Type: tc.taskType, Status: model.TaskStatusQueued, InputJSON: "{}"}
+			if _, err := svc.persistDramaTask(&job, task, nil); !errors.Is(err, repository.ErrDramaJobChanged) {
+				t.Fatalf("expected a stale job, got %v", err)
+			}
+			if _, err := svc.repo.Task(task.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("stale task lookup: %v", err)
+			}
+		})
 	}
 }
 

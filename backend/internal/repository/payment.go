@@ -347,12 +347,14 @@ func (r *Repository) PendingReferralCommissionRetries(limit int) ([]model.Paymen
 	return r.pendingPaymentInboxItems(limit, model.PaymentNotificationReferralRetry)
 }
 
+const maxPaymentNotificationAttempts = 20
+
 func (r *Repository) pendingPaymentInboxItems(limit int, statuses ...model.PaymentNotificationStatus) ([]model.PaymentNotification, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 32
 	}
 	var items []model.PaymentNotification
-	err := r.db.Where("status IN ? AND next_attempt_at <= ? AND attempts < ?", statuses, time.Now(), 20).Order("created_at asc").Limit(limit).Find(&items).Error
+	err := r.db.Where("status IN ? AND next_attempt_at <= ? AND attempts < ?", statuses, time.Now(), maxPaymentNotificationAttempts).Order("created_at asc").Limit(limit).Find(&items).Error
 	return items, err
 }
 
@@ -363,15 +365,19 @@ func (r *Repository) CompletePaymentNotification(id string) error {
 	}).Error
 }
 
-func (r *Repository) RetryPaymentNotification(item *model.PaymentNotification, message string, next time.Time) error {
+// 回调和后台可能同时处理同一轮通知。只有实际写入最后一次失败的调用方负责告警。
+func (r *Repository) RetryPaymentNotification(item *model.PaymentNotification, message string, next time.Time) (exhausted bool, err error) {
 	status := model.PaymentNotificationFailed
 	if item.Status == model.PaymentNotificationReferralRetry {
 		status = model.PaymentNotificationReferralRetry
 	}
-	return r.db.Model(&model.PaymentNotification{}).Where("id = ? AND status <> ?", item.ID, model.PaymentNotificationProcessed).Updates(map[string]any{
-		"status": status, "attempts": gorm.Expr("attempts + 1"),
-		"last_error": message, "next_attempt_at": next, "updated_at": time.Now(),
-	}).Error
+	result := r.db.Model(&model.PaymentNotification{}).
+		Where("id = ? AND status <> ? AND attempts = ? AND attempts < ?", item.ID, model.PaymentNotificationProcessed, item.Attempts, maxPaymentNotificationAttempts).
+		Updates(map[string]any{
+			"status": status, "attempts": gorm.Expr("attempts + 1"),
+			"last_error": message, "next_attempt_at": next, "updated_at": time.Now(),
+		})
+	return result.Error == nil && result.RowsAffected == 1 && item.Attempts+1 == maxPaymentNotificationAttempts, result.Error
 }
 
 // CompletePaymentOrder atomically records provider success and grants credits.

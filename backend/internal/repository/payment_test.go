@@ -479,8 +479,8 @@ func TestPaymentNotificationQueuesKeepReferralRetriesSeparate(t *testing.T) {
 		if err := repo.CompletePaymentNotification(item.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.RetryPaymentNotification(item, "stale", due); err != nil {
-			t.Fatal(err)
+		if exhausted, err := repo.RetryPaymentNotification(item, "stale", due); err != nil || exhausted {
+			t.Fatalf("completed notification retry exhausted=%v err=%v", exhausted, err)
 		}
 	}
 	if items, err := repo.PendingPaymentNotifications(1); err != nil || len(items) != 0 {

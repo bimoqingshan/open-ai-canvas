@@ -951,14 +951,26 @@ func randomWorkflowInteger(rawMin interface{}, rawMax interface{}) (int64, error
 }
 
 func workflowIntegerBound(value interface{}, fallback int64) (int64, error) {
-	if value == nil || strings.TrimSpace(fmt.Sprint(value)) == "" {
+	switch item := value.(type) {
+	case nil:
 		return fallback, nil
+	case float32:
+		return workflowIntegerBound(float64(item), fallback)
+	case float64:
+		// JSON 数字解码为 float64，转字符串会将大整数写成科学计数法。
+		if item == math.Trunc(item) && math.Abs(item) <= 1<<53 {
+			return int64(item), nil
+		}
+	default:
+		text := strings.TrimSpace(fmt.Sprint(item))
+		if text == "" {
+			return fallback, nil
+		}
+		if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return parsed, nil
+		}
 	}
-	parsed, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("工作流随机值范围不是有效整数：%v", value)
-	}
-	return parsed, nil
+	return 0, fmt.Errorf("工作流随机值范围不是有效整数：%v", value)
 }
 
 func workflowFieldsBindPrompt(fields []WorkflowField) bool {

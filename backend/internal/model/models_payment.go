@@ -49,6 +49,7 @@ const (
 	PaymentReconciliationAmountMismatch        PaymentReconciliationResult = "amount_mismatch"
 	PaymentReconciliationTradeNoMismatch       PaymentReconciliationResult = "trade_no_mismatch"
 	PaymentReconciliationCreditFailed          PaymentReconciliationResult = "credit_failed"
+	PaymentReconciliationReferralReview        PaymentReconciliationResult = "referral_review"
 )
 
 // TopupProduct is the server-owned price and credit snapshot source. Clients

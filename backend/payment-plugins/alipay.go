@@ -106,7 +106,7 @@ func (p *AlipayProvider) QueryOrder(ctx context.Context, config Config, request 
 	if err != nil {
 		return Result{}, err
 	}
-	return alipayResult(response), nil
+	return alipayResult(response)
 }
 
 func (p *AlipayProvider) CloseOrder(ctx context.Context, config Config, request CloseRequest) (Result, error) {
@@ -117,7 +117,16 @@ func (p *AlipayProvider) CloseOrder(ctx context.Context, config Config, request 
 	if err != nil {
 		return Result{}, err
 	}
-	result := alipayResult(response)
+	var result Result
+	// 主动关单的成功回执可以只包含交易号，不能套用查单终态的金额要求。
+	if (response.TradeStatus == "" || response.TradeStatus == "TRADE_CLOSED") && strings.TrimSpace(response.TotalAmount) == "" {
+		result.ProviderTradeNo = response.TradeNo
+	} else {
+		result, err = alipayResult(response)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	result.MerchantOrderNo = request.MerchantOrderNo
 	result.ProviderStatus = "CLOSED"
 	result.Closed = true
@@ -224,14 +233,18 @@ type alipayTradeResponse struct {
 	ReceiptAmount string `json:"receipt_amount"`
 }
 
-func alipayResult(response alipayTradeResponse) Result {
-	amount, _ := parseYuanToFen(response.TotalAmount)
-	paidAt, _ := time.ParseInLocation("2006-01-02 15:04:05", response.SendPayDate, time.FixedZone("CST", 8*60*60))
+func alipayResult(response alipayTradeResponse) (Result, error) {
 	paid := response.TradeStatus == "TRADE_SUCCESS" || response.TradeStatus == "TRADE_FINISHED"
+	closed := response.TradeStatus == "TRADE_CLOSED"
+	amount, err := parseYuanToFen(response.TotalAmount)
+	if (paid || closed) && (err != nil || amount <= 0) {
+		return Result{}, &ProviderError{Code: "alipay_amount_invalid", Message: "支付宝查单金额无效或缺失"}
+	}
+	paidAt, _ := time.ParseInLocation("2006-01-02 15:04:05", response.SendPayDate, time.FixedZone("CST", 8*60*60))
 	return Result{
 		MerchantOrderNo: response.OutTradeNo, ProviderTradeNo: response.TradeNo, ProviderStatus: response.TradeStatus,
-		AmountFen: amount, Currency: "CNY", Paid: paid, Closed: response.TradeStatus == "TRADE_CLOSED", PaidAt: paidAt,
-	}
+		AmountFen: amount, Currency: "CNY", Paid: paid, Closed: closed, PaidAt: paidAt,
+	}, nil
 }
 
 func (p *AlipayProvider) call(ctx context.Context, config Config, method string, biz any) (alipayTradeResponse, error) {

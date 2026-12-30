@@ -697,8 +697,15 @@ func cloudAgentStoryboardState(storyboard map[string]any, offset int, precise bo
 		for _, key := range fields {
 			switch value := row[key].(type) {
 			case string:
+				if budget <= 0 {
+					if value != "" {
+						item[key+"Truncated"] = true
+					}
+					continue
+				}
 				text := truncateRunes(value, min(textLimit, budget))
-				budget -= len([]rune(text))
+				// truncateRunes 可能在截取长度之外追加省略号。
+				budget = max(0, budget-len([]rune(text)))
 				item[key] = text
 				if text != value {
 					item[key+"Truncated"] = true

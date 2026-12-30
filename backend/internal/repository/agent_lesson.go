@@ -42,6 +42,19 @@ func (r *Repository) UserAgentLessons(userID, status string, limit int) ([]model
 	return lessons, err
 }
 
+// ForEachUserAgentLesson 供旧记忆导入、导出完整遍历。FindInBatches 按主键升序翻页，
+// 不能叠加列表页的更新时间排序，否则翻页游标会漏掉部分旧记录。
+func (r *Repository) ForEachUserAgentLesson(userID string, visit func(model.AgentLesson)) error {
+	var page []model.AgentLesson
+	return r.db.Where("author_user_id = ?", strings.TrimSpace(userID)).
+		FindInBatches(&page, cloudAgentLessonScanMax, func(_ *gorm.DB, _ int) error {
+			for _, lesson := range page {
+				visit(lesson)
+			}
+			return nil
+		}).Error
+}
+
 func (r *Repository) AgentLessonForUser(userID, id string) (*model.AgentLesson, error) {
 	var lesson model.AgentLesson
 	query := r.db.Where("id = ?", strings.TrimSpace(id))
@@ -200,6 +213,6 @@ func (r *Repository) ScheduledAgentMemorySettings(limit int) ([]model.AgentMemor
 		model.AgentMemoryCompactIntervalDaily,
 		model.AgentMemoryCompactIntervalWeekly,
 		model.AgentMemoryCompactIntervalMonthly,
-	}).Order("last_compact_at ASC").Limit(limit).Find(&rows).Error
+	}).Order("last_compact_at IS NULL DESC, last_compact_at ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }

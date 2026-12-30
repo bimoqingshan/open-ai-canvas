@@ -190,16 +190,17 @@ func (s *Service) runRunningHubWorkflow(ctx context.Context, input canvasGenerat
 	if err := s.runningHubJSON(ctx, input.Config, endpoint, body, &submitted); err != nil {
 		return nil, fmt.Errorf("RunningHub 工作流提交失败：%w", err)
 	}
+	taskID := runningHubTaskID(submitted)
 	code, validCode := runningHubPayloadCode(submitted)
+	// 网关可能在受理时直接返回排队或运行状态，后续仍须凭 taskId 轮询。
+	accepted := code == 0 || code == 804 || code == 813
 	if !validCode {
 		// 部分 RunningHub 兼容网关省略 code，但已经返回 taskId，按成功提交处理。
-		validCode = runningHubTaskID(submitted) != ""
-		code = 0
+		accepted = taskID != ""
 	}
-	if !validCode || code != 0 {
+	if !accepted {
 		return nil, fmt.Errorf("RunningHub 工作流提交失败：%s", runningHubWorkflowFailureMessage(submitted))
 	}
-	taskID := runningHubTaskID(submitted)
 	if taskID == "" {
 		return nil, errors.New("RunningHub 未返回 taskId")
 	}

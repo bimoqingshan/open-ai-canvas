@@ -239,7 +239,12 @@ func TestDeleteGeneratedAssetTaskReferences(t *testing.T) {
 		{name: "running output", status: model.TaskStatusRunning, block: true},
 		{name: "queued output", status: model.TaskStatusQueued, block: true},
 		{name: "unknown status", block: true},
-		{name: "completed input", status: model.TaskStatusSucceeded, input: true, block: true},
+		{name: "completed input", status: model.TaskStatusSucceeded, input: true},
+		{name: "failed input", status: model.TaskStatusFailed, input: true},
+		{name: "cancelled input", status: model.TaskStatusCancelled, input: true},
+		{name: "running input", status: model.TaskStatusRunning, input: true, block: true},
+		{name: "queued input", status: model.TaskStatusQueued, input: true, block: true},
+		{name: "unknown input", status: "unknown", input: true, block: true},
 		{name: "completed output on canvas", status: model.TaskStatusSucceeded, canvas: true, block: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,6 +257,7 @@ func TestDeleteGeneratedAssetTaskReferences(t *testing.T) {
 			task := model.Task{ID: "generation-task", UserID: "user-1", Prompt: "生成图片", Status: tc.status, InputJSON: `{}`, ResultJSON: payload}
 			if tc.input {
 				task.InputJSON = payload
+				task.ResultJSON = "{}"
 			}
 			items := []any{&resource, &asset, &task,
 				&model.TaskLog{ID: "generation-log", UserID: "user-1", TaskID: task.ID, Payload: payload},
@@ -301,7 +307,28 @@ func TestDeleteGeneratedAssetTaskReferences(t *testing.T) {
 	}
 }
 
-func TestPurgeConfirmedAssetIgnoresTaskReferences(t *testing.T) {
+func TestPurgeTeamAssetWithTaskInput(t *testing.T) {
+	svc, db, _ := newResourceDeletionTestService(t)
+	owner := model.TeamContentKey("team-1")
+	asset := model.Asset{ID: "team-input", UserID: owner, Status: model.AssetVersionStatusArchived, PayloadJSON: `{}`}
+	task := model.Task{ID: "team-task", UserID: owner, Status: model.TaskStatusQueued, InputJSON: `{"assetId":"team-input"}`}
+	for _, item := range []any{&asset, &task} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.PurgeUserAsset(owner, asset.ID); err == nil || !strings.Contains(err.Error(), "team-task") {
+		t.Fatalf("queued team task should block deletion: %v", err)
+	}
+	if err := db.Model(&task).Update("status", model.TaskStatusCancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PurgeUserAsset(owner, asset.ID); err != nil {
+		t.Fatalf("cancelled team task blocked deletion: %v", err)
+	}
+}
+
+func TestPurgeConfirmedAssetRejectsActiveTaskReferences(t *testing.T) {
 	svc, db, _ := newResourceDeletionTestService(t)
 	payload := `{"url":"/api/resources/purge-confirmed-resource/file"}`
 	resource := model.Resource{
@@ -322,17 +349,16 @@ func TestPurgeConfirmedAssetIgnoresTaskReferences(t *testing.T) {
 		}
 	}
 
-	// 用户确认的彻底删除不受任务引用拦截；任务记录本身保留，其中的媒体链接随之失效。
-	if err := svc.PurgeUserAsset("user-1", asset.ID); err != nil {
-		t.Fatalf("PurgeUserAsset() error = %v", err)
+	if err := svc.PurgeUserAsset("user-1", asset.ID); err == nil || !strings.Contains(err.Error(), task.Prompt) {
+		t.Fatalf("expected active task reference, got %v", err)
 	}
 	for _, check := range []struct {
 		model any
 		want  int64
 	}{
-		{&model.Asset{}, 0},
-		{&model.Resource{}, 0},
-		{&model.ResourceDeletionJob{}, 1},
+		{&model.Asset{}, 1},
+		{&model.Resource{}, 1},
+		{&model.ResourceDeletionJob{}, 0},
 		{&model.Task{}, 1},
 	} {
 		var count int64
@@ -393,12 +419,20 @@ func TestExpiredArchivedAssetCleanupDeletesReferencedAssetAndUsesDeletionOutbox(
 		ID: "canvas-expired-archive", UserID: "user-1", Title: "仍引用回收站素材的画布",
 		PayloadJSON: `{"nodes":[{"data":{"storageKey":"resource:resource-expired-archive"}}]}`,
 	}
-	for _, item := range []any{&resource, &asset, &canvas} {
+	task := model.Task{ID: "archive-task", UserID: asset.UserID, Status: model.TaskStatusQueued, InputJSON: asset.PayloadJSON}
+	for _, item := range []any{&resource, &asset, &canvas, &task} {
 		if err := db.Create(item).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 
+	svc.cleanupExpiredArchivedAssets()
+	if stored, err := svc.repo.AssetsForUserIDs(asset.UserID, []string{asset.ID}); err != nil || len(stored) != 1 {
+		t.Fatalf("archived input for a queued task must be kept: %v, %v", stored, err)
+	}
+	if err := db.Model(&task).Update("status", model.TaskStatusSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
 	svc.cleanupExpiredArchivedAssets()
 	var assetCount, resourceCount, jobCount int64
 	if err := db.Model(&model.Asset{}).Where("id = ?", asset.ID).Count(&assetCount).Error; err != nil {

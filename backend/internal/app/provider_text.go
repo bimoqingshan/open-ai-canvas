@@ -56,6 +56,7 @@ func executeProtocolCreateRequest(ctx context.Context, input canvasGenerationInp
 		return nil, nil, errors.New("声明式文本请求体必须是 JSON 对象")
 	}
 	applyTextThinking(body, input, wire)
+	applyTextResponseFormat(body, input, wire)
 	spec.Body = body
 	if !input.StreamText {
 		delete(body, "stream")
@@ -88,6 +89,28 @@ func executeProtocolCreateRequest(ctx context.Context, input canvasGenerationInp
 	return data, &protocol.Result{Text: text, Reasoning: stringField(parsed, "reasoning")}, nil
 }
 
+// 仅为已知的文本协议补充输出格式。插件指定的格式优先，不能因格式被拒再次派发。
+func applyTextResponseFormat(body map[string]any, input canvasGenerationInput, wire string) {
+	if input.TextOptions.ResponseFormat != "json_object" {
+		return
+	}
+	format := map[string]any{"type": "json_object"}
+	switch wire {
+	case protocol.TextWireChatCompletion:
+		if _, exists := body["response_format"]; !exists {
+			body["response_format"] = format
+		}
+	case protocol.TextWireResponses:
+		if text, exists := body["text"]; !exists {
+			body["text"] = map[string]any{"format": format}
+		} else if options, ok := text.(map[string]any); ok && options != nil {
+			if _, exists := options["format"]; !exists {
+				options["format"] = format
+			}
+		}
+	}
+}
+
 func runLegacyTextTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
 	responseInput, err := textResponseInput(input)
 	if err != nil {
@@ -95,6 +118,7 @@ func runLegacyTextTask(ctx context.Context, input canvasGenerationInput) (map[st
 	}
 	body := map[string]interface{}{"model": input.Config.Model, "input": responseInput}
 	applyTextThinking(body, input, "responses")
+	applyTextResponseFormat(body, input, protocol.TextWireResponses)
 	applyTextOutputLimit(body, input.MaxOutputTokens, "max_output_tokens")
 	result, err := requestTextProvider(ctx, input.Config, "/responses", body, "responses", input.StreamText, input.OnTextDelta)
 	if err != nil {
@@ -117,6 +141,7 @@ func runResponsesTextTask(ctx context.Context, input canvasGenerationInput) (map
 	}
 	body := map[string]interface{}{"model": input.Config.Model, "input": responseInput}
 	applyTextThinking(body, input, "responses")
+	applyTextResponseFormat(body, input, protocol.TextWireResponses)
 	applyTextOutputLimit(body, input.MaxOutputTokens, "max_output_tokens")
 	result, err := requestTextProvider(ctx, input.Config, "/responses", body, "responses", input.StreamText, input.OnTextDelta)
 	if err != nil {
@@ -138,6 +163,7 @@ func runChatCompletionsTextTask(ctx context.Context, input canvasGenerationInput
 	messages = append(messages, map[string]interface{}{"role": "user", "content": userContent})
 	body := map[string]interface{}{"model": input.Config.Model, "messages": messages}
 	applyTextThinking(body, input, "chat-completion")
+	applyTextResponseFormat(body, input, protocol.TextWireChatCompletion)
 	applyTextOutputLimit(body, input.MaxOutputTokens, "max_tokens")
 	result, err := requestTextProvider(ctx, input.Config, "/chat/completions", body, "chat-completion", input.StreamText, input.OnTextDelta)
 	if err != nil {

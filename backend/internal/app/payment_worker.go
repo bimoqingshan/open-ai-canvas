@@ -133,8 +133,18 @@ func (s *Service) processPaymentInboxBatch(ctx context.Context, items []model.Pa
 
 func (s *Service) schedulePaymentRetry(item *model.PaymentNotification, cause error) {
 	delay := time.Duration(math.Pow(2, math.Min(float64(item.Attempts), 8))) * 5 * time.Second
-	if err := s.repo.RetryPaymentNotification(item, safePaymentError(cause), time.Now().Add(delay)); err != nil {
-		log.Printf("payment retry scheduling failed: id=%s error=%s", item.ID, safePaymentError(err))
+	reason := safePaymentError(cause)
+	exhausted, err := s.repo.RetryPaymentNotification(item, reason, time.Now().Add(delay))
+	if err != nil {
+		log.Printf("payment retry scheduling failed: notification_id=%s provider=%s order_id=%s error_type=%T", item.ID, item.ProviderID, item.PaymentOrderID, err)
+		return
+	}
+	if exhausted {
+		queue := "notification"
+		if item.Status == model.PaymentNotificationReferralRetry {
+			queue = "referral"
+		}
+		log.Printf("payment notification retry limit reached: queue=%s notification_id=%s provider=%s order_id=%s attempts=%d reason=%s", queue, item.ID, item.ProviderID, item.PaymentOrderID, item.Attempts+1, reason)
 	}
 }
 
@@ -158,7 +168,10 @@ func (s *Service) reconcileExpiredPaymentOrders(ctx context.Context) {
 		err := s.closePaymentOrder(operationContext, order)
 		cancel()
 		if err != nil {
-			_ = s.repo.RestoreClosingPaymentOrder(order.ID, safePaymentError(err))
+			reason := safePaymentError(err)
+			if restoreErr := s.repo.RestoreClosingPaymentOrder(order.ID, reason); restoreErr != nil {
+				log.Printf("payment order restore closing failed: order_id=%s provider=%s close_reason=%s error_type=%T", order.ID, order.ProviderID, reason, restoreErr)
+			}
 		}
 	}
 }

@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,104 @@ func openPaymentWorkerTestDB(t *testing.T) (*gorm.DB, *Service) {
 		t.Fatal(err)
 	}
 	return db, &Service{repo: repository.New(db), dataDir: t.TempDir()}
+}
+
+func capturePaymentWorkerLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return &logs
+}
+
+func TestPaymentRetryLimitTracksBothQueuesOnce(t *testing.T) {
+	db, svc := openPaymentWorkerTestDB(t)
+	if err := db.AutoMigrate(&model.PaymentNotification{}); err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(-time.Minute)
+	items := []model.PaymentNotification{
+		{ID: "callback", ProviderID: "provider", ProviderEventID: "a", PaymentOrderID: "order-a", NextAttemptAt: due, Status: model.PaymentNotificationFailed, Attempts: 19, NormalizedJSON: "{invalid"},
+		{ID: "commission", ProviderEventID: "referral:order-b", PaymentOrderID: "order-b", NextAttemptAt: due, Status: model.PaymentNotificationReferralRetry, Attempts: 19},
+		{ID: "earlier", ProviderID: "provider", ProviderEventID: "c", PaymentOrderID: "order-c", NextAttemptAt: due, Status: model.PaymentNotificationFailed, Attempts: 18, NormalizedJSON: "{invalid"},
+	}
+	if err := db.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
+	logs := capturePaymentWorkerLogs(t)
+	svc.drainPaymentNotifications(context.Background())
+	// 另一处理者持有最后一次处理前的快照，失败晚到也不能重新触发告警。
+	svc.schedulePaymentRetry(&items[0], errors.New("stale failure"))
+	output := logs.String()
+	if strings.Count(output, "payment notification retry limit reached") != 2 ||
+		!strings.Contains(output, "queue=notification notification_id=callback provider=provider order_id=order-a attempts=20") ||
+		!strings.Contains(output, "queue=referral notification_id=commission provider= order_id=order-b attempts=20") ||
+		strings.Contains(output, "order-c") {
+		t.Fatalf("wrong retry alerts: %s", output)
+	}
+	for _, item := range items {
+		var saved model.PaymentNotification
+		if err := db.First(&saved, "id = ?", item.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if saved.Attempts != item.Attempts+1 || saved.Status != item.Status || saved.LastError == "" {
+			t.Fatalf("unexpected retry state: %+v", saved)
+		}
+	}
+	if err := db.Model(&model.PaymentNotification{}).Where("attempts = ?", 20).Update("next_attempt_at", due).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := svc.repo.PendingPaymentNotifications(32); err != nil || len(pending) != 0 {
+		t.Fatalf("exhausted callback returned: %+v, %v", pending, err)
+	}
+	if pending, err := svc.repo.PendingReferralCommissionRetries(32); err != nil || len(pending) != 0 {
+		t.Fatalf("exhausted commission returned: %+v, %v", pending, err)
+	}
+}
+
+func TestPaymentRetryWriteFailureDoesNotReportExhaustion(t *testing.T) {
+	db, svc := openPaymentWorkerTestDB(t)
+	if err := db.AutoMigrate(&model.PaymentNotification{}); err != nil {
+		t.Fatal(err)
+	}
+	item := model.PaymentNotification{ID: "failed-write", ProviderID: "provider", PaymentOrderID: "order", Attempts: 19, Status: model.PaymentNotificationFailed}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER fail_retry BEFORE UPDATE ON payment_notifications BEGIN SELECT RAISE(ABORT, 'private write detail'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	logs := capturePaymentWorkerLogs(t)
+	svc.schedulePaymentRetry(&item, errors.New("private callback detail"))
+	output := logs.String()
+	if !strings.Contains(output, "payment retry scheduling failed: notification_id=failed-write") || strings.Contains(output, "retry limit reached") || strings.Contains(output, "private") {
+		t.Fatalf("unexpected failure log: %s", output)
+	}
+	if pending, err := svc.repo.PendingPaymentNotifications(32); err != nil || len(pending) != 1 || pending[0].Attempts != 19 {
+		t.Fatalf("failed retry write changed attempts: %+v, %v", pending, err)
+	}
+}
+
+func TestPaymentOrderRestoreFailureLogsOrderAndKeepsClosing(t *testing.T) {
+	db, svc := openPaymentWorkerTestDB(t)
+	order := model.PaymentOrder{ID: "expired", UserID: "user", ProviderID: "missing", Status: model.PaymentOrderPending, ExpiresAt: time.Now().Add(-time.Minute)}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 允许领取订单，随后阻止本地关单和恢复写入。
+	if err := db.Exec("CREATE TRIGGER fail_close BEFORE UPDATE ON payment_orders WHEN OLD.status = 'closing' BEGIN SELECT RAISE(ABORT, 'private order detail'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	logs := capturePaymentWorkerLogs(t)
+	svc.reconcileExpiredPaymentOrders(context.Background())
+	output := logs.String()
+	if !strings.Contains(output, "payment order restore closing failed: order_id=expired provider=missing") || !strings.Contains(output, "error_type=") || strings.Contains(output, "private order detail") {
+		t.Fatalf("unexpected restore log: %s", output)
+	}
+	if saved, err := svc.repo.PaymentOrder(order.ID); err != nil || saved.Status != model.PaymentOrderClosing {
+		t.Fatalf("order after failed restore: %+v, %v", saved, err)
+	}
 }
 
 func TestClosePaymentOrderLocallyClosesExpiredOrderWhenProviderMissing(t *testing.T) {

@@ -28,23 +28,12 @@ func (s *Service) reserveChunkedUploadQuota(userID string, size int64) (string, 
 	return s.reserveUserUploadQuota(userID, size)
 }
 
-func (s *Service) ReserveChunkUploadSession(userID, id string, size int64, expires time.Time, maxSessions int) error {
-	policy, err := s.RuntimePolicy()
-	if err != nil {
-		return err
+func (s *Service) ReserveChunkUploadSession(userID, id string, size int64, expires time.Time, maxSessions int, uploadIdentity ...string) error {
+	spec := UploadSessionSpec{Size: size}
+	if len(uploadIdentity) > 0 {
+		spec.IdempotencyKey = uploadIdentity[0]
 	}
-	if size <= 0 || size >= megabytes(policy.Resource.ResourceUploadMB) {
-		return BadAuthRequest(fmt.Sprintf("单个上传文件必须小于 %dMB", policy.Resource.ResourceUploadMB))
-	}
-	if !expires.After(time.Now()) || maxSessions <= 0 {
-		return BadAuthRequest("上传会话参数无效")
-	}
-	storedLimit, err := s.storedFileLimit(userID, policy)
-	if err != nil {
-		return err
-	}
-	err = s.repo.ReserveUploadSession(&model.UploadReservation{ID: id, UserID: userID, Size: size, Day: time.Now().UTC().Format("2006-01-02"), ExpiresAt: expires}, megabytes(policy.Resource.DailyUploadMB), storedLimit, maxSessions)
-	return uploadReservationError(err)
+	return s.ReserveUploadSessionWithSpec(userID, id, spec, expires, maxSessions)
 }
 
 func (s *Service) ReleaseChunkUploadSession(userID, id string) error {
@@ -52,6 +41,12 @@ func (s *Service) ReleaseChunkUploadSession(userID, id string) error {
 }
 
 func uploadReservationError(err error) error {
+	if errors.Is(err, repository.ErrUploadInProgress) {
+		return resourceUploadInProgress()
+	}
+	if errors.Is(err, repository.ErrUploadIdentityConflict) {
+		return NewAppError(409, err.Error())
+	}
 	if errors.Is(err, repository.ErrUploadSessionLimit) {
 		return NewAppError(429, err.Error())
 	}

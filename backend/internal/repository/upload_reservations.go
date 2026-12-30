@@ -78,12 +78,11 @@ func (r *Repository) CommunityVideoDailyUsedBytes(userID string, now time.Time) 
 	}
 	var pending int64
 	if hasTableCached(r.db, &model.UploadReservation{}) {
-		if err := r.db.Model(&model.UploadReservation{}).
-			Select("COALESCE(SUM(size),0)").
-			Where("user_id = ? AND expires_at > ?", userID, now).
-			Scan(&pending).Error; err != nil {
+		usage, err := uploadReservationsAt(r.db, userID, now)
+		if err != nil {
 			return 0, err
 		}
+		pending = usage.bytes
 	}
 	return max(uploadedVideoToday, monotonicToday) + pending, nil
 }
@@ -91,6 +90,8 @@ func (r *Repository) CommunityVideoDailyUsedBytes(userID string, now time.Time) 
 var ErrUploadStorageLimit = errors.New("账号存储容量不足")
 var ErrUploadSessionLimit = errors.New("同时进行中的上传过多，请稍后重试")
 var ErrUploadReservationExpired = errors.New("上传会话不存在或已过期，请重新导入")
+var ErrUploadInProgress = errors.New("相同素材正在上传，请稍后重试")
+var ErrUploadIdentityConflict = errors.New("上传幂等标识已用于其他文件")
 var ErrCommunityDailyUploadLimitExceeded = errors.New("今日社区作品视频上传总量已达上限，请明日再试")
 
 func lockUploadStorage(tx *gorm.DB, userID string) error {
@@ -104,11 +105,72 @@ func lockUploadStorage(tx *gorm.DB, userID string) error {
 	}
 }
 
-func (r *Repository) ReserveUploadSession(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int) error {
-	return r.ReserveUploadSessionWithCommunityQuota(reservation, dailyLimit, storedLimit, sessionLimit, 0)
+type uploadReservationUsage struct {
+	active  int
+	bytes   int64
+	expired []model.UploadReservation
 }
 
-func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int, communityVideoDailyLimit int64) error {
+// SQLite 按文本比较时间会误判含不同时区偏移的记录，统一按实际到期时刻统计。
+func uploadReservationsAt(tx *gorm.DB, userID string, now time.Time) (uploadReservationUsage, error) {
+	var usage uploadReservationUsage
+	var rows []model.UploadReservation
+	if err := tx.Where("user_id = ?", userID).Find(&rows).Error; err != nil {
+		return usage, err
+	}
+	for _, row := range rows {
+		if row.ExpiresAt.After(now) {
+			usage.active++
+			usage.bytes += row.Size
+		} else {
+			usage.expired = append(usage.expired, row)
+		}
+	}
+	return usage, nil
+}
+
+// 调用方持有账号上传锁。释放预扣日额度与删除预留必须在同一事务中完成。
+func refreshUploadReservations(tx *gorm.DB, userID string, now time.Time) (uploadReservationUsage, error) {
+	usage, err := uploadReservationsAt(tx, userID, now)
+	if err != nil {
+		return usage, err
+	}
+	repo := New(tx)
+	for _, old := range usage.expired {
+		if old.Size > 0 && old.Day != "" {
+			if err := repo.ReleaseDailyUpload(userID, old.Day, old.Size); err != nil {
+				return usage, err
+			}
+		}
+		if err := tx.Delete(&old).Error; err != nil {
+			return usage, err
+		}
+	}
+	return usage, nil
+}
+
+func (r *Repository) UploadStorageSnapshot(userID string) (int64, int64, error) {
+	var stored, pending int64
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockUploadStorage(tx, userID); err != nil {
+			return err
+		}
+		usage, err := refreshUploadReservations(tx, userID, time.Now())
+		if err != nil {
+			return err
+		}
+		pending = usage.bytes
+		stored, err = New(tx).UserStoredFileBytes(userID)
+		return err
+	})
+	return stored, pending, err
+}
+
+func (r *Repository) ReserveUploadSession(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int) error {
+	return r.ReserveUploadSessionWithCommunityQuota(reservation, dailyLimit, storedLimit, sessionLimit, 0, nil)
+}
+
+func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.UploadReservation, dailyLimit, storedLimit int64, sessionLimit int, communityVideoDailyLimit int64, uploadKey *string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockUploadStorage(tx, reservation.UserID); err != nil {
 			return err
@@ -119,33 +181,37 @@ func (r *Repository) ReserveUploadSessionWithCommunityQuota(reservation *model.U
 			return ErrUploadReservationExpired
 		}
 		reservation.Day = now.UTC().Format("2006-01-02")
-		var expired []model.UploadReservation
-		if err := tx.Where("user_id = ? AND expires_at <= ?", reservation.UserID, now).Find(&expired).Error; err != nil {
+		usage, err := refreshUploadReservations(tx, reservation.UserID, now)
+		if err != nil {
 			return err
 		}
-		for _, old := range expired {
-			if err := repo.ReleaseDailyUpload(old.UserID, old.Day, old.Size); err != nil {
-				return err
-			}
-			if err := tx.Delete(&old).Error; err != nil {
-				return err
-			}
-		}
-		var active int64
-		if err := tx.Model(&model.UploadReservation{}).Where("user_id = ?", reservation.UserID).Count(&active).Error; err != nil {
-			return err
-		}
-		if sessionLimit > 0 && active >= int64(sessionLimit) {
+		if sessionLimit > 0 && usage.active >= sessionLimit {
 			return ErrUploadSessionLimit
+		}
+		if uploadKey != nil {
+			existing, err := repo.ResourceByUploadKey(reservation.UserID, *uploadKey)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if existing != nil {
+				switch existing.Status {
+				case model.ResourceStatusPending:
+					return ErrUploadInProgress
+				case model.ResourceStatusReady:
+					if existing.Size != reservation.Size {
+						return ErrUploadIdentityConflict
+					}
+					// 已就绪的重传只占并发名额，零字节预留不能提交新资源。
+					reservation.Size = 0
+					return tx.Create(reservation).Error
+				}
+			}
 		}
 		stored, err := repo.UserStoredFileBytes(reservation.UserID)
 		if err != nil {
 			return err
 		}
-		var pending int64
-		if err := tx.Model(&model.UploadReservation{}).Select("COALESCE(SUM(size),0)").Where("user_id = ?", reservation.UserID).Scan(&pending).Error; err != nil {
-			return err
-		}
+		pending := usage.bytes
 		if reservation.Size <= 0 || stored > storedLimit || pending > storedLimit-stored || reservation.Size > storedLimit-stored-pending {
 			return ErrUploadStorageLimit
 		}
@@ -204,11 +270,27 @@ func (r *Repository) ReleaseUploadSession(userID, id string) error {
 			}
 			return err
 		}
-		if err := New(tx).ReleaseDailyUpload(userID, reservation.Day, reservation.Size); err != nil {
-			return err
+		if reservation.Size > 0 {
+			if err := New(tx).ReleaseDailyUpload(userID, reservation.Day, reservation.Size); err != nil {
+				return err
+			}
 		}
 		return tx.Delete(&reservation).Error
 	})
+}
+
+func (r *Repository) ActiveUploadReservation(userID, id string, size int64, now time.Time) (*model.UploadReservation, error) {
+	var reservation model.UploadReservation
+	if err := r.db.Where("id = ? AND user_id = ? AND size = ?", id, userID, size).First(&reservation).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUploadReservationExpired
+		}
+		return nil, err
+	}
+	if !reservation.ExpiresAt.After(now) {
+		return nil, ErrUploadReservationExpired
+	}
+	return &reservation, nil
 }
 
 // SaveResourceWithinStorageLimit publishes ready bytes and consumes the session
@@ -221,16 +303,13 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		}
 		now := time.Now()
 		if reservationID != "" {
-			var reservation model.UploadReservation
-			if err := tx.Where("id = ? AND user_id = ? AND size = ? AND expires_at > ?", reservationID, resource.UserID, resource.Size, now).First(&reservation).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrUploadReservationExpired
-				}
+			repo := New(tx)
+			reservation, err := repo.ActiveUploadReservation(resource.UserID, reservationID, resource.Size, now)
+			if err != nil {
 				return err
 			}
 			day := now.UTC().Format("2006-01-02")
 			if reservation.Day != day {
-				repo := New(tx)
 				if err := repo.ReserveDailyUpload(resource.UserID, day, reservation.Size, dailyLimit); err != nil {
 					return err
 				}
@@ -257,11 +336,11 @@ func (r *Repository) SaveResourceWithinStorageLimit(resource *model.Resource, li
 		if err != nil {
 			return err
 		}
-		var pending int64
-		if err := tx.Model(&model.UploadReservation{}).Select("COALESCE(SUM(size),0)").Where("user_id = ? AND id <> ? AND expires_at > ?", resource.UserID, reservationID, now).Scan(&pending).Error; err != nil {
+		usage, err := uploadReservationsAt(tx.Where("id <> ?", reservationID), resource.UserID, now)
+		if err != nil {
 			return err
 		}
-		if stored > limit || pending > limit-stored {
+		if stored > limit || usage.bytes > limit-stored {
 			return ErrUploadStorageLimit
 		}
 		if !alreadyReady && resource.Kind == "video" && resource.Status == model.ResourceStatusReady && resource.Size > 0 {

@@ -44,12 +44,24 @@ func (r *Repository) BindUntrackedResourceStorages(resources []model.Resource, l
 				conditions = append(conditions, "(id = ? AND user_id = ? AND provider = ? AND endpoint = ? AND bucket = ? AND object_key = ? AND status = ? AND COALESCE(storage_setting_id, '') = '' AND COALESCE(object_id, '') = '')")
 				args = append(args, row.ID, row.UserID, row.Provider, row.Endpoint, row.Bucket, row.ObjectKey, model.ResourceStatusReady)
 			}
-			updated := tx.Model(&model.Resource{}).Where(strings.Join(conditions, " OR "), args...).Update("storage_setting_id", locationID)
+			// 从本次更新返回的 ID 定位未匹配行。同一位置的并发补绑也不能算作本批成功。
+			var bound []model.Resource
+			updated := tx.Model(&bound).Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).
+				Where(strings.Join(conditions, " OR "), args...).Update("storage_setting_id", locationID)
 			if updated.Error != nil {
 				return updated.Error
 			}
-			if updated.RowsAffected != int64(len(batch)) {
-				return &ResourceTransferError{batch[0].ID, ErrResourceObjectUnavailable}
+			if len(bound) != len(batch) {
+				matched := make(map[string]bool, len(bound))
+				for _, row := range bound {
+					matched[row.ID] = true
+				}
+				for _, row := range batch {
+					if !matched[row.ID] {
+						return &ResourceTransferError{ResourceID: row.ID, Cause: ErrResourceObjectUnavailable}
+					}
+					delete(matched, row.ID)
+				}
 			}
 		}
 		return nil

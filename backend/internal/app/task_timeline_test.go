@@ -1,8 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +20,31 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func TestPrepareWhisperWavUsesConfiguredFfmpegPath(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg 未安装，跳过真实转写预处理")
+	}
+	audio, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "0.1", "-f", "wav", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(renderFfmpegEnv, ffmpeg)
+	t.Setenv("PATH", t.TempDir())
+	wavPath, cleanup, err := prepareWhisperWavInDir(t.Context(), t.TempDir(), io.NopCloser(bytes.NewReader(audio)), "audio/wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	wav, err := os.ReadFile(wavPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wav) < 44 || string(wav[8:12]) != "WAVE" || binary.LittleEndian.Uint16(wav[22:24]) != 1 || binary.LittleEndian.Uint32(wav[24:28]) != 16000 {
+		t.Fatal("expected mono 16 kHz WAV")
+	}
+}
 
 func newTimelineTaskTestService(t *testing.T) (*Service, *gorm.DB) {
 	t.Helper()

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,78 @@ func TestUserAgentMemoryExportImport(t *testing.T) {
 	}
 	if _, err := s.ImportUserAgentMemories("user-a", AgentMemoryBundle{Kind: "not-memories", Memories: bundle.Memories}); err == nil {
 		t.Fatal("错误 kind 必须拒绝")
+	}
+}
+
+func TestUserAgentMemoryExportImportAcrossPages(t *testing.T) {
+	s, db, _, _ := creationTestService(t)
+	now := time.Now()
+	lessons := []model.AgentLesson{
+		{ID: "z-old", AuthorUserID: "owner", Topic: "旧主题", Situation: "生成视频", Lesson: "先确定时长", Status: model.AgentLessonStatusPending, UpdatedAt: now.Add(-time.Hour)},
+		{ID: "other", AuthorUserID: "other", Topic: "他人记忆", Situation: "绘制海报", Lesson: "先确认尺寸", Status: model.AgentLessonStatusApproved},
+	}
+	for i := 0; i < 510; i++ {
+		key := fmt.Sprintf("legacy-%03d", i)
+		lessons = append(lessons, model.AgentLesson{ID: key, AuthorUserID: "owner", Topic: key, Situation: "生成视频", Lesson: key, Status: model.AgentLessonStatusExpired, UpdatedAt: now})
+	}
+	if err := db.CreateInBatches(lessons, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := s.ExportUserAgentMemories("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.Memories) != 511 {
+		t.Errorf("exported %d memories, want 511", len(bundle.Memories))
+	} else {
+		for i, item := range bundle.Memories {
+			want := fmt.Sprintf("legacy-%03d", i)
+			if i == 510 {
+				want = "旧主题"
+			}
+			if item.Topic != want {
+				t.Fatalf("memory %d = %q, want %q", i, item.Topic, want)
+			}
+		}
+	}
+	if _, err := s.ImportUserAgentMemories("owner", AgentMemoryBundle{Memories: make([]AgentMemoryExportItem, 201)}); err == nil {
+		t.Fatal("import accepted more than 200 memories")
+	}
+	result, err := s.ImportUserAgentMemories("owner", AgentMemoryBundle{Memories: []AgentMemoryExportItem{
+		{Topic: "新主题", Category: "video", Situation: "生成视频", Lesson: "先确定时长。"},
+		{Topic: "自己的记忆", Category: "image", Situation: "绘制海报", Lesson: "先确认尺寸", Status: model.AgentLessonStatusPending},
+		{Topic: "重复", Category: "image", Situation: "绘制海报", Lesson: "先确认尺寸"},
+		{Topic: "重新导入", Category: "video", Situation: "生成视频", Lesson: "legacy-001"},
+	}})
+	if err != nil || result.Imported != 2 || result.Merged != 2 || result.Skipped != 0 {
+		t.Fatalf("import result = %+v, err = %v", result, err)
+	}
+	old, err := s.repo.AgentLessonForUser("owner", "z-old")
+	if err != nil || old.Status != model.AgentLessonStatusApproved {
+		t.Fatalf("older pending lesson was not promoted: %+v, err=%v", old, err)
+	}
+}
+
+func TestUserAgentMemoryImportCountsApprovalsWithinBatch(t *testing.T) {
+	s, db, _, _ := creationTestService(t)
+	lessons := make([]model.AgentLesson, 299)
+	for i := range lessons {
+		id := fmt.Sprintf("approved-%03d", i)
+		lessons[i] = model.AgentLesson{ID: id, AuthorUserID: "owner", Topic: id, Situation: "生成视频", Lesson: id, Status: model.AgentLessonStatusApproved}
+	}
+	if err := db.CreateInBatches(lessons, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.ImportUserAgentMemories("owner", AgentMemoryBundle{Memories: []AgentMemoryExportItem{
+		{Topic: "海报", Category: "image", Situation: "绘制海报", Lesson: "先确认尺寸", Status: model.AgentLessonStatusPending},
+		{Topic: "海报", Category: "image", Situation: "绘制海报", Lesson: "先确认尺寸"},
+		{Topic: "视频", Category: "video", Situation: "生成视频", Lesson: "先确认尺寸"},
+	}})
+	if err != nil || result.Imported != 1 || result.Merged != 1 || result.Skipped != 1 {
+		t.Fatalf("import result = %+v, err=%v", result, err)
+	}
+	if n, err := s.repo.CountAgentLessonsByAuthor("owner", model.AgentLessonStatusApproved); err != nil || n != 300 {
+		t.Fatalf("approved memories=%d, err=%v", n, err)
 	}
 }
 

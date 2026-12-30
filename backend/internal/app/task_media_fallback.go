@@ -165,7 +165,7 @@ func (s *Service) fallbackTaskMediaToLocal(task *model.Task, resource *model.Res
 		ID: newID(), UserID: resource.UserID, ResourceID: resource.ID, TaskID: task.ID, Size: resource.Size,
 		LocalObjectKey: localKey, LocalOwner: s.resourceOffloadLocalOwner(), TargetProvider: resource.Provider, TargetEndpoint: resource.Endpoint, TargetBucket: resource.Bucket,
 		TargetStorageSettingID: resource.StorageSettingID, TargetObjectKey: resource.ObjectKey,
-		Status: model.ResourceOffloadStatusPending, LastErrorCode: failure.Label(), LastError: truncateRunes(cause.Error(), 1000),
+		Status: model.ResourceOffloadStatusPending, LastErrorCode: failure.Label(), LastError: resourceOffloadErrorMessage(cause.Error()),
 		NextAttemptAt: now.Add(resourceOffloadFirstDelay), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.repo.UpsertResourceOffloadJob(job); err != nil {

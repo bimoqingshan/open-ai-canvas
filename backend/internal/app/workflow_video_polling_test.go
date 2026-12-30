@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -12,6 +14,83 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func TestRunningHubPayloadStatus(t *testing.T) {
+	for _, tc := range []struct {
+		payload map[string]any
+		want    int
+		valid   bool
+	}{
+		{map[string]any{"status": "queued"}, 813, true},
+		{map[string]any{"code": 0, "data": map[string]any{"status": "RUNNING"}}, 804, true},
+		{map[string]any{"statusCode": 200, "taskStatus": "failed"}, 805, true},
+		{map[string]any{"status": "succeeded"}, 0, true},
+		{map[string]any{"code": "0"}, 0, true},
+		{map[string]any{"code": json.Number("804")}, 804, true},
+		{map[string]any{"code": "12x"}, 0, false},
+		{map[string]any{"code": ""}, 0, false},
+		{map[string]any{"code": json.Number("1.5")}, 0, false},
+		{map[string]any{"status": "unknown-state"}, 0, false},
+	} {
+		if code, valid := runningHubPayloadCode(tc.payload); code != tc.want || valid != tc.valid {
+			t.Errorf("runningHubPayloadCode(%#v) = %d, %t, want %d, %t", tc.payload, code, valid, tc.want, tc.valid)
+		}
+	}
+}
+
+func TestRunningHubSubmissionWithTaskStatus(t *testing.T) {
+	allowLoopbackProviderTest(t)
+	for _, tc := range []struct {
+		reply string
+		want  string
+	}{
+		{`{"code":0,"data":{"taskId":"a","taskStatus":"QUEUED"}}`, "poll failed"},
+		{`{"data":{"taskId":"b","status":"running"}}`, "poll failed"},
+		{`{"taskId":"c"}`, "poll failed"},
+		{`{"data":{"taskId":"d","status":"failed","failReason":"submit failed"}}`, "submit failed"},
+		{`{"status":"running"}`, "taskId"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/task/openapi/ai-app/run":
+				_, _ = w.Write([]byte(tc.reply))
+			case "/task/openapi/outputs":
+				_, _ = w.Write([]byte(`{"code":805,"msg":"poll failed"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		config := providerConfig{BaseURL: server.URL, APIKey: "test-key", WebappID: "app"}
+		_, err := (&Service{}).runRunningHubWorkflow(t.Context(), canvasGenerationInput{Mode: "image", Config: config})
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("submission %s: got %v, want error containing %q", tc.reply, err, tc.want)
+		}
+	}
+}
+
+func TestRunningHubVideoPollHonorsTextStatusBehindGateway(t *testing.T) {
+	allowLoopbackProviderTest(t)
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		polls++
+		switch polls {
+		case 1:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"status":"queued"}}`))
+		case 2:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"status":"running"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"status":"failed","failReason":"node failed"}}`))
+		}
+	}))
+	defer server.Close()
+
+	config := providerConfig{BaseURL: server.URL, APIKey: "test-key"}
+	_, err := (&Service{}).pollRunningHubVideoWorkflowWithPolicy(t.Context(), config, server.URL, "provider-task", fastVideoPollPolicy())
+	if err == nil || !strings.Contains(err.Error(), "node failed") || polls != 3 {
+		t.Fatalf("got %d polls, error %v, want 3 polls and upstream failure", polls, err)
+	}
+}
 
 func TestRunningHubVideoPollRecoversFromTransientGatewayFailure(t *testing.T) {
 	allowLoopbackProviderTest(t)

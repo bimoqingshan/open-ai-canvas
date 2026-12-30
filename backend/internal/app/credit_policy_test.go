@@ -2,11 +2,98 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func TestSignupBonusCommitsWithNewAccount(t *testing.T) {
+	for _, adminCreated := range []bool{false, true} {
+		name := "registration"
+		if adminCreated {
+			name = "admin"
+		}
+		t.Run(name, func(t *testing.T) {
+			db := newBulkUserTestDB(t)
+			if err := db.AutoMigrate(&model.UserIdentity{}, &model.LoginLog{}, &model.UserDailyActivity{}); err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			svc := &Service{repo: repository.New(db)}
+			admin := &model.User{ID: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+			policy := defaultCreditPolicy()
+			policy.SignupBonusMicrocredits = 2 * CreditScale
+			if _, err := svc.UpdateCreditPolicy(admin, policy); err != nil {
+				t.Fatal(err)
+			}
+			create := func() error {
+				if adminCreated {
+					_, err := svc.CreateAdminUser(admin, CreateAdminUserRequest{Username: "new-user", Password: "strong-password", Role: model.UserRoleUser, Status: model.UserStatusActive})
+					return err
+				}
+				_, err := svc.Register(RegisterRequest{Username: "new-user", Password: "strong-password", AcceptedTerms: true})
+				return err
+			}
+			if err := db.Exec("CREATE TRIGGER fail_signup BEFORE INSERT ON credit_ledger_entries WHEN NEW.type = 'signup_bonus' BEGIN SELECT RAISE(ABORT, 'signup unavailable'); END").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := create(); err == nil || !strings.Contains(err.Error(), "signup unavailable") {
+				t.Fatalf("expected signup ledger failure, got %v", err)
+			}
+			for _, entity := range []any{&model.User{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.AuthSession{}} {
+				var count int64
+				if err := db.Model(entity).Count(&count).Error; err != nil || count != 0 {
+					t.Fatalf("%T after failed registration: count=%d err=%v", entity, count, err)
+				}
+			}
+			if err := db.Exec("DROP TRIGGER fail_signup").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := create(); err != nil {
+				t.Fatal(err)
+			}
+			user, err := svc.repo.UserByUsername("new-user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			account, err := svc.repo.CreditAccount(user.ID)
+			if err != nil || account.AvailableMicrocredits != policy.SignupBonusMicrocredits {
+				t.Fatalf("signup balance after retry: account=%+v err=%v", account, err)
+			}
+		})
+	}
+}
+
+func TestSignupBonusRespectsDisabledCredits(t *testing.T) {
+	db := newBulkUserTestDB(t)
+	svc := &Service{repo: repository.New(db)}
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	policy := defaultCreditPolicy()
+	policy.SignupBonusMicrocredits = CreditScale
+	if _, err := svc.UpdateCreditPolicy(admin, policy); err != nil {
+		t.Fatal(err)
+	}
+	features := defaultFeatureAvailability()
+	features.CreditsEnabled = false
+	if _, err := svc.UpdateFeatureAvailability(admin, features); err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateAdminUser(admin, CreateAdminUserRequest{Username: "no-credits", Password: "strong-password", Role: model.UserRoleUser, Status: model.UserStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&model.CreditLedgerEntry{}).Where("user_id = ?", user.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("disabled credits ledger: count=%d err=%v", count, err)
+	}
+}
 
 func TestCreditPolicyDefaultsDoNotGrantRewards(t *testing.T) {
 	db := newBulkUserTestDB(t)

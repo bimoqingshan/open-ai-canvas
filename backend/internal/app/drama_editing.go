@@ -337,10 +337,17 @@ func (s *Service) UpdateDramaChapter(userID, projectID, chapterID string, req Up
 	}
 	unit, err := s.repo.ProjectUnit(project.ID, chapterID)
 	if err != nil {
-		return model.ProjectUnit{}, err
+		return model.ProjectUnit{}, dramaLookupError(err)
 	}
 	if unit.Kind != model.ProjectUnitKindChapter {
 		return model.ProjectUnit{}, BadAuthRequest("只能修改原文章节")
+	}
+	if req.ExpectedUpdatedAt != nil {
+		if !unit.UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+			return model.ProjectUnit{}, dramaChapterConflict()
+		}
+		// SQLite 按文本比较时间戳，条件更新保留数据库中的时区和小数精度。
+		req.ExpectedUpdatedAt = &unit.UpdatedAt
 	}
 	fields := map[string]any{}
 	if req.Title != nil {
@@ -379,10 +386,20 @@ func (s *Service) UpdateDramaChapter(userID, projectID, chapterID string, req Up
 	if len(fields) == 0 {
 		return *unit, nil
 	}
-	if err := s.repo.UpdateDramaChapterSource(project.ID, unit.ID, fields); err != nil {
-		return model.ProjectUnit{}, err
+	updatedAt := time.Now().Truncate(time.Microsecond)
+	fields["updated_at"] = updatedAt
+	if err := s.repo.UpdateDramaChapterSource(project.ID, unit.ID, req.ExpectedUpdatedAt, fields); err != nil {
+		if errors.Is(err, repository.ErrTaskStateConflict) {
+			return model.ProjectUnit{}, dramaChapterConflict()
+		}
+		return model.ProjectUnit{}, dramaLookupError(err)
 	}
+	unit.UpdatedAt = updatedAt
 	return *unit, nil
+}
+
+func dramaChapterConflict() error {
+	return NewAppError(http.StatusConflict, "章节已被修改，请重新读取后再提交")
 }
 
 // UpdateDramaEpisode 修改集标题或素材类型；素材类型在下次重新改编时生效。

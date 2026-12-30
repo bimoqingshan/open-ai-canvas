@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
+
+	"gorm.io/gorm"
 )
 
 func validateTextCapabilityConfig(value *TextCapabilityConfig) error {
@@ -348,16 +351,16 @@ func (s *Service) ValidateTaskCapability(input map[string]any) error {
 			return err
 		}
 	} else {
-		item, err := s.repo.ChannelModelByKey(channelID, providerChannelModelKey(taskInput.Config))
+		item, err := s.taskCapabilityChannelModel(channelID, taskInput.Config)
 		if err != nil {
-			return BadAuthRequest("当前系统渠道模型未配置或已停用")
+			return err
 		}
 		if item.Capability != taskInput.Mode {
 			return BadAuthRequest("系统渠道模型能力与任务类型不符")
 		}
 		profile, err = normalizedChannelModelCapability(item, s.protocolRegistry())
 		if err != nil {
-			return err
+			return WrapAppError(http.StatusInternalServerError, "指定的模型能力配置无效，请联系管理员", err)
 		}
 		taskInput.Config.InterfaceType = string(item.Protocol)
 	}
@@ -378,6 +381,17 @@ func (s *Service) ValidateTaskCapability(input map[string]any) error {
 	return validateVideoTask(profile.Video, taskInput)
 }
 
+func (s *Service) taskCapabilityChannelModel(channelID string, config providerConfig) (*model.ChannelModel, error) {
+	if s == nil || s.repo == nil {
+		return nil, NewAppError(http.StatusInternalServerError, "读取模型能力配置失败")
+	}
+	item, err := s.repo.ChannelModelByKey(channelID, providerChannelModelKey(config))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, BadAuthRequest("当前系统渠道模型未配置或已停用")
+	}
+	return item, err
+}
+
 // validateTextTaskReferences 在预授权扣费前拦下发给不支持看图 / 视频识别的文字模型的参考素材；放行后上游只会返回 400。
 // 系统渠道按渠道模型的能力合同判断，未声明文字能力视为不支持图片和视频（与看图工具同一口径）；
 // 自定义渠道只在请求附带了文字能力配置时判断，未附带时不推断。
@@ -396,16 +410,13 @@ func (s *Service) validateTextTaskReferences(input canvasGenerationInput) error 
 		}
 		return nil
 	}
-	if s == nil || s.repo == nil {
-		return BadAuthRequest("当前系统渠道模型未配置或已停用")
-	}
-	item, err := s.repo.ChannelModelByKey(channelID, providerChannelModelKey(input.Config))
-	if err != nil || item == nil {
-		return BadAuthRequest("当前系统渠道模型未配置或已停用")
+	item, err := s.taskCapabilityChannelModel(channelID, input.Config)
+	if err != nil {
+		return err
 	}
 	profile, err := DecodeModelCapabilityConfig(item.CapabilityConfigJSON)
 	if err != nil {
-		return BadAuthRequest("当前文字模型能力参数无效")
+		return WrapAppError(http.StatusInternalServerError, "当前文字模型能力参数无效，请联系管理员", err)
 	}
 	if profile == nil || profile.Text == nil {
 		return validateTextReferenceLimits(TextReferenceConfig{}, input)
@@ -662,9 +673,20 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	if err := validateImagePresetSelection(profile, qualityForImageValidation(selectionTier, firstNonEmpty(profile.Resolution.Default, profile.Quality.Default)), firstNonEmpty(resolvedRatio, input.Config.Size, profile.Size.Default)); err != nil {
 		return err
 	}
-	count, err := strconv.Atoi(strings.TrimSpace(input.Config.Count))
-	if err == nil && count > profile.MaxOutputs {
-		return newModelCapabilityArgumentError("count", "unsupported_value", BadAuthRequest(fmt.Sprintf("当前图片模型单次最多生成 %d 张", profile.MaxOutputs)))
+	if raw := strings.TrimSpace(input.Config.Count); raw != "" {
+		count, err := strconv.Atoi(raw)
+		if err != nil || count < 1 {
+			return newModelCapabilityArgumentError("count", "unsupported_value", BadAuthRequest("图片生成数量必须为正整数"))
+		}
+		if count > profile.MaxOutputs {
+			return newModelCapabilityArgumentError("count", "unsupported_value", BadAuthRequest(fmt.Sprintf("当前图片模型单次最多生成 %d 张", profile.MaxOutputs)))
+		}
+	}
+	if hasLayeredGenerationInput(input) {
+		input.ImageCapability = profile
+		if _, _, err := layeredGenerationRequest(input); err != nil {
+			return newModelCapabilityArgumentError(ImageOptionLayerCount, "unsupported_value", err)
+		}
 	}
 	return nil
 }

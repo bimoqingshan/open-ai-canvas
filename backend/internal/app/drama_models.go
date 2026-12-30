@@ -247,8 +247,22 @@ func (s *Service) validateDramaImageSettings(models DramaModels, assets producti
 	return nil
 }
 
-// validateDramaModelOverrides 确认单独指定的步骤模型与参考图模型都在当前用户可用的短剧模型目录里，防止提交任意渠道标识。
-func (s *Service) validateDramaModelOverrides(userID string, models DramaModels) error {
+// 只允许选用当前用户目录中的模型。自动切换时仍需按当次任务参数重新检查能力和报价。
+func (s *Service) validateDramaModelOverrides(userID string, settings DramaSettings) error {
+	for _, capability := range dramaCapabilities {
+		choice := settings.FallbackModels.choice(capability)
+		if choice.Empty() {
+			continue
+		}
+		option, err := s.lookupDramaModelOption(userID, capability, choice)
+		if err != nil {
+			return err
+		}
+		if capability == "video" && !dramaVideoOptionFits(option, settings) {
+			return BadAuthRequest("备用视频模型不支持当前作品画幅或续接方式，请更换或清除备用模型")
+		}
+	}
+	models := settings.Models
 	for _, item := range []struct {
 		capability string
 		choice     DramaModelChoice

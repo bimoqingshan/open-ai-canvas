@@ -629,7 +629,7 @@ func (r *Repository) TasksForUserDramaDetailByIDs(userID string, taskIDs []strin
 	for start := 0; start < len(unique); start += 200 {
 		end := min(start+200, len(unique))
 		var rows []model.Task
-		if err := r.db.Select("id", "user_id", "logical_model_id", "type", "status", "stage", "operation", "model", "prompt", "input_json", "result_json", "error", "media_stage", "started_at", "completed_at", "created_at").
+		if err := r.db.Select("id", "user_id", "project_id", "billing_order_id", "logical_model_id", "type", "status", "stage", "operation", "model", "prompt", "input_json", "result_json", "error", "media_stage", "started_at", "completed_at", "created_at").
 			Where("user_id = ? AND id IN ?", userID, unique[start:end]).
 			Find(&rows).Error; err != nil {
 			return nil, err

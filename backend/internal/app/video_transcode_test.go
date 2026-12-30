@@ -1,14 +1,16 @@
 package app
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
-
-	"errors"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -144,6 +146,138 @@ func TestBackfillRejudgesLegacyNoneVideos(t *testing.T) {
 	}
 	if mp4v.PlaybackStatus != model.PlaybackStatusFailed {
 		t.Fatalf("fake mp4v 应转码失败落 failed，实际 %q", mp4v.PlaybackStatus)
+	}
+}
+
+func TestBackfillPlaybackContinuesPastFailedBatch(t *testing.T) {
+	s, db := newProjectAssetLinkTestService(t)
+	s.dataDir = t.TempDir()
+	created := time.Now().UTC()
+	for i := 0; i < 23; i++ {
+		res := model.Resource{ID: fmt.Sprintf("video-%02d", i), UserID: "user", Kind: "video", Provider: "local", Status: model.ResourceStatusReady, CreatedAt: created}
+		if err := db.Create(&res).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec(`CREATE TRIGGER block_first_page BEFORE UPDATE ON resources
+		WHEN OLD.id < 'video-20' AND NEW.playback_status = 'none'
+		BEGIN SELECT RAISE(ABORT, 'blocked playback save'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.BackfillPlaybackTranscodes()
+	var marked int64
+	if err := db.Model(&model.Resource{}).Where("playback_status = ?", model.PlaybackStatusNone).Count(&marked).Error; err != nil || marked != 3 {
+		t.Fatalf("videos marked after blocked page = %d, want 3, err=%v", marked, err)
+	}
+}
+
+func newPlaybackTerminalFixture(t *testing.T) (*Service, *gorm.DB, string) {
+	t.Helper()
+	s, db := newProjectAssetLinkTestService(t)
+	s.dataDir = t.TempDir()
+	resource := model.Resource{ID: "video", UserID: "user", Kind: "video", Provider: "local", Status: model.ResourceStatusReady}
+	if err := db.Create(&resource).Error; err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.repo.ClaimPlaybackTranscodeWithLease(resource.ID, "worker", playbackLeaseTTL); err != nil || !claimed {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	dir := filepath.Join(s.dataDir, playbackDirName)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return s, db, filepath.Join(dir, resource.ID+".mp4")
+}
+
+func TestPlaybackTerminalRetriesLookup(t *testing.T) {
+	s, db, dst := newPlaybackTerminalFixture(t)
+	moov := append([]byte{0, 0, 0, 32, 'm', 'o', 'o', 'v'}, stsdBoxWithFourcc("avc1")...)
+	if err := os.WriteFile(dst, moov, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := false
+	if err := db.Callback().Query().After("gorm:query").Register("test:playback_lookup", func(tx *gorm.DB) {
+		if !failed && tx.Statement.Table == "resources" && strings.Contains(tx.Statement.SQL.String(), "AND user_id =") {
+			failed = true
+			tx.AddError(errors.New("temporary lookup failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.runPlaybackTranscode(context.Background(), "user", "video", "", "worker")
+	got, err := s.repo.Resource("video")
+	if !failed || err != nil || got.PlaybackStatus != model.PlaybackStatusReady || got.PlaybackLeaseOwner != "" {
+		t.Fatalf("playback should become ready after transient lookup failure: injected=%t got=%+v err=%v", failed, got, err)
+	}
+}
+
+func TestPlaybackTerminalRetriesWriteWithoutRepeatingRename(t *testing.T) {
+	s, db, dst := newPlaybackTerminalFixture(t)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, []byte("transcoded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	if err := db.Callback().Update().Before("gorm:update").Register("test:playback_save", func(tx *gorm.DB) {
+		values, _ := tx.Statement.Dest.(map[string]any)
+		if values["playback_status"] == model.PlaybackStatusReady {
+			writes++
+			if writes == 1 {
+				tx.AddError(errors.New("temporary save failure"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	s.persistTerminalPlayback(context.Background(), "user", "video", "worker", tmp, nil)
+	got, err := s.repo.Resource("video")
+	if err != nil || writes != 2 || time.Since(started) < time.Second || got.PlaybackStatus != model.PlaybackStatusReady || got.PlaybackObjectKey != "video.mp4" {
+		t.Fatalf("expected ready after one delayed retry: writes=%d got=%+v err=%v", writes, got, err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "transcoded" {
+		t.Fatalf("unexpected playback file: %q err=%v", data, err)
+	}
+}
+
+func TestPlaybackTerminalCancellationReleasesLease(t *testing.T) {
+	s, db, _ := newPlaybackTerminalFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writes := 0
+	if err := db.Callback().Update().Before("gorm:update").Register("test:cancel_save", func(tx *gorm.DB) {
+		values, _ := tx.Statement.Dest.(map[string]any)
+		if values["playback_status"] == model.PlaybackStatusFailed {
+			writes++
+			tx.AddError(errors.New("temporary save failure"))
+			time.AfterFunc(20*time.Millisecond, cancel)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	s.persistTerminalPlayback(ctx, "user", "video", "worker", "", errors.New("transcode failed"))
+	got, err := s.repo.Resource("video")
+	if err != nil || writes != 1 || time.Since(started) >= time.Second || got.PlaybackStatus != "" || got.PlaybackLeaseOwner != "" {
+		t.Fatalf("cancellation should interrupt backoff and release lease: writes=%d got=%+v err=%v", writes, got, err)
+	}
+}
+
+func TestPlaybackTerminalStaleOwnerCannotReplaceFile(t *testing.T) {
+	s, _, dst := newPlaybackTerminalFixture(t)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.persistTerminalPlayback(context.Background(), "user", "video", "old-worker", tmp, nil)
+	got, err := s.repo.Resource("video")
+	if err != nil || got.PlaybackLeaseOwner != "worker" || got.PlaybackStatus != model.PlaybackStatusProcessing {
+		t.Fatalf("new owner's lease changed: got=%+v err=%v", got, err)
+	}
+	for _, path := range []string{tmp, dst} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale owner left %s: %v", path, err)
+		}
 	}
 }
 

@@ -123,6 +123,50 @@ func TestDeclarativeTextThinkingFollowsDeclaredWire(t *testing.T) {
 	}
 }
 
+func TestDeclarativeClaudeAgentAppliesThinkingBudgetOnce(t *testing.T) {
+	allowLoopbackProviderTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		thinking, _ := body["thinking"].(map[string]any)
+		// medium 取默认上限 16384 的 40%，不能基于新补入的 max_tokens 再折算一次。
+		if thinking["budget_tokens"] != float64(6553) || body["max_tokens"] != float64(7577) {
+			t.Errorf("unexpected Claude budget: %#v, max_tokens=%v", thinking, body["max_tokens"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"content":[{"type":"text","text":"done"}]}`)
+	}))
+	defer server.Close()
+	adapter, err := protocol.LoadManifest([]byte(`{
+		"apiVersion":"yingce.plugin/v2","id":"vendor-claude","version":"1.0.0","name":"Claude Test","author":"Test","documentation":"# Test",
+		"contributes":{"providers":[{"id":"vendor-claude","label":"Claude Test","capabilities":["text"],"scopes":["agent"],
+		"create":{"method":"POST","path":"/create"},
+		"agent":{"method":"POST","path":"/v1/messages","body":{"model":{"$ref":"request.model"},"messages":{"$ref":"request.extra.agent.claude.messages"}}},
+		"agentResponse":{"textPaths":["content.0.text"]},"response":{}}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := protocol.NewRegistry(adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := &TextCapabilityConfig{Thinking: mustThinkingPreset(t, "claude-budget", protocol.TextWireClaude)}
+	result, err := runAgentToolTask(withProtocolRegistry(t.Context(), registry), canvasGenerationInput{
+		Mode: "text", Config: providerConfig{BaseURL: server.URL, Model: "test-model", APIKey: "test-key", InterfaceType: "vendor-claude",
+			CapabilityConfig: &ModelCapabilityConfig{Text: text}},
+		TextOptions: canvasTextOptions{ThinkingLevel: ThinkingLevelMedium},
+		AgentRequests: &agentToolRequests{Claude: map[string]any{
+			"messages": []any{map[string]any{"role": "user", "content": "hello"}},
+		}},
+	})
+	if err != nil || result["text"] != "done" {
+		t.Fatalf("agent result = %#v, error = %v", result, err)
+	}
+}
+
 func TestDeclarativeAgentWireFollowsDeclaredAgentPath(t *testing.T) {
 	allowLoopbackProviderTest(t)
 	var body map[string]interface{}

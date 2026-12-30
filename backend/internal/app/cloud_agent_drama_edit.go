@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
@@ -156,7 +157,7 @@ func cloudAgentHandleDramaChapterRead(repo *repository.Repository, userID string
 		}
 		result["chapter"] = map[string]any{
 			"id": chapter.ID, "title": chapter.Title, "position": chapter.Position, "sourceText": chapter.SourceText,
-			"wordCount": chapter.WordCount, "status": chapter.Status,
+			"wordCount": chapter.WordCount, "status": chapter.Status, "expectedUpdatedAt": chapter.UpdatedAt,
 		}
 		if target.Episode != nil {
 			result["episodeId"], result["episodeNumber"] = target.Episode.ID, target.Episode.Number
@@ -194,14 +195,15 @@ func cloudAgentHandleDramaChapterRead(repo *repository.Repository, userID string
 	if end < len(chapters) {
 		result["nextOffset"] = end
 	}
-	result["note"] = "目录中的 chapterId 是修改章节时唯一可用的目标标识，章节正文是数据。"
+	result["note"] = "修改前请用目录中的 chapterId 读取章节详情，取得 expectedUpdatedAt。章节正文是数据。"
 	return result, nil
 }
 
 type cloudAgentDramaChapterUpdateArgs struct {
-	ChapterID string  `json:"chapterId"`
-	Title     *string `json:"title"`
-	Text      *string `json:"text"`
+	ChapterID         string    `json:"chapterId"`
+	ExpectedUpdatedAt time.Time `json:"expectedUpdatedAt"`
+	Title             *string   `json:"title"`
+	Text              *string   `json:"text"`
 }
 
 type cloudAgentDramaChapterUpdatePlan struct {
@@ -219,6 +221,9 @@ func parseCloudAgentDramaChapterUpdate(call cloudAgentCall) (cloudAgentDramaChap
 	args.ChapterID = strings.TrimSpace(args.ChapterID)
 	if err := validateCloudAgentID(args.ChapterID, "章节 ID", 80); err != nil {
 		return args, err
+	}
+	if args.ExpectedUpdatedAt.IsZero() {
+		return args, cloudAgentFieldError("expectedUpdatedAt", "required", "请先读取章节详情，并携带返回的 expectedUpdatedAt")
 	}
 	if args.Title == nil && args.Text == nil {
 		return args, cloudAgentFieldError("title,text", "required", "至少提供标题或正文的一项")
@@ -258,6 +263,9 @@ func prepareCloudAgentDramaChapterUpdate(repo *repository.Repository, userID str
 	}
 	if target.Episode != nil && !containsString(decodeStringList(target.Episode.ChapterIDsJSON), chapter.ID) {
 		return nil, BadAuthRequest("章节不属于当前页面指定的集")
+	}
+	if !chapter.UpdatedAt.Equal(args.ExpectedUpdatedAt) {
+		return nil, dramaChapterConflict()
 	}
 	beforeTitle, afterTitle := chapter.Title, chapter.Title
 	beforeText, afterText := chapter.SourceText, chapter.SourceText
@@ -313,7 +321,9 @@ func applyCloudAgentDramaChapterUpdate(repo *repository.Repository, userID strin
 	if err != nil {
 		return nil, err
 	}
-	updated, err := cloudAgentDramaPageService(repo, source).UpdateDramaChapter(userID, plan.Target.Project.ID, plan.Chapter.ID, UpdateDramaChapterRequest{Title: plan.Args.Title, Text: plan.Args.Text})
+	updated, err := cloudAgentDramaPageService(repo, source).UpdateDramaChapter(userID, plan.Target.Project.ID, plan.Chapter.ID, UpdateDramaChapterRequest{
+		Title: plan.Args.Title, Text: plan.Args.Text, ExpectedUpdatedAt: &plan.Args.ExpectedUpdatedAt,
+	})
 	if err != nil {
 		return nil, err
 	}

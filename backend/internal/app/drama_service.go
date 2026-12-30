@@ -88,7 +88,7 @@ func (s *Service) prepareDramaCreation(userID string, projectID string, req Crea
 	if err := s.validateDramaSkills(userID, settings); err != nil {
 		return nil, err
 	}
-	if err := s.validateDramaModelOverrides(userID, settings.Models); err != nil {
+	if err := s.validateDramaModelOverrides(userID, settings); err != nil {
 		return nil, err
 	}
 	models, err := s.resolveDramaModels(userID, settings)
@@ -265,9 +265,10 @@ func (s *Service) DramaDraft(userID string, projectID string) (DramaDraftView, e
 			selected = append(selected, chapter.Position)
 		}
 	}
+	settings, _ := dramaSettingsForView(project.AspectRatio, productionRow)
 	return DramaDraftView{
 		ProjectID: project.ID, Name: project.Name, SourceFormat: production.NormalizeSourceFormat(project.SourceType),
-		Settings: parseDramaSettings(productionRow.SettingsJSON), BudgetMicrocredits: productionRow.BudgetMicrocredits,
+		Settings: settings, BudgetMicrocredits: productionRow.BudgetMicrocredits,
 		SelectedChapters: selected, ChapterCount: len(outline), Form: form,
 	}, nil
 }
@@ -357,6 +358,27 @@ func (s *Service) dramaForUser(userID string, projectID string) (*model.Project,
 	return project, productionRow, nil
 }
 
+// 会清空现有分镜、变更放行范围或排队重做的操作，必须在写入之前确认设置可用。
+func (s *Service) dramaForGeneration(userID, projectID string) (*model.Project, *model.DramaProduction, error) {
+	project, row, err := s.dramaForUser(userID, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := parseDramaSettingsStrict(row.SettingsJSON); err != nil {
+		return nil, nil, err
+	}
+	return project, row, nil
+}
+
+func dramaSettingsForView(aspectRatio string, row *model.DramaProduction) (DramaSettings, string) {
+	settings, err := parseDramaSettingsStrict(row.SettingsJSON)
+	if err != nil {
+		settings.AspectRatio = aspectRatio
+		return settings, dramaSettingsPauseReason
+	}
+	return settings, row.PauseReason
+}
+
 // DramaListRequest 是作品列表的分页与筛选条件；status 为空表示全部。
 type DramaListRequest struct {
 	Page     int
@@ -416,9 +438,9 @@ func (s *Service) ListDramas(userID string, req DramaListRequest) (map[string]an
 			continue
 		}
 		count := counts[project.ID]
-		settings := parseDramaSettings(productionRow.SettingsJSON)
+		settings, pauseReason := dramaSettingsForView(project.AspectRatio, &productionRow)
 		item := DramaListItem{
-			Project: project, Status: productionRow.Status, Stage: productionRow.Stage, PauseReason: productionRow.PauseReason,
+			Project: project, Status: productionRow.Status, Stage: productionRow.Stage, PauseReason: pauseReason,
 			EpisodeCount: count[0], DoneCount: count[1], CoverResourceIDs: covers[project.ID], AspectRatio: settings.AspectRatio,
 			StyleName: settings.StyleName, SpentMicrocredits: spends[project.ID].ChargedMicrocredits(), HeldMicrocredits: spends[project.ID].HeldMicrocredits(),
 			UpdatedAt: project.UpdatedAt.Format(time.RFC3339), HasDraftForm: productionRow.Status == model.DramaStatusDraft && productionRow.DraftJSON != "",
@@ -476,12 +498,13 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 		return DramaSummary{}, err
 	}
 	meta := parseDramaBibleMeta(productionRow.BibleJSON)
+	settings, pauseReason := dramaSettingsForView(project.AspectRatio, productionRow)
 	summary := DramaSummary{
 		Project: *project,
 		Production: DramaProductionView{
 			Revision: productionRow.Revision,
-			Status:   productionRow.Status, Stage: productionRow.Stage, PauseReason: productionRow.PauseReason,
-			Settings: parseDramaSettings(productionRow.SettingsJSON), BudgetMicrocredits: productionRow.BudgetMicrocredits,
+			Status:   productionRow.Status, Stage: productionRow.Stage, PauseReason: pauseReason,
+			Settings: settings, BudgetMicrocredits: productionRow.BudgetMicrocredits,
 			SpentMicrocredits: spend.ChargedMicrocredits(), CanvasSpentMicrocredits: spend.CanvasChargedMicrocredits, HeldMicrocredits: spend.HeldMicrocredits(),
 			PlanDone: productionRow.PlanDone, PlanCursor: productionRow.PlanCursor, HasDraftForm: productionRow.Status == model.DramaStatusDraft && productionRow.DraftJSON != "",
 			SampleApproved: productionRow.SampleApproved, AssetsReleased: productionRow.AssetsReleased, Logline: meta.Logline, Tone: meta.Tone,
@@ -493,7 +516,6 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 		Inbox:     []DramaInboxItem{},
 		CastCount: len(casts),
 	}
-	settings := summary.Production.Settings
 	awaiting := 0
 	failedSegmentTotal := 0
 	warningItems := make([]DramaInboxItem, 0)
@@ -501,7 +523,7 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 		stat := stats[episode.ID]
 		failedSegmentTotal += int(stat.Failed)
 		summary.InboxRetryCounts.Videos += int(stat.FailedVideos)
-		held := !episode.RewriteReviewRequired && dramaMediaHeld(settings, &episode) && (stat.VideoRequestable > 0 || stat.Total > 0 && stat.PromptReady == stat.Total) && (settings.ReviewMode != DramaReviewSample || productionRow.SampleApproved || episode.Number == 1)
+		held := !episode.RewriteReviewRequired && dramaMediaHeld(settings, &episode) && stat.VideoRequestable > 0 && (settings.ReviewMode != DramaReviewSample || productionRow.SampleApproved || episode.Number == 1)
 		if held {
 			awaiting++
 		}
@@ -518,17 +540,17 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 			summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "review:" + episode.ID, Kind: "review", Severity: "info", Title: "第 " + itoa(episode.Number) + " 集视频提示词待审阅", Detail: "确认剧情段提示词后继续生成视频", EpisodeID: episode.ID})
 		}
 		if episode.Error != "" {
-			summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "episode:" + episode.ID, Kind: "episode_error", Severity: "error", Title: "第 " + itoa(episode.Number) + " 集：" + episode.Title, Detail: episode.Error, EpisodeID: episode.ID})
+			summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "episode:" + episode.ID, Kind: "episode_error", Severity: "error", Title: "第 " + itoa(episode.Number) + " 集：" + episode.Title, Detail: formatDramaUserError(episode.Error, "episode_error"), EpisodeID: episode.ID})
 		}
 		if episode.Warning != "" {
 			warningItems = append(warningItems, DramaInboxItem{ID: "episode-warning:" + episode.ID, Kind: "episode_warning", Severity: "warning", Title: "第 " + itoa(episode.Number) + " 集：" + episode.Title, Detail: episode.Warning, EpisodeID: episode.ID, EpisodeNumber: episode.Number})
 		}
 	}
-	if awaiting > 0 {
+	if awaiting > 0 && pauseReason != dramaSettingsPauseReason {
 		summary.Inbox = append([]DramaInboxItem{{ID: "media-ready", Kind: "media_ready", Severity: "info", Title: itoa(awaiting) + " 集有视频待生成", Detail: "确认剧情、分镜与角色设定后，可以先生成提示词已就绪的段"}}, summary.Inbox...)
 	}
-	if productionRow.PauseReason != "" {
-		summary.Inbox = append([]DramaInboxItem{{ID: "production", Kind: "paused", Severity: "warning", Title: "制作已暂停", Detail: productionRow.PauseReason}}, summary.Inbox...)
+	if pauseReason != "" {
+		summary.Inbox = append([]DramaInboxItem{{ID: "production", Kind: "paused", Severity: "warning", Title: "制作已暂停", Detail: formatDramaUserError(pauseReason, "paused")}}, summary.Inbox...)
 	}
 	var castErrors map[string]string
 	for _, cast := range casts {
@@ -541,7 +563,8 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 			}
 		}
 		summary.InboxRetryCounts.Images++
-		summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "cast:" + cast.ID, Kind: "cast_failed", Severity: "error", Title: cast.Name, Detail: firstNonEmpty(truncateRunes(castErrors[cast.ID], 240), "参考图生成失败"), CastID: cast.ID, CastKind: cast.Kind})
+		reason := firstNonEmpty(truncateRunes(castErrors[cast.ID], 240), "参考图生成失败")
+		summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "cast:" + cast.ID, Kind: "cast_failed", Severity: "error", Title: cast.Name, Detail: formatDramaUserError(reason, "cast_failed"), CastID: cast.ID, CastKind: cast.Kind})
 	}
 	listLimit := dramaInboxSegmentListLimit(len(summary.Inbox), dramaInboxItemLimit)
 	var failedSegments []model.DramaSegment
@@ -562,7 +585,7 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 			media = "prompt"
 			reason = segment.PromptError
 		}
-		summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "segment:" + segment.ID, Kind: "segment_failed", Severity: "error", Title: fmt.Sprintf("第 %d 集 · 第 %d 段", numberByEpisode[segment.EpisodeID], segment.SegmentIndex+1), Detail: reason, EpisodeID: segment.EpisodeID, EpisodeNumber: numberByEpisode[segment.EpisodeID], SegmentIndex: segment.SegmentIndex, Media: media})
+		summary.Inbox = append(summary.Inbox, DramaInboxItem{ID: "segment:" + segment.ID, Kind: "segment_failed", Severity: "error", Title: fmt.Sprintf("第 %d 集 · 第 %d 段", numberByEpisode[segment.EpisodeID], segment.SegmentIndex+1), Detail: formatDramaUserError(reason, media), EpisodeID: segment.EpisodeID, EpisodeNumber: numberByEpisode[segment.EpisodeID], SegmentIndex: segment.SegmentIndex, Media: media})
 	}
 	failures := 0
 	for _, item := range summary.Inbox {
@@ -638,6 +661,8 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 		}
 		view := jobViews[0]
 		detail.ScriptJob = &view
+	} else if !errors.Is(jobErr, gorm.ErrRecordNotFound) {
+		return DramaEpisodeDetail{}, jobErr
 	}
 	if job, jobErr := s.repo.LatestDramaJob(project.ID, model.DramaJobCompose, episode.ID); jobErr == nil {
 		jobViews := []DramaJobView{dramaJobView(*job)}
@@ -713,6 +738,16 @@ func (s *Service) DramaJobDetail(userID string, projectID string, jobID string) 
 	tasksByID, err := s.repo.TasksForUserDramaDetailByIDs(userID, taskIDs)
 	if err != nil {
 		return DramaJobDetail{}, err
+	}
+	if job.Status == model.DramaJobFailed && len(attempts) > 0 {
+		source := tasksByID[attempts[len(attempts)-1].TaskID]
+		plan, err := s.planDramaJobRecovery(project, productionRow, job, source)
+		if err != nil {
+			return DramaJobDetail{}, err
+		}
+		if plan != nil {
+			detail.Recovery = &plan.offer
+		}
 	}
 	// 最新一次排在最前，用户打开详情首先看到的是当前状态。
 	for index := len(attempts) - 1; index >= 0; index-- {
@@ -1349,7 +1384,7 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 	if req.RetryFailed {
 		return nil, BadAuthRequest("仅视频生成支持按失败段恢复原任务")
 	}
-	project, productionRow, err := s.dramaForUser(userID, projectID)
+	project, productionRow, err := s.dramaForGeneration(userID, projectID)
 	if err != nil {
 		return nil, err
 	}

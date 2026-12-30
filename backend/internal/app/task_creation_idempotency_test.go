@@ -8,9 +8,12 @@ import (
 	"yingce/backend/internal/database"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
 
-func TestCreateTaskEnforcesIdempotencyKeyAndIsolation(t *testing.T) {
+func newTextTaskSubmission(t *testing.T) (*Service, *gorm.DB, CreateTaskRequest) {
+	t.Helper()
 	db := newSQLiteTestDB(t)
 	if err := database.MigrateSchema(db); err != nil {
 		t.Fatal(err)
@@ -67,6 +70,11 @@ func TestCreateTaskEnforcesIdempotencyKeyAndIsolation(t *testing.T) {
 		},
 	}
 
+	return svc, db, baseReq
+}
+
+func TestCreateTaskEnforcesIdempotencyKeyAndIsolation(t *testing.T) {
+	svc, db, baseReq := newTextTaskSubmission(t)
 	first, err := svc.CreateTask("user-a", baseReq)
 	if err != nil {
 		t.Fatalf("first CreateTask failed: %v", err)
@@ -101,5 +109,67 @@ func TestCreateTaskEnforcesIdempotencyKeyAndIsolation(t *testing.T) {
 	}
 	if otherUser.ID == first.ID {
 		t.Fatal("expected different task IDs across different users using the same IdempotencyKey")
+	}
+}
+
+func TestTaskProjectCreateAndRetryRejectMissingCanvasBeforeReservation(t *testing.T) {
+	svc, db, req := newTextTaskSubmission(t)
+	req.ProjectID = "deleted"
+	if _, err := svc.CreateTask("user-a", req); err == nil {
+		t.Fatal("task created for a missing canvas")
+	} else if appErr, ok := err.(*AppError); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("create: %v", err)
+	}
+	var count int64
+	if err := db.Model(&model.Task{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("created tasks = %d, %v", count, err)
+	}
+	failed := model.Task{ID: "retry", UserID: "user-a", ProjectID: req.ProjectID, Type: req.Type, Operation: req.Operation, Status: model.TaskStatusFailed, InputJSON: "{}"}
+	if err := db.Create(&failed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RetryTask(failed.UserID, failed.ID); err == nil {
+		t.Fatal("task retried for a missing canvas")
+	} else if appErr, ok := err.(*AppError); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := db.Model(&model.BillingOrder{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("reserved orders = %d, %v", count, err)
+	}
+	stored, err := svc.repo.TaskForUser(failed.UserID, failed.ID)
+	if err != nil || stored.Status != model.TaskStatusFailed {
+		t.Fatalf("failed task changed: %+v, %v", stored, err)
+	}
+}
+
+func TestTaskProjectWorkspaceAndEcommerce(t *testing.T) {
+	svc, db := newTimelineTaskTestService(t)
+	team := model.TeamContentKey("team")
+	for _, item := range []any{
+		&model.Project{ID: "p", UserID: "u", Name: "项目", Status: model.ProjectStatusActive},
+		&model.Project{ID: "archived", UserID: "u", Name: "已归档", Status: model.ProjectStatusArchived},
+		&model.CanvasProject{ID: "canvas", UserID: "u", ProjectID: "p"},
+		&model.CanvasProject{ID: "orphan", UserID: "u", ProjectID: "gone"},
+		&model.CanvasProject{ID: "team-canvas", UserID: team},
+		&model.EcommerceProject{ID: "shop", UserID: "u", Name: "商品", Status: "active", DraftJSON: "{}", PlanJSON: "{}"},
+	} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ user, id string }{{"u", ""}, {"u", "p"}, {"u", "canvas"}, {"u", "shop"}, {team, "team-canvas"}} {
+		if err := svc.ensureTaskProjectActive(tc.user, tc.id); err != nil {
+			t.Fatalf("valid task project %s: %v", tc.id, err)
+		}
+	}
+	for _, tc := range []struct{ user, id string }{{"u", "team-canvas"}, {team, "canvas"}, {"u", "orphan"}, {"other", "shop"}, {"other", "p"}} {
+		if err := svc.ensureTaskProjectActive(tc.user, tc.id); err == nil {
+			t.Fatalf("unexpected task project %s for %s", tc.id, tc.user)
+		} else if appErr, ok := err.(*AppError); !ok || appErr.Status != http.StatusNotFound {
+			t.Fatalf("expected not found for %s: %v", tc.id, err)
+		}
+	}
+	if err := svc.ensureTaskProjectActive("u", "archived"); err == nil {
+		t.Fatal("accepted archived project")
 	}
 }

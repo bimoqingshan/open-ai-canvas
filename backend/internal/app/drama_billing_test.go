@@ -1,7 +1,9 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func TestDramaTaskCostFollowsBillingSettlement(t *testing.T) {
 				task = seedDramaBillingOrder(t, fake.db, "drama-cost", test.name, *test.order)
 				task.CompletedAt = &test.finished
 			}
-			cost, err := run.taskCost(task)
+			cost, canResubmit, err := run.taskSettlement(task)
 			var pending *dramaPendingBilling
 			if test.pending {
 				if !errors.As(err, &pending) {
@@ -58,14 +60,68 @@ func TestDramaTaskCostFollowsBillingSettlement(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || cost != test.want {
-				t.Fatalf("taskCost = %d, %v; want %d", cost, err, test.want)
+			if err != nil || cost != test.want || canResubmit != (test.order == nil || test.order.Status == model.BillingStatusRefunded) {
+				t.Fatalf("settlement = %d, %t, %v; want cost %d", cost, canResubmit, err, test.want)
 			}
 		})
 	}
 	// 订单记录丢失按 0 记，不阻塞作业。
-	if cost, err := run.taskCost(&model.Task{ID: "orphan", BillingOrderID: "missing"}); err != nil || cost != 0 {
-		t.Fatalf("missing order = %d, %v", cost, err)
+	if cost, canResubmit, err := run.taskSettlement(&model.Task{ID: "orphan", BillingOrderID: "missing"}); err != nil || cost != 0 || canResubmit {
+		t.Fatalf("missing order = %d, %t, %v", cost, canResubmit, err)
+	}
+}
+
+func TestDramaFailedTaskDoesNotWaitTwiceForBilling(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	project := createTestDrama(t, svc, DramaReviewAuto).Project
+	for _, tc := range []struct {
+		name        string
+		orderStatus model.BillingStatus
+		want        string
+		cost        int64
+	}{
+		{"reserved", model.BillingStatusReserved, model.DramaJobFailed, 100},
+		{"running", model.BillingStatusRunning, model.DramaJobFailed, 100},
+		{"uncertain", model.BillingStatusUncertain, model.DramaJobFailed, 100},
+		{"settled", model.BillingStatusSettled, model.DramaJobFailed, 60},
+		{"missing", "", model.DramaJobFailed, 0},
+		{"refunded", model.BillingStatusRefunded, model.DramaJobQueued, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := dramaRun{s: svc, project: &project, production: mustDramaProduction(t, svc, project.ID), settings: DramaSettings{MediaRetries: 1}}
+			old := time.Now().Add(-dramaBillingSettleGrace - time.Minute)
+			task := model.Task{ID: newID(), UserID: project.UserID, ProjectID: project.ID, Type: "canvas_video", BillingOrderID: newID(), Status: model.TaskStatusFailed, Error: "HTTP 503", CompletedAt: &old}
+			segment := model.DramaSegment{ID: newID(), ProjectID: project.ID, EpisodeID: newID(), Revision: 1, VideoStatus: model.DramaMediaRunning}
+			job := model.DramaJob{ID: newID(), ProjectID: project.ID, EpisodeID: segment.EpisodeID, ShotID: segment.ID, Kind: model.DramaJobSegmentVideo, Status: model.DramaJobRunning, TaskID: task.ID, PayloadJSON: encodeDramaRevision(segment.Revision)}
+			input, err := json.Marshal(map[string]any{"metadata": run.metadata(&job)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task.InputJSON = string(input)
+			if tc.orderStatus != "" {
+				order := model.BillingOrder{ID: task.BillingOrderID, TaskID: task.ID, UserID: project.UserID, IdempotencyKey: task.ID, Status: tc.orderStatus, AmountMicrocredits: 100, ActualAmountMicrocredits: 60}
+				if err := fake.db.Create(&order).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := model.ApiCallLog{ID: newID(), TaskID: task.ID, RequestKind: "create", Status: model.ApiCallStatusFailed, StatusCode: 503, ErrorCode: "service_unavailable"}
+			for _, row := range []any{&segment, &task, &job, &call} {
+				if err := fake.db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := run.production.SpentMicrocredits
+			if err := run.syncRunningJob(&job); err != nil {
+				t.Fatalf("terminal task still blocking the worker: %v", err)
+			}
+			saved, err := svc.repo.DramaJob(project.ID, job.ID)
+			if err != nil || saved.Status != tc.want || !dramaAttemptRecorded(saved, task.ID) || len(fake.requests) != 0 || run.production.SpentMicrocredits-before != tc.cost {
+				t.Fatalf("job after settlement: %+v, %v, spend delta %d", saved, err, run.production.SpentMicrocredits-before)
+			}
+			if tc.want == model.DramaJobFailed && !strings.Contains(saved.Error, "核对订单") {
+				t.Fatalf("missing order review guidance: %s", saved.Error)
+			}
+		})
 	}
 }
 

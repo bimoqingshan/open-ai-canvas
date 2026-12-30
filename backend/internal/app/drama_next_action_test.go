@@ -72,6 +72,22 @@ func TestDramaNextActionChoosesSingleProjectEntryPoint(t *testing.T) {
 	}
 }
 
+func TestDramaNextActionExplainsPauseAndPreservesSpecialCases(t *testing.T) {
+	for _, tc := range []struct{ reason, action, want string }{
+		{"作品改编失败：HTTP 429 Too Many Requests", DramaNextActionRetryFailed, "生成服务当前繁忙，请稍后重试。"},
+		{"分集失败：invalid JSON", DramaNextActionRetryFailed, "模型返回的分集大纲不完整，请重试或改用按章分集。"},
+		{dramaBudgetPauseReason, DramaNextActionBlocked, dramaBudgetPauseReason},
+		{dramaCreditsReason, DramaNextActionResume, dramaCreditsReason},
+		{dramaSettingsPauseReason, DramaNextActionBlocked, dramaSettingsPauseReason},
+	} {
+		summary := DramaSummary{Production: DramaProductionView{Status: model.DramaStatusPaused, PauseReason: tc.reason}}
+		got := dramaNextAction(summary)
+		if got.Action != tc.action || got.Reason != tc.want {
+			t.Errorf("pause %q: got %+v", tc.reason, got)
+		}
+	}
+}
+
 func TestDramaSummaryPublishesNextActionForManualMedia(t *testing.T) {
 	svc, _ := newDramaTestService(t)
 	project := createTestDramaWithMedia(t, svc, DramaReviewAuto, DramaMediaManual).Project.ID
@@ -86,6 +102,18 @@ func TestDramaSummaryPublishesNextActionForManualMedia(t *testing.T) {
 	}
 	if summary.Production.NextAction.NextEpisodeID == "" || summary.Production.NextAction.AwaitingMediaCount == 0 {
 		t.Fatalf("next action must point to the first waiting episode: %+v", summary.Production.NextAction)
+	}
+	first, second := summary.Episodes[0], summary.Episodes[1]
+	if _, err := svc.GenerateDramaSegments("usr-drama", project, first.ID, GenerateDramaSegmentsRequest{Segments: []int{0, 1}, OnlySelected: true}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = svc.DramaSummary("usr-drama", project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := summary.Production.NextAction
+	if summary.Episodes[0].AwaitingMedia || summary.Episodes[0].MediaReleased || action.Action != DramaNextActionReleaseMedia || action.NextEpisodeID != second.ID || action.AwaitingMediaCount != 1 {
+		t.Fatalf("queued videos must not block the next episode or release the whole first episode: %+v", action)
 	}
 }
 

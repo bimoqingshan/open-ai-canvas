@@ -142,8 +142,13 @@ func offloadTargetKey(job *model.ResourceOffloadJob) string {
 	return storageBreakerKey(&model.Resource{Provider: job.TargetProvider, Endpoint: job.TargetEndpoint, Bucket: job.TargetBucket})
 }
 
+func resourceOffloadErrorMessage(message string) string {
+	// 先隐藏签名链接，避免长链接占满字段而截掉失败原因。
+	return truncateRunes(redactUpstreamAddress(message), 1000)
+}
+
 func (s *Service) retryResourceOffload(job *model.ResourceOffloadJob, owner, code, message string) {
-	if err := s.repo.RetryResourceOffloadJob(job.ID, owner, code, truncateRunes(message, 1000), time.Now().Add(resourceOffloadRetryDelay(job.Attempts))); err != nil {
+	if err := s.repo.RetryResourceOffloadJob(job.ID, owner, code, resourceOffloadErrorMessage(message), time.Now().Add(resourceOffloadRetryDelay(job.Attempts))); err != nil {
 		slog.Warn("resource offload retry update failed", "jobId", job.ID, "error", err)
 	}
 }

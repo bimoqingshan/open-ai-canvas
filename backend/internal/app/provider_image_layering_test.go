@@ -1,11 +1,85 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"yingce/backend/internal/model"
 	"yingce/backend/internal/protocol"
 )
+
+func TestLayeredGenerationOmittedAndBlankDescriptionsUseAutoPlanning(t *testing.T) {
+	profile := DefaultImageCapabilityConfig(string(model.ChannelInterfaceOpenAIImage), "gpt-image-1")
+	profile.LayeredGeneration = ImageLayeringCapabilityConfig{Supported: true, MinLayers: 3, MaxLayers: 4, DefaultLayers: 3}
+	for _, descriptions := range [][]string{nil, {"", " ", "", ""}} {
+		input := canvasGenerationInput{
+			Mode: "image", Prompt: "海报", ImageCapability: profile,
+			Config:   providerConfig{InterfaceType: string(model.ChannelInterfaceOpenAIImage), Model: "gpt-image-1", Size: "1024x1024", Count: "1"},
+			Layering: &canvasImageLayering{LayerCount: 4, LayerDescriptions: descriptions},
+		}
+		if err := validateImageTask(profile, input); err != nil {
+			t.Fatal(err)
+		}
+		plan, layered, err := layeredGenerationRequest(input)
+		if err != nil || !layered || plan.LayerCount != 4 || plan.LayerDescriptions != nil {
+			t.Fatalf("automatic plan = %#v, layered=%v err=%v", plan, layered, err)
+		}
+		if prompt := layeredGenerationPrompt(input.Prompt, plan.LayerCount, plan.LayerDescriptions); strings.Count(prompt, "由你根据完整画面自动规划") != 4 {
+			t.Fatalf("unexpected planning prompt: %s", prompt)
+		}
+	}
+}
+
+func TestLayeredGenerationAdmissionPrecedesReservationAndBillsRequestedLayers(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	profile := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceGeminiImage), "img-layered")
+	profile.Image.LayeredGeneration = ImageLayeringCapabilityConfig{Supported: true, MinLayers: 3, MaxLayers: 4, DefaultLayers: 3}
+	cm := model.ChannelModel{
+		ID: "layered", ChannelID: "channel", ModelKey: "img-layered", Capability: "image", Protocol: model.ChannelInterfaceGeminiImage,
+		CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile), BillingMode: "fixed_request", UnitPriceMicrocredits: 100, PriceConfigured: true, Enabled: true,
+	}
+	tier := newSelectionPriceTier("layered-tier", "{}", cm.ModelKey, "fixed_request")
+	tier.ChannelModelID = cm.ID
+	tier.UnitPriceMicrocredits = cm.UnitPriceMicrocredits
+	if err := db.Create(&cm).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&tier).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := CreateTaskRequest{Type: "canvas_image", Prompt: "海报", Input: map[string]any{
+		"mode": "image", "prompt": "海报", "config": map[string]any{"channelId": cm.ChannelID, "model": cm.ModelKey},
+		"capabilityOptions": map[string]any{"layerCount": 4},
+	}}
+	for _, invalid := range []canvasImageLayering{
+		{LayerCount: 3},
+		{LayerCount: 4, LayerDescriptions: []string{"背景", "标题"}},
+		{LayerCount: 4, LayerDescriptions: []string{strings.Repeat("字", 81), "", "", ""}},
+	} {
+		req.Input["layering"] = invalid
+		_, err := svc.CreateTask("user", req)
+		var argErr *modelCapabilityArgumentError
+		if !errors.As(err, &argErr) || argErr.Field != ImageOptionLayerCount {
+			t.Fatalf("layering=%+v err=%v", invalid, err)
+		}
+	}
+	for _, row := range []any{&model.Task{}, &model.BillingOrder{}, &model.CreditLedgerEntry{}} {
+		var count int64
+		if err := db.Model(row).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("invalid input left %d %T, err=%v", count, row, err)
+		}
+	}
+	req.Input["layering"] = canvasImageLayering{LayerCount: 4}
+	task, err := svc.CreateTask("user", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := svc.repo.BillingOrder(task.BillingOrderID)
+	if err != nil || task.Operation != ImageOperationLayeredGeneration || order.Quantity != 4 || order.AmountMicrocredits != 400 {
+		t.Fatalf("operation=%s order=%+v err=%v", task.Operation, order, err)
+	}
+}
 
 func TestLayeredGenerationUsesCanonicalLayeringInput(t *testing.T) {
 	profile := &ImageCapabilityConfig{

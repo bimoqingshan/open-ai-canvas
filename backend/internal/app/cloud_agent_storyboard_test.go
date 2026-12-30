@@ -295,6 +295,31 @@ func TestCloudAgentCreatesAndReadsStructuredStoryboard(t *testing.T) {
 	}
 }
 
+func TestCloudAgentStoryboardStatePreciseBudgetNeverNegative(t *testing.T) {
+	board := map[string]any{"rows": []map[string]any{
+		{"id": "row-1", "shotNumber": 1.0, "plotDescription": strings.Repeat("剧", 16001), "imageGenerationPrompt": strings.Repeat("图", 8000), "dialogue": "开场", "motion": "推镜头"},
+		{"id": "row-2", "shotNumber": 2.0, "plotDescription": "第二镜"},
+	}}
+	state := cloudAgentStoryboardState(board, 0, true)
+	row := creationMaps(state["rows"])[0]
+	if row["id"] != "row-1" || row["shotNumber"] != 1.0 || state["nextOffset"] != 1 || row["plotDescriptionTruncated"] != true || row["imageGenerationPromptTruncated"] != true {
+		t.Fatal("precise read lost row identity, pagination or truncation markers")
+	}
+	total := 0
+	for _, field := range row {
+		if text, ok := field.(string); ok {
+			total += len([]rune(text))
+		}
+	}
+	if total > 24003 || row["dialogue"] != nil || row["motion"] != nil || row["dialogueTruncated"] != true || row["motionTruncated"] != true {
+		t.Fatalf("exhausted text budget still emitted fields, total runes = %d", total)
+	}
+	next := cloudAgentStoryboardState(board, 1, true)
+	if creationMaps(next["rows"])[0]["plotDescription"] != "第二镜" {
+		t.Fatal("next row did not get its own text budget")
+	}
+}
+
 func TestCloudAgentStoryboardEditPreservesRowsAndRenumbers(t *testing.T) {
 	s, canvas := cloudAgentStoryboardFixture(t)
 	initialRows := createCloudAgentStoryboardForTest(t, s, canvas)

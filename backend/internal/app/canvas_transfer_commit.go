@@ -159,12 +159,8 @@ func (s *Service) CommitCanvasTransferImport(userID, id string, teamID ...string
 				}
 			}
 		}
-		used, err := tx.UserStoredFileBytes(userID)
-		if err != nil {
+		if err := s.checkCanvasTransferCapacity(tx, userID, limit); err != nil {
 			return err
-		}
-		if used > limit {
-			return transferError(403, "transfer_quota_exceeded", "账号文件容量不足")
 		}
 		rewritten, err := canvastransfer.Rewrite(snapshot, ids)
 		if err != nil {

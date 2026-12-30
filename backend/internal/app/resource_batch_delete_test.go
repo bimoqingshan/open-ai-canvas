@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +44,17 @@ func TestPurgeAssetsBatchSharedResourcesAndHistory(t *testing.T) {
 		}
 	}
 
-	// 彻底删除不受任务、画布与画布历史引用拦截（产品约定）；
+	if err := svc.PurgeUserAssets("user-1", []string{"first", "second"}); err == nil || !strings.Contains(err.Error(), "batch-task") {
+		t.Fatalf("batch purge with active input = %v", err)
+	}
+	assertCount(&model.Asset{}, 3)
+	assertCount(&model.CanvasSnapshotResource{}, 1)
+	assertCount(&model.ResourceDeletionJob{}, 0)
+	if err := db.Model(&model.Task{}).Where("id = ?", "batch-task").Update("status", model.TaskStatusFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 已结束的任务不再占用素材，个人空间仍允许确认清理画布历史引用；
 	// 但事务后段失败时，素材、版本、表现、历史索引与 Outbox 必须整批回滚。
 	if err := db.Exec("CREATE TRIGGER fail_batch_resource_delete BEFORE DELETE ON resources BEGIN SELECT RAISE(ABORT, 'forced failure'); END;").Error; err != nil {
 		t.Fatal(err)

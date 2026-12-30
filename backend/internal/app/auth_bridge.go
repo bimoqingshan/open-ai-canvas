@@ -6,6 +6,7 @@ import (
 
 	"yingce/backend/internal/auth"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 const SessionCookieName = auth.SessionCookieName
@@ -101,11 +102,8 @@ func (h authHost) BrandName() string {
 	return h.svc.appearanceBrandName()
 }
 
-func (h authHost) EnsureSignupBonus(userID string) error {
-	if h.svc == nil {
-		return nil
-	}
-	return h.svc.ensureSignupBonus(userID)
+func (h authHost) EnsureSignupBonus(repo *repository.Repository, userID string) error {
+	return (&Service{repo: repo}).ensureSignupBonus(userID)
 }
 
 func (h authHost) BindReferral(inviteeID string, code string) {

@@ -206,8 +206,7 @@ func runDeclarativeAgentTask(ctx context.Context, input canvasGenerationInput, a
 			}
 			return parseAgentToolPayload(payload, wire)
 		}
-	}
-	if thinkingWire := textThinkingWire(ctx, input.Config.InterfaceType, true); thinkingWire != "" {
+	} else if thinkingWire := textThinkingWire(ctx, input.Config.InterfaceType, true); thinkingWire != "" {
 		// Gemini generateContent 等插件自定义线格式：请求体由插件映射，宿主只补思考参数。
 		if body := protocolBodyObject(spec.Body); body != nil {
 			applyAgentThinking(body, input, thinkingWire)

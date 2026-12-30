@@ -2,11 +2,60 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"yingce/backend/internal/model"
 )
+
+func TestDramaInboxExplainsFailuresWithoutChangingDiagnostics(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	summary := createBatchStoryboard(t, svc, "镜号,时长,动作\n01,4,在窗边抬手", DramaMediaManual)
+	projectID, episodeID := summary.Project.ID, summary.Episodes[0].ID
+	runDramaTicks(t, svc, projectID, 3)
+	const raw = "分镜脚本解析失败：模型没有返回可解析的 JSON"
+	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("error", raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Model(&model.DramaSegment{}).Where("episode_id = ?", episodeID).
+		Updates(map[string]any{"video_status": model.DramaMediaFailed, "video_error": "HTTP 524 context deadline exceeded"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.DramaSummary("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := map[string]string{}
+	for _, item := range view.Inbox {
+		details[item.Kind] = item.Detail
+	}
+	if !strings.Contains(details["episode_error"], "剧本分镜") || strings.Contains(details["episode_error"], "JSON") || view.Episodes[0].Error != raw {
+		t.Fatalf("script error and raw diagnostic: %q, %q", details["episode_error"], view.Episodes[0].Error)
+	}
+	if !strings.Contains(details["segment_failed"], "超时") || strings.Contains(details["segment_failed"], "524") {
+		t.Fatalf("video error: %q", details["segment_failed"])
+	}
+}
+
+func TestDramaInboxPreservesActionableErrors(t *testing.T) {
+	for _, tc := range []struct{ kind, raw, want string }{
+		{"paused", "作品改编失败：作品圣经解析失败：模型没有返回可解析的 JSON", "作品设定整理"},
+		{"paused", "分集失败：invalid JSON", "分集大纲"},
+		{"prompt", "json: cannot unmarshal", "提示词"},
+		{"cast_failed", "sensitive_words_detected", "调整角色"},
+		{"video", "HTTP 429", "繁忙"},
+		{"video", "HTTP 502 Bad Gateway", "暂时不可用"},
+		{"video", "视频提示词 429 个字符，请手动精简", "请手动精简"},
+		{"video", "结果处理失败（保留原任务，重试不重复生成）：HTTP 503", "不会重复生成"},
+		{"paused", "作品改编失败：" + dramaBillingReviewReason + "HTTP 503", "核对订单"},
+		{"paused", dramaBudgetPauseReason, dramaBudgetPauseReason},
+	} {
+		if got := formatDramaUserError(tc.raw, tc.kind); !strings.Contains(got, tc.want) {
+			t.Errorf("expected %q in %q", tc.want, got)
+		}
+	}
+}
 
 func TestDramaInboxSegmentListLimit(t *testing.T) {
 	cases := []struct{ existing, limit, want int }{

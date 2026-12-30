@@ -17,6 +17,7 @@ import (
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/outbound"
+	"yingce/backend/internal/repository"
 
 	"gorm.io/gorm"
 )
@@ -335,10 +336,12 @@ func (s *Service) finishOAuthLogin(state *model.OAuthState, event *model.LoginLo
 		if err != nil {
 			return nil, err
 		}
-		if err := s.repo.CreateOAuthUser(user, identity); err != nil {
-			return nil, err
-		}
-		if err := s.host.EnsureSignupBonus(user.ID); err != nil {
+		if err := s.repo.Transaction(func(repo *repository.Repository) error {
+			if err := repo.CreateOAuthUser(user, identity); err != nil {
+				return err
+			}
+			return s.host.EnsureSignupBonus(repo, user.ID)
+		}); err != nil {
 			return nil, err
 		}
 	} else {

@@ -17,13 +17,12 @@ func (r *Repository) ChannelModelsForBatchUpdate(ids []string) ([]model.ChannelM
 	if err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("channel_model_id IN ?", ids).Order("channel_model_id, selector_key, id").Find(&tiers).Error; err != nil {
 		return nil, err
 	}
+	grouped, err := groupChannelModelPriceTiers(tiers)
+	if err != nil {
+		return nil, err
+	}
 	for i := range items {
-		for _, tier := range tiers {
-			if tier.ChannelModelID == items[i].ID {
-				tier.Selector = model.DecodeSKUSelector(tier.SelectorJSON)
-				items[i].PriceTiers = append(items[i].PriceTiers, tier)
-			}
-		}
+		items[i].PriceTiers = grouped[items[i].ID]
 	}
 	return items, nil
 }

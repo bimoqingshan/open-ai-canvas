@@ -77,11 +77,11 @@ func retryInvalidDramaPlan(repo *repository.Repository, row *model.DramaProducti
 	return requeueDramaPlan(repo, job, payload, false)
 }
 
-func (r *dramaRun) rejectDramaPlanOutput(job *model.DramaJob, payload dramaPlanPayload, text string, cause error) error {
+func (r *dramaRun) rejectDramaPlanOutput(job *model.DramaJob, payload dramaPlanPayload, task *model.Task, text string, cause error) error {
 	payload.InvalidOutput = truncateRunes(cause.Error(), 400)
 	if production.JSONObjectTruncated(text) {
 		payload.InvalidOutput = "上游模型的分集 JSON 被截断"
-		if r.production.Status == model.DramaStatusRunning && payload.End-payload.Start > 1 {
+		if !isDramaRecoveryTask(task) && r.production.Status == model.DramaStatusRunning && payload.End-payload.Start > 1 {
 			payload.End = payload.Start + (payload.End-payload.Start)/2
 			if err := requeueDramaPlan(r.s.repo, job, payload, true); err != nil {
 				return &dramaSyncDeferred{err: err}

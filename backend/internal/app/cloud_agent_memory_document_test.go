@@ -217,6 +217,27 @@ func TestMemoryUpdateToolAppliesOnceEmitsEventAndCanBeUndone(t *testing.T) {
 	}
 }
 
+func TestMemoryWriteIdempotencyIsScopedToRun(t *testing.T) {
+	s, _, _, _ := creationTestService(t)
+	var priorRevision string
+	for _, runID := range []string{"run-a", "run-b"} {
+		ops := []agentMemoryOperation{{Action: "add", Section: "user", Text: "记住偏好 " + runID}}
+		written, _, err := s.agentMemoryAgentWrite("user", runID, "same-call", ops, "")
+		if err != nil || written.Status != agentMemoryOutcomeApplied || written.RevisionID == priorRevision {
+			t.Fatalf("%s should create a separate revision: %+v err=%v", runID, written, err)
+		}
+		replayed, _, err := s.agentMemoryAgentWrite("user", runID, "same-call", ops, "")
+		if err != nil || replayed.RevisionID != written.RevisionID {
+			t.Fatalf("%s replay returned a different revision: %+v err=%v", runID, replayed, err)
+		}
+		priorRevision = written.RevisionID
+	}
+	view, err := s.AgentMemoryDocument("user")
+	if err != nil || len(view.Entries) != 2 {
+		t.Fatalf("expected one entry per run: %+v err=%v", view, err)
+	}
+}
+
 func TestMemoryReviewModeKeepsAgentChangesPendingUntilApproved(t *testing.T) {
 	s, db, _, _ := creationTestService(t)
 	if sqlDB, err := db.DB(); err == nil {

@@ -147,7 +147,7 @@ func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		task, err := svc.Task(ownerKey, c.Param("id"))
 		if err != nil {
-			fail(c, http.StatusNotFound, err)
+			failService(c, err)
 			return
 		}
 		ok(c, task)

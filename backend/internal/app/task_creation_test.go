@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -383,11 +385,55 @@ func TestResolveSystemChannelModelSelectionRejectsCorruptCapabilityConfig(t *tes
 	if err := db.Model(&model.ChannelModel{}).Where("id = ?", channelModel.ID).Update("capability_config_json", "{").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.resolveSystemChannelModelSelection(testGroupAccess(svc), map[string]any{
+	input := map[string]any{
 		"mode":   "image",
 		"config": map[string]any{"channelId": channel.ID, "model": channelModel.ModelKey},
-	}, "canvas_image", ""); err == nil {
-		t.Fatal("resolveSystemChannelModelSelection() should fail closed for corrupt persisted capability config")
+	}
+	if _, err := svc.resolveSystemChannelModelSelection(testGroupAccess(svc), input, "canvas_image", ""); !isAppErrorStatus(err, http.StatusInternalServerError) {
+		t.Fatalf("selection error for corrupt model config = %v, want 500", err)
+	}
+	if err := svc.ValidateTaskCapability(input); !isAppErrorStatus(err, http.StatusInternalServerError) {
+		t.Fatalf("validation error for corrupt model config = %v, want 500", err)
+	}
+	if _, err := svc.QuoteChannelModel(testGroupUserID(svc), ChannelModelQuoteRequest{ChannelID: channel.ID, ModelKey: channelModel.ModelKey, Intent: ModelRequestIntent{Capability: "image"}}); !isAppErrorStatus(err, http.StatusInternalServerError) {
+		t.Fatalf("quote error for corrupt model config = %v, want 500", err)
+	}
+}
+
+func TestTaskCapabilityDistinguishesUnavailableModelsFromReadFailures(t *testing.T) {
+	svc, db, channel, cm := textVisionFixtureWithDB(t, 2)
+	input := textTaskWithImage(channel.ID, cm.ModelKey)
+	if err := svc.ValidateTaskCapability(input); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", cm.ID).Update("capability_config_json", "{invalid").Error; err != nil {
+		t.Fatal(err)
+	}
+	var syntaxErr *json.SyntaxError
+	if err := svc.ValidateTaskCapability(input); !isAppErrorStatus(err, http.StatusInternalServerError) || !errors.As(err, &syntaxErr) {
+		t.Fatalf("malformed stored text config should retain its cause, got %v", err)
+	}
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", cm.ID).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	access := testGroupAccess(svc)
+	if err := svc.ValidateTaskCapability(input); !isAppErrorStatus(err, http.StatusBadRequest) {
+		t.Fatalf("disabled model = %v, want 400", err)
+	}
+	if _, err := svc.resolveSystemChannelModelSelection(access, input, "canvas_text", "text"); !IsModelError(err) {
+		t.Fatalf("disabled model selection = %v", err)
+	}
+	if err := db.Migrator().DropTable(&model.ChannelModel{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"text", "image", "video"} {
+		input["mode"] = mode
+		if err := svc.ValidateTaskCapability(input); err == nil || isAppErrorStatus(err, http.StatusBadRequest) || IsModelError(err) {
+			t.Fatalf("mode=%s database read failure misclassified: %v", mode, err)
+		}
+	}
+	if _, err := svc.resolveSystemChannelModelSelection(access, input, "canvas_video", "video"); err == nil || IsModelError(err) || isAppErrorStatus(err, http.StatusBadRequest) {
+		t.Fatalf("model read failure misclassified: %v", err)
 	}
 }
 

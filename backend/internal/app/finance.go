@@ -1119,8 +1119,11 @@ func (s *Service) channelModelPriceTierForBilling(channelModel model.ChannelMode
 		for index := range channelModel.PriceTiers {
 			tier := &channelModel.PriceTiers[index]
 			if tier.ID == priceTierID && tier.Enabled && tier.PriceConfigured {
+				selector, err := model.DecodeSKUSelector(tier.SelectorJSON)
+				if err != nil {
+					return nil, fmt.Errorf("解析价格档 %s 的条件：%w", tier.ID, err)
+				}
 				if len(specs) > 0 && specs[0].ImageParameters != nil {
-					selector := model.DecodeSKUSelector(tier.SelectorJSON)
 					if err := validateImageParameterPriceSelector(specs[0].ImageParameters, selector); err != nil {
 						return nil, err
 					}

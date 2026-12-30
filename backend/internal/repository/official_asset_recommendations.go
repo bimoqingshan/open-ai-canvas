@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	ErrOfficialResourceReferenced = errors.New("resource is referenced by official assets")
-	payloadResourceRefRe          = regexp.MustCompile(`resource:([A-Za-z0-9_-]{8,128})`)
+	ErrOfficialResourceReferenced    = errors.New("resource is referenced by official assets")
+	ErrOfficialRecommendationChanged = errors.New("official asset recommendation changed")
+	payloadResourceRefRe             = regexp.MustCompile(`resource:([A-Za-z0-9_-]{8,128})`)
 )
 
 func extractResourceIDsFromPayloadJSON(raw string) []string {
@@ -189,27 +190,25 @@ func (r *Repository) OfficialAssetRecommendationsPage(status string, page, size 
 	err := q.Order("created_at desc, id desc").Offset((page - 1) * size).Limit(size).Find(&rows).Error
 	return rows, total, err
 }
-func (r *Repository) UpdateOfficialAssetRecommendation(id string, fields map[string]any) error {
-	return r.db.Model(&model.OfficialAssetRecommendation{}).Where("id = ?", id).Updates(fields).Error
-}
 
-func (r *Repository) ApproveOfficialAssetRecommendation(id string, official *model.OfficialAsset, fields map[string]any) error {
+func (r *Repository) UpdateOfficialAssetRecommendation(row *model.OfficialAssetRecommendation, fields map[string]any, official *model.OfficialAsset) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(official).Error; err != nil {
-			return err
-		}
-		if err := syncOfficialAssetResourcesTx(tx, official.ID, official.ResourceID, official.CharacterSnapshotJSON); err != nil {
-			return err
-		}
+		// 退回后再提交会回到待审核状态，必须同时匹配读取时的版本。
 		result := tx.Model(&model.OfficialAssetRecommendation{}).
-			Where("id = ? AND status IN ?", id, []model.OfficialAssetRecommendationStatus{model.OfficialAssetRecommendationPending, model.OfficialAssetRecommendationChangesRequested}).
+			Where("id = ? AND status = ? AND updated_at = ?", row.ID, row.Status, row.UpdatedAt).
 			Updates(fields)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			return gorm.ErrRecordNotFound
+			return ErrOfficialRecommendationChanged
 		}
-		return nil
+		if official == nil {
+			return nil
+		}
+		if err := tx.Create(official).Error; err != nil {
+			return err
+		}
+		return syncOfficialAssetResourcesTx(tx, official.ID, official.ResourceID, official.CharacterSnapshotJSON)
 	})
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 
 	"gorm.io/gorm"
 )
@@ -110,8 +112,8 @@ func (s *Service) UpdateCreditPolicy(actor *model.User, policy CreditPolicy) (Cr
 }
 
 func (s *Service) ensureSignupBonus(userID string) error {
-	enabled, err := s.FeatureEnabled(FeatureCredits)
-	if err != nil || !enabled {
+	_, features, err := platform.LoadFeatureAvailability(context.Background(), s.repo)
+	if err != nil || !features.CreditsEnabled {
 		return err
 	}
 	policy, err := s.creditPolicy()

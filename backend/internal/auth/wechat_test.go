@@ -212,7 +212,15 @@ func TestWechatRegistrationRequiresVerificationAndRollsBackIdentityConflicts(t *
 	if err := db.Delete(&model.UserIdentity{}, "id = ?", "conflict").Error; err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.CompleteWechatRegistration(pending.RegistrationToken, RegisterRequest{AcceptedTerms: true, Email: "creator@example.com", EmailCode: delivered})
+	req := RegisterRequest{AcceptedTerms: true, Email: "creator@example.com", EmailCode: delivered}
+	bonusHost := &signupBonusSpyHost{Host: s.host, err: errors.New("signup bonus unavailable")}
+	s.host = bonusHost
+	if _, err := s.CompleteWechatRegistration(pending.RegistrationToken, req); !errors.Is(err, bonusHost.err) {
+		t.Fatalf("expected bonus failure, got %v", err)
+	}
+	// 同一份微信注册凭据和邮箱验证码应可重试。
+	bonusHost.err = nil
+	result, err := s.CompleteWechatRegistration(pending.RegistrationToken, req)
 	if err != nil {
 		t.Fatal(err)
 	}

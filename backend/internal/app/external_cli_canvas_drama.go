@@ -224,6 +224,21 @@ func (s *Service) ExternalCLIAddCanvasNode(user *model.User, canvasID string, in
 	}, nil
 }
 
+func setExternalCanvasPrompt(nodeType string, meta map[string]any, prompt string) {
+	meta["prompt"] = prompt
+	descriptor, ok := canvasCapabilityRegistry.Resolve(nodeType)
+	if !ok || descriptor.GenerationMode == "" {
+		return
+	}
+	meta["composerContent"] = prompt
+	// 网页优先读已有的生成合同。旧节点只用扁平参数，新建空合同会遮住这些参数。
+	if spec, ok := meta["generationSpec"].(map[string]any); ok {
+		spec = maps.Clone(spec)
+		spec["prompt"] = prompt
+		meta["generationSpec"] = spec
+	}
+}
+
 func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string, nodeID string, req ExternalCLIUpdateCanvasNodeRequest) (*ExternalCLICanvasMutationResult, error) {
 	if user == nil {
 		return nil, Unauthorized("请先登录")
@@ -291,7 +306,7 @@ func (s *Service) ExternalCLIUpdateCanvasNode(user *model.User, canvasID string,
 		meta["content"] = *req.Content
 	}
 	if req.Prompt != nil {
-		meta["prompt"] = *req.Prompt
+		setExternalCanvasPrompt(stringValue(updated["type"]), meta, *req.Prompt)
 	}
 	if req.ResourceID != nil {
 		resID := strings.TrimSpace(*req.ResourceID)
@@ -569,7 +584,7 @@ func (s *Service) buildExternalCanvasNodeWithResources(userID string, input Exte
 		meta["content"] = input.Content
 	}
 	if strings.TrimSpace(input.Prompt) != "" {
-		meta["prompt"] = input.Prompt
+		setExternalCanvasPrompt(nodeType, meta, input.Prompt)
 	}
 	if resID := strings.TrimSpace(input.ResourceID); resID != "" {
 		if err := s.attachCanvasResourceMetadataWithPreloaded(userID, nodeType, resID, meta, preloadedResources); err != nil {

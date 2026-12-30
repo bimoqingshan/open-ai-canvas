@@ -437,6 +437,33 @@ paths:
           description: 未登录
         "400":
           description: 分页参数无效
+  /admin/model-group-order:
+    get:
+      tags: [admin]
+      summary: 读取模型一级目录排序
+      responses:
+        "200": { description: data.order 为目录名称数组，尚未设置时返回空数组 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { description: 排序配置损坏或读取失败 }
+    put:
+      tags: [admin]
+      summary: 保存模型一级目录排序并记录审计
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                order: { type: array, maxItems: 200, items: { type: string, maxLength: 160 } }
+      responses:
+        "200": { description: data.order 为清理空名称并去重后的目录顺序 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { description: 现有排序配置损坏，拒绝覆盖 }
+        "500": { description: 排序读取或写入失败，或审计写入失败 }
   /admin/api-logs:
     get:
       tags: [admin]
@@ -610,6 +637,29 @@ paths:
         "200": { description: 业务信封的 data.deleted 为 true }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/settings:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    patch:
+      tags: [dramas]
+      summary: 更新作品制作设置或预算
+      description: 保存完整设置时校验备用模型的可用性和视频画幅、续接能力。重新保存可修复损坏的设置，已暂停的作品须手动继续。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                settings: { $ref: "#/components/schemas/CreateDramaSettingsPreset/properties/settings" }
+                budgetMicrocredits: { type: integer, format: int64, minimum: 0 }
+                expectedRevision: { type: integer, format: int64 }
+      responses:
+        "200": { description: 业务信封的 data 返回最新制作摘要 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: 作品设置版本发生变化，请重新读取后再保存 }
   /dramas/{id}/retry-failed:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
@@ -629,10 +679,44 @@ paths:
       tags: [dramas]
       summary: 按类别重试全剧失败参考图或分镜视频
       responses: *dramaRetryResponses
-  /dramas/{id}/jobs/{jobId}/cancel:
-    parameters:
+  /dramas/{id}/jobs/{jobId}:
+    parameters: &dramaJobParameters
       - { in: path, name: id, required: true, schema: { type: string } }
       - { in: path, name: jobId, required: true, schema: { type: string } }
+    get:
+      tags: [dramas]
+      summary: 查看作业、历史请求与可用的恢复操作
+      description: 仅符合条件的失败作业返回 recovery，包含 action、sourceTaskId、modelLabel、预计冻结的微积分 reservedMicrocredits 和 token。查看详情不发起模型调用。
+      responses:
+        "200": { description: 业务信封的 data 包含 job、target、attempts 和可选的 recovery }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/jobs/{jobId}/recover:
+    parameters: *dramaJobParameters
+    post:
+      tags: [dramas]
+      summary: 确认可能再次扣费并整理原输出或重绘参考图
+      description: 仅处理当前作业，保留请求历史和作品暂停状态。确认前须向用户展示详情返回的模型和计费提示。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, sourceTaskId, token, confirmCharge]
+              properties:
+                action: { type: string, enum: [repair_json, redraw_image] }
+                sourceTaskId: { type: string, minLength: 1 }
+                token: { type: string, minLength: 1, description: 来自本次作业详情的确认标识 }
+                confirmCharge: { type: boolean, enum: [true] }
+      responses:
+        "200": { description: 业务信封的 data 为已提交新请求的作业 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: 作业、源结果或模型选择已变化，须刷新详情并重新确认 }
+  /dramas/{id}/jobs/{jobId}/cancel:
+    parameters: *dramaJobParameters
     post:
       tags: [dramas]
       summary: 撤出排队中的作业
@@ -642,6 +726,37 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: 作业已离开队列，reason 为 drama_job_not_cancelable }
+  /dramas/{id}/chapters/{chapterId}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: chapterId, required: true, schema: { type: string } }
+    get:
+      tags: [dramas]
+      summary: 读取短剧单章原文
+      responses:
+        "200": { description: data.chapter 包含标题、原文 sourceText 和版本时间 updatedAt }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [dramas]
+      summary: 修改短剧章节标题或原文
+      description: 传入读取时的 updatedAt 可避免覆盖其他修改。Agent 更新章节必须携带版本。修改原文不会自动重写已生成的剧本。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                text: { type: string, minLength: 1 }
+                expectedUpdatedAt: { type: string, format: date-time, description: 保留原时间精度 }
+      responses:
+        "200": { description: data.chapter 为修改后的章节，包含新的 updatedAt }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: 章节版本已变化，请重新读取并核对修改 }
   /dramas/{id}/episodes/{episodeId}/approve:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
@@ -1055,6 +1170,22 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [dramas]
+      summary: 删除角色造型
+      description: 删除镜头中的造型引用，将剧情段中的造型引用替换为主角色。如果命中的引用数据损坏，则整个删除操作回滚，包括视频过期标记和成片状态变更。
+      parameters:
+        - in: query
+          name: restyleSegments
+          description: 同时将受影响的已生成视频标记为过期
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: 已删除造型，data.affectedSegments 返回按请求标记过期的剧情段数量
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /admin/ecommerce/skills/install:
     post:
       tags: [admin]
@@ -1256,6 +1387,7 @@ paths:
     post:
       tags: [ecommerce-agent]
       summary: 同步生成整套商品图片与可编辑画布
+      description: 实际生成会在商品分析和预扣积分前检查存储配额。按幂等键回放已有结果不需要新增存储空间。
       requestBody:
         {
           required: true,
@@ -1271,11 +1403,17 @@ paths:
       responses:
         "200": { description: data 含 task、pages、posterCanvas }
         "402": { $ref: "#/components/responses/Error" }
+        "403":
+          description: 配额不足时 code=40301，文件容量已满返回 storage_capacity_exceeded，其他存储配额不足返回 quota_exceeded。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /agent/generate/stream:
     post:
       tags: [ecommerce-agent]
       summary: 逐页流式生成，data 行包含 event 字段
-      description: 事件为 workflow_started、node_finished、iteration_completed、message、PING。断开连接取消上游，已成功页按实际页数结算。
+      description: 事件为 workflow_started、node_finished、iteration_completed、message、PING。流开启后存储预检失败时发送 message，data.done 与 data.error 均为 true，data.code 为 STORAGE_CAPACITY_EXCEEDED 或 QUOTA_EXCEEDED。断开连接取消上游，已成功页按实际页数结算。
       requestBody:
         {
           required: true,
@@ -2727,6 +2865,20 @@ paths:
           description: 未登录
         "404":
           description: 画布不存在或不属于当前用户
+  /canvas-projects/{id}/share:
+    get:
+      tags: [canvas]
+      summary: 查询本人画布的分享状态
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: data.share.enabled 表示分享是否有效。未开启、已关闭或已过期时返回 false。
+        "401": { $ref: "#/components/responses/Error" }
+        "404":
+          description: 画布不存在或不属于当前用户
+        "500":
+          description: 无法读取画布或分享状态
   /canvas-projects/{id}/sync-status:
     servers: *workspaceContentServers
     parameters:
@@ -4061,6 +4213,8 @@ paths:
           description: fromStart 不是布尔值，或 sinceSeq、eventLimit 不是整数或超出范围
         "404":
           description: 轮次不存在或不属于当前用户
+        "500":
+          description: 读取事件页失败，不返回缺少该页的成功结果
   /agent/runs/{id}/messages:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
@@ -5995,6 +6149,7 @@ paths:
     post:
       tags: [tasks]
       summary: 创建生成任务
+      description: 对 storageKey 以 resource 前缀引用的站内参考素材，服务端校验当前空间的可读性和就绪状态，按资源记录校正大小、时长与已知宽高后再校验能力和计费。图片张数须为能力范围内的正整数。分层生成可省略图层描述自动规划，指定描述时须与层数一致且每层最多 80 个字符。预扣前校验层数与显式计费选项是否一致。
       requestBody:
         required: true
         content:
@@ -6015,7 +6170,10 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
       responses:
         "200": { description: 任务原有字段和可选 billing。仅返回当前绑定且任务与空间归属匹配的订单摘要，结算后才有 chargedMicrocredits。 }
-        "404": { $ref: "#/components/responses/Error" }
+        "404":
+          description: 任务不存在或不属于当前空间
+        "500":
+          description: 无法读取任务详情，不能据此判定任务已失效
   /tasks/{id}/recover-media:
     post:
       tags: [tasks]
@@ -6065,7 +6223,7 @@ paths:
     post:
       tags: [assets]
       summary: 批量彻底删除当前用户素材
-      description: 顶层 JSON 数组，整批属于当前空间。个人空间保留现有强制删除语义；团队空间仅所有者可清理已归档、未被使用的素材。有引用不删除整批。
+      description: 顶层 JSON 数组，整批属于当前空间。团队空间仅所有者可清理素材。任务成功、失败或取消后，其历史输入和产物不再阻止删除。其余状态的任务仍占用素材，任一素材受保护时整批不删除。
       requestBody:
         required: true
         content:
@@ -6101,6 +6259,8 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
   /assets/{id}:
@@ -6113,13 +6273,17 @@ paths:
     delete:
       tags: [assets]
       summary: 彻底删除当前用户素材
-      description: 个人空间执行强制删除。团队空间需要所有者权限，已归档且没有引用才可清理。
+      description: 个人空间执行彻底删除。团队空间需要所有者权限并检查业务引用。任务成功、失败或取消后，其历史输入和产物不再阻止删除。仍被其他状态的任务占用时拒绝删除。
       responses:
         "200":
           $ref: "#/components/responses/Envelope"
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
   /creation-conversations:
     servers: *workspaceContentServers
@@ -6857,6 +7021,16 @@ components:
         available: { type: boolean }
         unavailableReason: { type: string }
         mediaUrl: { type: string, description: 仅 available=true 提供的同源管理员媒体路径，不包含外部 URL 或访问凭据 }
+    DramaFallbackModelChoice:
+      type: object
+      additionalProperties: false
+      description: 使用 logicalModelId 或完整的 channelId 和 modelKey，空对象表示未指定。
+      properties:
+        logicalModelId: { type: string }
+        channelId: { type: string }
+        modelKey: { type: string }
+        label: { type: string }
+        priceLabel: { type: string }
     CreateDramaSettingsPreset:
       type: object
       additionalProperties: false
@@ -6882,6 +7056,14 @@ components:
             videoConcurrency: { type: integer, minimum: 0, maximum: 16 }
             mediaRetries: { type: integer, minimum: 1, maximum: 5, default: 3 }
             autoFallbackModel: { type: boolean, default: false, description: 开启文字任务瞬时故障重试和连续两次故障后的同能力备用模型切换，沿用重试上限 }
+            fallbackModels:
+              type: object
+              additionalProperties: false
+              description: 每类优先使用的备用模型。自动切换仍受开关、请求能力和原报价限制。手动重绘按确认时的报价执行。
+              properties:
+                text: { $ref: "#/components/schemas/DramaFallbackModelChoice" }
+                image: { $ref: "#/components/schemas/DramaFallbackModelChoice" }
+                video: { $ref: "#/components/schemas/DramaFallbackModelChoice" }
             strictCastReferences: { type: boolean, default: false, description: 主角本体参考图失败时暂停引用该角色的剧情段 }
             keyframeFirst: { type: boolean, default: false, description: 支持图生视频且无需续接时先生成首帧图，单独计费 }
             confirmBatch: { type: boolean, default: false }

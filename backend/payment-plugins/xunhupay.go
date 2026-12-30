@@ -138,18 +138,14 @@ func (p *XunHuPayProvider) QueryOrder(ctx context.Context, config Config, reques
 	if err != nil {
 		return Result{}, err
 	}
-	return xunhupayResult(request.MerchantOrderNo, order), nil
+	return xunhupayResult(request.MerchantOrderNo, order)
 }
 
 func (p *XunHuPayProvider) CloseOrder(ctx context.Context, config Config, request CloseRequest) (Result, error) {
-	if err := p.ValidateConfig(config); err != nil {
-		return Result{}, err
-	}
-	order, err := p.query(ctx, config, request.MerchantOrderNo)
+	result, err := p.QueryOrder(ctx, config, QueryRequest{MerchantOrderNo: request.MerchantOrderNo})
 	if err != nil {
 		return Result{}, err
 	}
-	result := xunhupayResult(request.MerchantOrderNo, order)
 	if result.Paid {
 		return result, nil
 	}
@@ -343,19 +339,23 @@ type xunhupayOrderData struct {
 	PaidDate      string `json:"paid_date"`
 }
 
-func xunhupayResult(merchantOrderNo string, order xunhupayOrderData) Result {
-	amount, _ := parseYuanToFen(firstNonEmpty(order.TotalFee, order.TotalAmount))
+func xunhupayResult(merchantOrderNo string, order xunhupayOrderData) (Result, error) {
 	status := strings.TrimSpace(order.Status)
+	paid, closed := status == "OD", status == "CD"
+	amount, err := parseYuanToFen(firstNonEmpty(order.TotalFee, order.TotalAmount))
+	if (paid || closed) && (err != nil || amount <= 0) {
+		return Result{}, &ProviderError{Code: "xunhupay_amount_invalid", Message: "虎皮椒订单金额无效或缺失"}
+	}
 	return Result{
 		MerchantOrderNo: firstNonEmpty(order.OutTradeOrder, merchantOrderNo),
 		ProviderTradeNo: firstNonEmpty(order.TransactionID, order.OpenOrderID),
 		ProviderStatus:  status,
 		AmountFen:       amount,
 		Currency:        "CNY",
-		Paid:            status == "OD",
-		Closed:          status == "CD",
+		Paid:            paid,
+		Closed:          closed,
 		PaidAt:          parseXunHuPayTime(order.PaidDate),
-	}
+	}, nil
 }
 
 func xunhupayGatewayOrigin(config Config) (string, error) {

@@ -80,6 +80,52 @@ func TestUploadReservationConcurrentAdmission(t *testing.T) {
 	}
 }
 
+func TestUploadReservationReplaySharesConcurrentLimitAtFullCapacity(t *testing.T) {
+	db, first, second := uploadReservationTestDB(t)
+	key := "ready"
+	if err := db.Create(&model.Resource{ID: "existing", UserID: "user", UploadKey: &key, ObjectKey: "file", Size: 7, Status: model.ResourceStatusReady}).Error; err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	if err := first.ReserveDailyUpload("user", day, 7, 7); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for i, repo := range []*Repository{first, second} {
+		go func() {
+			<-start
+			reservation := &model.UploadReservation{ID: fmt.Sprint(i), UserID: "user", Size: 7, ExpiresAt: time.Now().Add(time.Hour)}
+			results <- repo.ReserveUploadSessionWithCommunityQuota(reservation, 7, 7, 1, 0, &key)
+		}()
+	}
+	close(start)
+	ok, denied := <-results, <-results
+	if ok != nil {
+		ok, denied = denied, ok
+	}
+	if ok != nil || !errors.Is(denied, ErrUploadSessionLimit) {
+		t.Fatalf("want one replay and one concurrency denial, got %v and %v", ok, denied)
+	}
+	var replay model.UploadReservation
+	if err := db.First(&replay).Error; err != nil || replay.Size != 0 {
+		t.Fatalf("expected zero-byte replay, got %+v err=%v", replay, err)
+	}
+	replacement := &model.Resource{ID: "replacement", UserID: "user", ObjectKey: "other", Size: 7, Status: model.ResourceStatusReady}
+	if err := first.SaveResourceWithinStorageLimit(replacement, 100, 100, replay.ID); !errors.Is(err, ErrUploadReservationExpired) {
+		t.Fatalf("replay cannot publish new bytes: %v", err)
+	}
+	if err := second.ReleaseUploadSession("user", replay.ID); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := first.DailyUploadBytes("user", day); err != nil || used != 7 {
+		t.Fatalf("ready bytes after releasing replay=%d err=%v", used, err)
+	}
+	if err := first.ReserveUploadSession(&model.UploadReservation{ID: "new", UserID: "user", Size: 1, ExpiresAt: time.Now().Add(time.Hour)}, 100, 7, 1); !errors.Is(err, ErrUploadStorageLimit) {
+		t.Fatalf("new resource must still enforce storage limit: %v", err)
+	}
+}
+
 func TestUploadReservationAtomicCapacityCommit(t *testing.T) {
 	db, first, second := uploadReservationTestDB(t)
 	start := make(chan struct{})
@@ -115,19 +161,23 @@ func TestUploadReservationAtomicCapacityCommit(t *testing.T) {
 
 func TestUploadReservationCommitAndExpiry(t *testing.T) {
 	db, r, peer := uploadReservationTestDB(t)
-	old := model.UploadReservation{ID: "old", UserID: "user", Size: 60, Day: "2026-10-04", ExpiresAt: time.Now().Add(-time.Hour)}
+	now := time.Now()
+	old := model.UploadReservation{ID: "old", UserID: "user", Size: 60, Day: now.UTC().AddDate(0, 0, -1).Format("2006-01-02"), ExpiresAt: now.Add(-time.Hour).In(time.FixedZone("UTC+14", 14*3600))}
 	if err := db.Create(&old).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ReserveDailyUpload("user", old.Day, 60, 1000); err != nil {
 		t.Fatal(err)
 	}
-	lease := model.UploadReservation{ID: "new", UserID: "user", Size: 60, Day: "2026-10-05", ExpiresAt: time.Now().Add(time.Hour)}
+	lease := model.UploadReservation{ID: "new", UserID: "user", Size: 60, ExpiresAt: now.Add(time.Hour).In(time.FixedZone("UTC-12", -12*3600))}
 	if err := peer.ReserveUploadSession(&lease, 1000, 100, 1); err != nil {
 		t.Fatal(err)
 	}
 	if used, _ := r.DailyUploadBytes("user", old.Day); used != 0 {
 		t.Fatalf("expired previous-day bytes=%d", used)
+	}
+	if err := r.ReserveUploadSession(&model.UploadReservation{ID: "extra", UserID: "user", Size: 1, ExpiresAt: now.Add(time.Hour)}, 1000, 100, 1); !errors.Is(err, ErrUploadSessionLimit) {
+		t.Fatalf("active reservation in a different timezone must still count: %v", err)
 	}
 	if err := r.ReleaseUploadSession("other", lease.ID); err != nil {
 		t.Fatal(err)

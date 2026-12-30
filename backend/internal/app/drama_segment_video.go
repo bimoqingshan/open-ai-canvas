@@ -104,6 +104,9 @@ func dramaVideoWaitReason(settings DramaSettings, p *model.DramaProduction, e *m
 		return "等待本段视频提示词撰写完成"
 	}
 	if extractPending {
+		if p.Status == model.DramaStatusPaused {
+			return "等待本集新增设定补全，尚未派发的补全作业需点“继续制作”后启动"
+		}
 		return "等待补全后出现角色、道具或场景的外貌"
 	}
 	if settings.StrictCastReferences {
@@ -111,10 +114,7 @@ func dramaVideoWaitReason(settings DramaSettings, p *model.DramaProduction, e *m
 			return "等待主角参考图就绪：" + strings.Join(names, "、")
 		}
 	}
-	// 未生成的参考图在自动生图或已放行、且已有外貌依据时会被调度排队，同样要等。
-	// 没有外貌的后出现设定不会自动生图，不能一直卡住出片。
-	requested := p.Status == model.DramaStatusRunning && (settings.MediaMode != DramaMediaManual || p.AssetsReleased)
-	if names := dramaReferencesInProgress(segments[index].SegmentIndex, shots, lookup, requested); len(names) > 0 {
+	if names := dramaReferencesInProgress(segments[index].SegmentIndex, shots, lookup, settings, p); len(names) > 0 {
 		return "等待参考图生成：" + strings.Join(names, "、")
 	}
 	return ""
@@ -122,8 +122,7 @@ func dramaVideoWaitReason(settings DramaSettings, p *model.DramaProduction, e *m
 
 // dramaReferencesInProgress 返回本段引用、仍在生成的参考图名称。等它们能提升角色一致性；
 // 失败、锁定或从未请求的参考图不再等待，提交时改用文字设定（见 prepareDramaSegment）。
-// 造型行与本体一样参与等待；草稿/空状态在已放行自动排队时也算“进行中”，避免出片只带文字外观。
-func dramaReferencesInProgress(segmentIndex int, shots []model.DramaShot, lookup func(string) (model.DramaCast, bool), unrequestedQueued bool) []string {
+func dramaReferencesInProgress(segmentIndex int, shots []model.DramaShot, lookup func(string) (model.DramaCast, bool), settings DramaSettings, p *model.DramaProduction) []string {
 	names := []string{}
 	seen := map[string]bool{}
 	for _, shot := range shots {
@@ -136,15 +135,15 @@ func dramaReferencesInProgress(segmentIndex int, shots []model.DramaShot, lookup
 				continue
 			}
 			seen[id] = true
-			hasBrief := dramaCastHasImageBrief(cast)
-			pending := hasBrief && (cast.ImageStatus == model.DramaMediaQueued || cast.ImageStatus == model.DramaMediaRunning ||
-				((cast.ImageStatus == "" || cast.ImageStatus == model.DramaMediaDraft) && unrequestedQueued))
-			if !pending {
+			if !dramaCastImageRequested(cast, settings, p) && !(cast.ImageStatus == model.DramaMediaRunning && dramaCastHasImageBrief(cast)) {
 				continue
 			}
 			name := cast.Name
 			if cast.ParentID != "" && strings.TrimSpace(cast.LookName) != "" {
 				name = cast.Name + "·" + cast.LookName
+			}
+			if p.Status == model.DramaStatusPaused && cast.ImageStatus == model.DramaMediaQueued {
+				name += "（排队已暂停，点“继续制作”后启动）"
 			}
 			names = append(names, name)
 		}
@@ -823,25 +822,20 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 			return err
 		}
 	}
-	if !current {
-		// 过期成片保留在版本历史。只有新版本尚未生成或排队时才允许展示为旧片。
-		if segment.VideoResourceID == "" && (segment.VideoStatus == "" || segment.VideoStatus == model.DramaMediaStale) {
-			_, err := r.s.repo.UpdateDramaSegmentRevision(segment.ID, segment.Revision, map[string]any{
-				"video_resource_id": resourceID, "video_seconds": seconds,
-				"video_content_duration_ms": payload.ContentDurationMs, "video_status": model.DramaMediaStale,
-				"video_error": "", "tail_frame_resource_id": "",
-			})
-			return err
-		}
-		return nil
-	}
-	if !sameOutput {
+	if current && !sameOutput {
 		// Persist the paid output before local post-processing. Retrying only reopens this task's result.
 		// 换成新视频时清掉旧尾帧，旧尾帧不能当作新视频的最后一帧。
-		if _, err := r.s.repo.UpdateDramaSegmentRevision(segment.ID, payload.Revision, map[string]any{"video_resource_id": resourceID, "video_seconds": seconds, "video_content_duration_ms": payload.ContentDurationMs, "tail_frame_resource_id": ""}); err != nil {
+		applied, err := r.s.repo.UpdateDramaSegmentVideoIfCurrent(*segment, map[string]any{"video_resource_id": resourceID, "video_seconds": seconds, "video_content_duration_ms": payload.ContentDurationMs, "tail_frame_resource_id": ""})
+		if err != nil {
 			return err
 		}
+		if !applied {
+			return r.reconcileSegmentVideo(segment, resourceID, payload, seconds)
+		}
 		segment.VideoResourceID, segment.VideoContentDurationMs, segment.TailFrameResourceID = resourceID, payload.ContentDurationMs, ""
+	}
+	if !current {
+		return r.markStaleSegmentVideo(segment, resourceID, payload, seconds)
 	}
 	if segment.TailFrameResourceID == "" {
 		tailKey := dramaTailSourceKey(resourceID, payload.ContentDurationMs)
@@ -867,7 +861,10 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 		} else if err != nil {
 			return err
 		}
-		if segment.Revision != payload.Revision || segment.VideoResourceID != resourceID || segment.VideoContentDurationMs != payload.ContentDurationMs {
+		if segment.Revision != payload.Revision {
+			return r.markStaleSegmentVideo(segment, resourceID, payload, seconds)
+		}
+		if segment.VideoResourceID != resourceID || segment.VideoContentDurationMs != payload.ContentDurationMs {
 			return nil
 		}
 		if segment.TailFrameResourceID == "" {
@@ -877,7 +874,43 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 			return &dramaSyncDeferred{err: &dramaPendingTail{resourceID: resourceID}}
 		}
 	}
-	_, err = r.s.repo.UpdateDramaSegmentRevision(segment.ID, payload.Revision, map[string]any{"video_status": model.DramaMediaReady, "video_error": ""})
+	applied, err := r.s.repo.UpdateDramaSegmentVideoIfCurrent(*segment, map[string]any{"video_status": model.DramaMediaReady, "video_error": ""})
+	if err == nil && !applied {
+		return r.reconcileSegmentVideo(segment, resourceID, payload, seconds)
+	}
+	return err
+}
+
+// 读写之间发生编辑时，已付费视频仍可作为旧版本查看。绝不能把冲突结果继续当作尾帧来源。
+func (r *dramaRun) reconcileSegmentVideo(source *model.DramaSegment, resourceID string, payload dramaRevisionPayload, seconds int) error {
+	current, err := r.s.repo.DramaSegment(r.project.ID, source.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &dramaSyncDeferred{err: err}
+	}
+	if current.Revision != payload.Revision {
+		return r.markStaleSegmentVideo(current, resourceID, payload, seconds)
+	}
+	if current.VideoResourceID != source.VideoResourceID || current.VideoStatus != source.VideoStatus || current.VideoContentDurationMs != source.VideoContentDurationMs {
+		return nil
+	}
+	return &dramaSyncDeferred{err: errors.New("剧情段视频回写未生效，稍后重试")}
+}
+
+func (r *dramaRun) markStaleSegmentVideo(segment *model.DramaSegment, resourceID string, payload dramaRevisionPayload, seconds int) error {
+	if segment.VideoResourceID != "" || (segment.VideoStatus != "" && segment.VideoStatus != model.DramaMediaStale) {
+		return nil
+	}
+	applied, err := r.s.repo.UpdateDramaSegmentVideoIfCurrent(*segment, map[string]any{
+		"video_resource_id": resourceID, "video_seconds": seconds,
+		"video_content_duration_ms": payload.ContentDurationMs, "video_status": model.DramaMediaStale,
+		"video_error": "", "tail_frame_resource_id": "",
+	})
+	if err == nil && !applied {
+		return &dramaSyncDeferred{err: errors.New("剧情段再次变化，稍后重新核对视频结果")}
+	}
 	return err
 }
 

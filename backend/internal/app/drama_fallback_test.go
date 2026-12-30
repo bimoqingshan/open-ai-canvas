@@ -56,9 +56,19 @@ func TestDramaFallbackKeepsVideoRequestAndContinuity(t *testing.T) {
 	textOnly := dramaVideoFixture()
 	textOnly.Operations, textOnly.DefaultOperation = []string{"text_to_video"}, "text_to_video"
 	add("text-only", textOnly)
+	run.settings.FallbackModels.Video = DramaModelChoice{ChannelID: "channel", ModelKey: "horizontal"}
+	if err := s.validateDramaModelOverrides("user", run.settings); err == nil {
+		t.Fatal("cannot save a horizontal-only video fallback for a portrait work")
+	}
 	check("primary")
 	add("alternate", dramaVideoFixture())
 	check("alternate")
+	add("preferred", dramaVideoFixture())
+	run.settings.FallbackModels.Video.ModelKey = "preferred"
+	if err := s.validateDramaModelOverrides("user", run.settings); err != nil {
+		t.Fatal(err)
+	}
+	check("preferred")
 }
 
 func TestDramaFallbackUsesPricedPermittedChoiceAfterTwoFailures(t *testing.T) {
@@ -119,8 +129,81 @@ func TestDramaFallbackUsesPricedPermittedChoiceAfterTwoFailures(t *testing.T) {
 	check(primary.ModelKey)
 	run.settings.AutoFallbackModel = true
 	check("alternate")
+	for _, key := range []string{"expensive", "disabled", "missing", primary.ModelKey} {
+		run.settings.FallbackModels.Text = DramaModelChoice{ChannelID: "channel", ModelKey: key}
+		if (key == "disabled" || key == "missing") && s.validateDramaModelOverrides("user", run.settings) == nil {
+			t.Fatalf("saved an unavailable model %q", key)
+		}
+		check("alternate")
+	}
+	addChoice("preferred", 95, true)
+	s.invalidateSystemCatalog()
+	run.settings.FallbackModels.Text.ModelKey = "preferred"
+	run.settings.AutoFallbackModel = false
+	check(primary.ModelKey)
+	run.settings.AutoFallbackModel = true
+	check("preferred")
 	if err := db.Model(&model.ApiCallLog{}).Where("id = ?", "two").Updates(map[string]any{"status_code": 400, "error_code": "content_policy"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(primary.ModelKey)
+}
+
+func TestDramaFallbackPreferredRedrawRequiresFreshConfirmation(t *testing.T) {
+	s, db, job, _ := dramaRecoveryFixture(t, model.DramaJobCastImage)
+	previous := dramaRecoveryConfirmation(t, s, job, dramaRedrawImage)
+	var candidate model.ChannelModel
+	if err := db.First(&candidate, "id = ?", "img").Error; err != nil {
+		t.Fatal(err)
+	}
+	candidate.ID, candidate.ModelKey, candidate.DisplayName = "selected-image", "selected-image", "指定画师"
+	if err := db.Create(&candidate).Error; err != nil {
+		t.Fatal(err)
+	}
+	tier := model.ChannelModelPriceTier{ID: "selected-price", ChannelModelID: candidate.ID, SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "fixed_request", UnitPriceMicrocredits: 75, PriceConfigured: true, Enabled: true}
+	if err := db.Create(&tier).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateSystemCatalog()
+	_, row, err := s.dramaForUser("user", job.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := parseDramaSettings(row.SettingsJSON)
+	settings.AutoFallbackModel = false
+	settings.FallbackModels.Image = DramaModelChoice{ChannelID: candidate.ChannelID, ModelKey: candidate.ModelKey}
+	if err := s.repo.UpdateDramaProduction(job.ProjectID, map[string]any{"settings_json": encodeDramaSettings(settings)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecoverDramaJob("user", job.ProjectID, job.ID, previous); err == nil {
+		t.Fatal("an earlier confirmation must not authorize a different model")
+	}
+	current := dramaRecoveryConfirmation(t, s, job, dramaRedrawImage)
+	submitted, err := s.RecoverDramaJob("user", job.ProjectID, job.ID, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task model.Task
+	if err := db.First(&task, "id = ?", submitted.TaskID).Error; err != nil || task.Model != candidate.ModelKey {
+		t.Fatalf("redraw used %q instead of the preferred model: %v", task.Model, err)
+	}
+}
+
+func TestDramaFallbackSettingsReferences(t *testing.T) {
+	for _, bad := range []DramaModelChoice{{ChannelID: "only"}, {ModelKey: "only"}, {LogicalModelID: "logical", ChannelID: "channel", ModelKey: "model"}} {
+		if err := (DramaSettings{FallbackModels: DramaFallbackModels{Image: bad}}).validateBatchOptions(); err == nil {
+			t.Fatalf("accepted malformed choice %+v", bad)
+		}
+	}
+	cfg := DramaSettings{FallbackModels: DramaFallbackModels{Text: DramaModelChoice{LogicalModelID: "story"}, Image: DramaModelChoice{ChannelID: "channel", ModelKey: "image"}}}
+	if err := cfg.validateBatchOptions(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseDramaSettings(string(raw)).FallbackModels; got != cfg.FallbackModels {
+		t.Fatalf("lost fallback choices %+v", got)
+	}
 }

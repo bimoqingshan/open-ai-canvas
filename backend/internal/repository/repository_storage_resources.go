@@ -165,12 +165,8 @@ func (r *Repository) UserPendingUploadReservationBytes(userID string) (int64, er
 	if strings.TrimSpace(userID) == "" || !hasTableCached(r.db, &model.UploadReservation{}) {
 		return 0, nil
 	}
-	var pending int64
-	err := r.db.Model(&model.UploadReservation{}).
-		Select("COALESCE(SUM(size), 0)").
-		Where("user_id = ? AND expires_at > ?", userID, time.Now()).
-		Scan(&pending).Error
-	return pending, err
+	usage, err := uploadReservationsAt(r.db, userID, time.Now())
+	return usage.bytes, err
 }
 
 func (r *Repository) DailyUploadBytes(userID string, day string) (int64, error) {
@@ -410,22 +406,29 @@ func (r *Repository) Resources(userID string, limit int) ([]model.Resource, erro
 // PlaybackPendingVideos 返回本地存储、就绪但尚无播放副本判定结果的视频
 // （H.264 需标记 none、H.265 需触发转码）。
 func (r *Repository) PlaybackPendingVideos(limit int) ([]model.Resource, error) {
-	return r.localVideosWithPlaybackStatus("", limit)
+	return r.PlaybackPendingVideosAfter(nil, limit)
+}
+
+func (r *Repository) PlaybackPendingVideosAfter(after *model.Resource, limit int) ([]model.Resource, error) {
+	return r.localVideosWithPlaybackStatus("", limit, after)
 }
 
 // PlaybackNoneVideos 返回存量本地视频中旧逻辑遗留、停在 none 的行
 // （规则变更前 H.265/MPEG-4 Part 2 曾被误判为浏览器可播并落 none）。
 // 服务启动回填时对它们重新按 codec 判定，让判定规则变更覆盖规则变更前已导入的文件。
 func (r *Repository) PlaybackNoneVideos(limit int) ([]model.Resource, error) {
-	return r.localVideosWithPlaybackStatus(model.PlaybackStatusNone, limit)
+	return r.localVideosWithPlaybackStatus(model.PlaybackStatusNone, limit, nil)
 }
 
-func (r *Repository) localVideosWithPlaybackStatus(status string, limit int) ([]model.Resource, error) {
+func (r *Repository) localVideosWithPlaybackStatus(status string, limit int, after *model.Resource) ([]model.Resource, error) {
 	var resources []model.Resource
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	query := r.db.Model(&model.Resource{}).Where("kind = ? AND status = ? AND provider = ?", "video", model.ResourceStatusReady, "local")
+	if after != nil {
+		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", after.CreatedAt, after.CreatedAt, after.ID)
+	}
 	if hasTableCached(r.db, &model.ResourceObject{}) {
 		// 接收方行可能保留领取时的 processing／空状态；筛选和返回值都以对象为准，
 		// 否则启动回填会不断选中同一条已经完成、又无法抢占转码的资源。

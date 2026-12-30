@@ -400,9 +400,22 @@ func decodeDramaIDs(raw string) []string {
 }
 
 // UpdateDramaChapterSource 修改一章原文与字数。
-func (r *Repository) UpdateDramaChapterSource(projectID, chapterID string, fields map[string]any) error {
-	fields["updated_at"] = time.Now()
-	return r.db.Model(&model.ProjectUnit{}).Where("id = ? AND project_id = ? AND kind = ?", chapterID, projectID, model.ProjectUnitKindChapter).Updates(fields).Error
+func (r *Repository) UpdateDramaChapterSource(projectID, chapterID string, expectedUpdatedAt *time.Time, fields map[string]any) error {
+	query := r.db.Model(&model.ProjectUnit{}).Where("id = ? AND project_id = ? AND kind = ?", chapterID, projectID, model.ProjectUnitKindChapter)
+	if expectedUpdatedAt != nil {
+		query = query.Where("updated_at = ?", *expectedUpdatedAt)
+	}
+	result := query.Updates(fields)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	if expectedUpdatedAt != nil {
+		return ErrTaskStateConflict
+	}
+	return gorm.ErrRecordNotFound
 }
 
 // InsertDramaShot 在同一剧情段内插入镜头：后续镜头顺延，本段提示词与视频过期。
@@ -1695,14 +1708,19 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 		}
 		for _, shot := range shots {
 			var ids []string
-			_ = json.Unmarshal([]byte(shot.LookCastIDsJSON), &ids)
+			if err := json.Unmarshal([]byte(shot.LookCastIDsJSON), &ids); err != nil {
+				return kernel.WrapAppError(kernel.CodeInternal, "镜头的造型引用数据损坏，未删除造型", err)
+			}
 			kept := make([]string, 0, len(ids))
 			for _, id := range ids {
 				if id != lookID {
 					kept = append(kept, id)
 				}
 			}
-			encoded, _ := json.Marshal(kept)
+			encoded, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
 			if err := tx.Model(&model.DramaShot{}).Where("id = ?", shot.ID).Update("look_cast_ids_json", string(encoded)).Error; err != nil {
 				return err
 			}
@@ -1714,7 +1732,7 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 		for _, segment := range segments {
 			var ids []string
 			if err := json.Unmarshal([]byte(segment.ReferenceCastIDsJSON), &ids); err != nil {
-				return err
+				return kernel.WrapAppError(kernel.CodeInternal, "剧情段的参考素材引用数据损坏，未删除造型", err)
 			}
 			kept := []string{}
 			seen := map[string]bool{}
@@ -1821,6 +1839,16 @@ func (r *Repository) UpdateDramaSegmentRevision(id string, revision int64, field
 	fields["updated_at"] = time.Now()
 	result := r.db.Model(&model.DramaSegment{}).Where("id = ? AND revision = ?", id, revision).Updates(fields)
 	return result.RowsAffected > 0, result.Error
+}
+
+// 结果回写期间，原单恢复或另一次回写可能只更新视频槽位，不改变分镜版本。
+func (r *Repository) UpdateDramaSegmentVideoIfCurrent(source model.DramaSegment, fields map[string]any) (bool, error) {
+	fields["updated_at"] = time.Now()
+	result := r.db.Model(&model.DramaSegment{}).
+		Where("id = ? AND revision = ? AND COALESCE(video_status, '') = ? AND COALESCE(video_resource_id, '') = ? AND COALESCE(video_content_duration_ms, 0) = ?",
+			source.ID, source.Revision, source.VideoStatus, source.VideoResourceID, source.VideoContentDurationMs).
+		Updates(fields)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (r *Repository) UpdateDramaSegmentTail(source model.DramaSegment, fields map[string]any) (bool, error) {

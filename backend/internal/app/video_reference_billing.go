@@ -112,7 +112,7 @@ func (s *Service) measureReferenceVideoMillis(ctx context.Context, userID string
 		}
 		durationMs, cached := probedDuration[resourceID]
 		if !cached {
-			resource, err := s.repo.ResourceForUser(userID, resourceID)
+			resource, err := s.resourceForUserOrOfficial(userID, resourceID)
 			if err != nil || resource == nil || resource.Status != model.ResourceStatusReady {
 				return 0, BadAuthRequest(fmt.Sprintf("第 %d 个参考视频不存在或尚未就绪，无法测量时长", index+1))
 			}

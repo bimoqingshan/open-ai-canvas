@@ -22,7 +22,7 @@ type Host interface {
 	DecryptSecret(value string) (string, error)
 	SettingsEncryptionKey() ([]byte, error)
 	BrandName() string
-	EnsureSignupBonus(userID string) error
+	EnsureSignupBonus(repo *repository.Repository, userID string) error
 	// BindReferral 记录注册来源推广码；推广码无效或写入失败不影响注册。
 	BindReferral(inviteeID string, code string)
 	RecordActivity(userID string, event string, count int)
@@ -39,11 +39,11 @@ func (nopHost) EncryptSecret(value string) (string, error) {
 func (nopHost) DecryptSecret(value string) (string, error) {
 	return value, nil
 }
-func (nopHost) SettingsEncryptionKey() ([]byte, error) { return nil, nil }
-func (nopHost) BrandName() string                      { return DefaultBrandName }
-func (nopHost) EnsureSignupBonus(string) error         { return nil }
-func (nopHost) BindReferral(string, string)            {}
-func (nopHost) RecordActivity(string, string, int)     {}
+func (nopHost) SettingsEncryptionKey() ([]byte, error)                 { return nil, nil }
+func (nopHost) BrandName() string                                      { return DefaultBrandName }
+func (nopHost) EnsureSignupBonus(*repository.Repository, string) error { return nil }
+func (nopHost) BindReferral(string, string)                            {}
+func (nopHost) RecordActivity(string, string, int)                     {}
 func (nopHost) AllowRequest(context.Context, string, int, time.Duration) (bool, error) {
 	return true, nil
 }

@@ -879,6 +879,7 @@ func RegisterChunkedUploadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		normalizedKind := normalizeUploadSessionKind(req.Kind, req.MimeType)
 		spec := service.UploadSessionSpec{
 			Purpose:         purpose,
+			IdempotencyKey:  idempotencyKey,
 			CanvasProjectID: strings.TrimSpace(req.CanvasProjectID),
 			IsTeamWorkspace: strings.TrimSpace(c.Param("teamId")) != "",
 			Kind:            normalizedKind,

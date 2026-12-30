@@ -6,10 +6,79 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
 )
+
+func TestDramaReferenceEditDistinguishesUnavailableMediaFromReadFailure(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	project := createTestDrama(t, svc, DramaReviewSample).Project
+	runDramaTicks(t, svc, project.ID, 24)
+	summary, err := svc.DramaSummary(project.UserID, project.ID)
+	if err != nil || len(summary.Episodes) == 0 {
+		t.Fatalf("drama summary: %v", err)
+	}
+	episode := summary.Episodes[0].ID
+	rows, err := svc.repo.DramaSegments(episode)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("segments: %v", err)
+	}
+	casts, err := svc.repo.DramaCasts(project.ID)
+	if err != nil || len(casts) == 0 {
+		t.Fatalf("casts: %v", err)
+	}
+	image := fake.resource(project.UserID, "image", "image/png")
+	if err := fake.db.Model(&model.DramaCast{}).Where("project_id = ?", project.ID).Updates(map[string]any{"image_resource_id": image, "image_status": model.DramaMediaReady}).Error; err != nil {
+		t.Fatal(err)
+	}
+	row := rows[0]
+	update := func(req UpdateDramaSegmentRequest) error {
+		req.ExpectedRevision = &row.Revision
+		return svc.UpdateDramaSegment(project.UserID, project.ID, episode, row.SegmentIndex, req)
+	}
+	for _, id := range []string{"missing", fake.resource("other", "image", "image/png")} {
+		err := update(UpdateDramaSegmentRequest{ReferenceImages: &[]model.DramaReferenceImage{{ResourceID: id}}})
+		var appErr *AppError
+		if !errors.As(err, &appErr) || appErr.Status != 400 || appErr.Message != "参考图片不存在或无权使用" {
+			t.Fatalf("unavailable reference: %v", err)
+		}
+	}
+	var fault error
+	if err := fake.db.Callback().Query().Before("gorm:query").Register("drama_reference_read", func(tx *gorm.DB) {
+		_, singleCast := tx.Statement.Dest.(*model.DramaCast)
+		if fault != nil && (singleCast || tx.Statement.Table == "resources") {
+			tx.AddError(fault)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fake.db.Callback().Query().Remove("drama_reference_read") })
+	for _, tc := range []struct {
+		req     UpdateDramaSegmentRequest
+		message string
+	}{
+		{UpdateDramaSegmentRequest{MentionReference: "cast:" + casts[0].ID}, "参考图片不存在或无权使用"},
+		{UpdateDramaSegmentRequest{AudioCastIDs: &[]string{casts[0].ID}}, "参考设定不存在"},
+	} {
+		fault = gorm.ErrRecordNotFound
+		err := update(tc.req)
+		var appErr *AppError
+		if !errors.As(err, &appErr) || appErr.Status != 400 || appErr.Message != tc.message {
+			t.Fatalf("stale reference should explain %q: %v", tc.message, err)
+		}
+		fault = errors.New("reference lookup interrupted")
+		if err := update(tc.req); !errors.Is(err, fault) || errors.As(err, &appErr) {
+			t.Fatalf("infrastructure error should reach the handler: %v", err)
+		}
+	}
+	fault = nil
+	current, err := svc.repo.DramaSegment(project.ID, row.ID)
+	if err != nil || current.Revision != row.Revision || current.VideoPromptOverride != row.VideoPromptOverride {
+		t.Fatalf("failed lookup changed references or prompt: %+v, %v", current, err)
+	}
+}
 
 func TestDramaReferenceReorderPreservesManualPromptAssetIdentity(t *testing.T) {
 	svc, fake := newDramaTestService(t)

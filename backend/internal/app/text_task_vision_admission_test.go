@@ -86,7 +86,8 @@ func TestCreateTextTaskWithImagesOnNonVisionModelDoesNotReserveCredits(t *testin
 	channelModel := model.ChannelModel{ID: newID(), ChannelID: channel.ID, ModelKey: "text-model", ProviderModelKey: "provider-text", Capability: "text", Protocol: model.ChannelInterfaceChatCompletion, Enabled: true, CapabilityConfigJSON: string(capabilityJSON)}
 	tier := newSelectionPriceTier("text-tier", `{}`, "provider-text", "fixed_request")
 	tier.ChannelModelID = channelModel.ID
-	for _, item := range []any{&channel, &channelModel, &tier, &model.User{ID: "user-text-vision", Email: "vision@example.com", Username: "vision"}, &model.CreditAccount{UserID: "user-text-vision", AvailableMicrocredits: 1_000_000}} {
+	image := model.Resource{ID: "image-1", UserID: "user-text-vision", Kind: "image", MimeType: "image/png", Status: model.ResourceStatusReady, Size: 1024}
+	for _, item := range []any{&channel, &channelModel, &tier, &image, &model.User{ID: "user-text-vision", Email: "vision@example.com", Username: "vision"}, &model.CreditAccount{UserID: "user-text-vision", AvailableMicrocredits: 1_000_000}} {
 		if err := db.Create(item).Error; err != nil {
 			t.Fatal(err)
 		}

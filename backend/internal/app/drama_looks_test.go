@@ -385,6 +385,72 @@ func TestDramaCastLookLifecycle(t *testing.T) {
 	}
 }
 
+func TestDramaDeleteCastLookRollsBackBrokenReferences(t *testing.T) {
+	const valid = `["look_%","other"]`
+	const broken = `["look_%", broken`
+	for _, tc := range []struct {
+		name, shotRefs, segmentRefs string
+	}{
+		{"shot", broken, "[]"},
+		{"segment", valid, broken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake := newDramaTestService(t)
+			episode := model.DramaEpisode{ID: "episode", ProjectID: "project", Number: 1, Stage: model.DramaEpisodeDone, Revision: 5, FinalResourceID: "final"}
+			look := model.DramaCast{ID: "look_%", ProjectID: episode.ProjectID, Kind: "character", ParentID: "hero"}
+			shot := model.DramaShot{ID: "shot", ProjectID: episode.ProjectID, EpisodeID: episode.ID, LookCastIDsJSON: tc.shotRefs}
+			segment := model.DramaSegment{ID: "segment", ProjectID: episode.ProjectID, EpisodeID: episode.ID, Revision: 4, VideoStatus: model.DramaMediaReady, VideoResourceID: "video", ReferenceCastIDsJSON: tc.segmentRefs}
+			for _, row := range []any{
+				&model.Project{ID: episode.ProjectID, UserID: "usr-drama", Type: "short-drama"},
+				&model.DramaProduction{ProjectID: episode.ProjectID, UserID: "usr-drama", SettingsJSON: "{}"},
+				&episode, &look, &shot, &segment,
+				// 若 LIKE 未转义，删除 look_% 会误匹配这个损坏的无关镜头。
+				&model.DramaShot{ID: "unrelated", ProjectID: episode.ProjectID, EpisodeID: episode.ID, Position: 1, LookCastIDsJSON: `["lookXY", broken`},
+			} {
+				if err := fake.db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := svc.DeleteDramaCastLook("usr-drama", episode.ProjectID, look.ID, true); err == nil || !strings.Contains(err.Error(), "引用数据损坏") {
+				t.Fatalf("deletion did not report a broken reference: %v", err)
+			}
+			if _, err := svc.repo.DramaCast(episode.ProjectID, look.ID); err != nil {
+				t.Fatalf("look not preserved: %v", err)
+			}
+			savedShot, err := svc.repo.DramaShot(episode.ProjectID, shot.ID)
+			if err != nil || savedShot.LookCastIDsJSON != tc.shotRefs {
+				t.Fatalf("shot references changed: %+v %v", savedShot, err)
+			}
+			savedSegment, err := svc.repo.DramaSegment(episode.ProjectID, segment.ID)
+			if err != nil || savedSegment.ReferenceCastIDsJSON != tc.segmentRefs || savedSegment.VideoStatus != segment.VideoStatus || savedSegment.Revision != segment.Revision {
+				t.Fatalf("segment changed despite failed deletion: %+v %v", savedSegment, err)
+			}
+			savedEpisode, err := svc.repo.DramaEpisode(episode.ProjectID, episode.ID)
+			if err != nil || savedEpisode.Stage != episode.Stage || savedEpisode.Revision != episode.Revision || savedEpisode.FinalStale {
+				t.Fatalf("episode changed despite failed deletion: %+v %v", savedEpisode, err)
+			}
+			if err := fake.db.Model(&shot).Update("look_cast_ids_json", valid).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := fake.db.Model(&segment).Update("reference_cast_ids_json", "[]").Error; err != nil {
+				t.Fatal(err)
+			}
+			result, err := svc.DeleteDramaCastLook("usr-drama", episode.ProjectID, look.ID, true)
+			if err != nil || result["affectedSegments"] != 1 {
+				t.Fatalf("repaired references should allow deletion: %+v %v", result, err)
+			}
+			savedShot, err = svc.repo.DramaShot(episode.ProjectID, shot.ID)
+			if err != nil || savedShot.LookCastIDsJSON != `["other"]` {
+				t.Fatalf("wrong remaining references: %+v %v", savedShot, err)
+			}
+			savedEpisode, err = svc.repo.DramaEpisode(episode.ProjectID, episode.ID)
+			if err != nil || savedEpisode.Stage != model.DramaEpisodeVideo || !savedEpisode.FinalStale {
+				t.Fatalf("successful deletion did not invalidate the final: %+v %v", savedEpisode, err)
+			}
+		})
+	}
+}
+
 func TestDramaShotCastIDsIncludeLooks(t *testing.T) {
 	shot := model.DramaShot{
 		CastIDsJSON:     `["char-1"]`,
@@ -401,6 +467,7 @@ func TestDramaShotCastIDsIncludeLooks(t *testing.T) {
 }
 
 func TestDramaReferencesInProgressWaitsForDraftLooks(t *testing.T) {
+	p := &model.DramaProduction{Status: model.DramaStatusRunning}
 	look := model.DramaCast{ID: "look-1", Name: "萧炎", LookName: "内门弟子", ParentID: "char-1", Appearance: "青色劲装", ImageStatus: model.DramaMediaDraft}
 	shots := []model.DramaShot{{SegmentIndex: 0, LookCastIDsJSON: `["look-1"]`, CastIDsJSON: `["char-1"]`}}
 	lookup := func(id string) (model.DramaCast, bool) {
@@ -409,11 +476,11 @@ func TestDramaReferencesInProgressWaitsForDraftLooks(t *testing.T) {
 		}
 		return model.DramaCast{}, false
 	}
-	names := dramaReferencesInProgress(0, shots, lookup, true)
+	names := dramaReferencesInProgress(0, shots, lookup, DramaSettings{MediaMode: DramaMediaAuto}, p)
 	if len(names) != 1 || names[0] != "萧炎·内门弟子" {
 		t.Fatalf("expected draft look wait name, got %v", names)
 	}
-	if names := dramaReferencesInProgress(0, shots, lookup, false); len(names) != 0 {
+	if names := dramaReferencesInProgress(0, shots, lookup, DramaSettings{MediaMode: DramaMediaManual}, p); len(names) != 0 {
 		t.Fatalf("unrequested draft should not block when not queued: %v", names)
 	}
 }

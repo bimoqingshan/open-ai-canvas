@@ -56,10 +56,9 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 	if len(assetRecords) != len(assetIDs) {
 		return NotFound("素材不存在或无权删除")
 	}
-	// 删除语义（产品约定，勿收紧）：
-	//   - purge=true 是用户在素材库确认后的「彻底删除」（单个 DELETE、批量删除、清空回收站），
-	//     不因画布、任务、项目或画布历史快照仍引用而拒绝；旧引用随之失效，画布保存时由
-	//     由统一 operations 提交前的资源完整性校验修复断链。
+	// 任务处于非终态时始终保护资源，包括回收站清理。
+	//   - 个人空间 purge=true 仍允许清理被画布、项目或画布历史快照引用的素材；
+	//     已失效的画布媒体由 operations 提交前的资源完整性校验修复断链。
 	//   - purge=false 是内部普通删除：回收站（archived）素材同样直接删除，其余素材保留引用保护。
 	//   - 无论哪种，被其他素材复用的资源与物理对象都保留，物理删除一律经 Outbox 异步执行。
 	deleteReferencedResources := purge
@@ -176,19 +175,7 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 		var snapshot repository.ResourceReferenceSnapshot
 		var snapshotErr error
 		if deleteReferencedResources {
-			// 彻底删除只需要知道哪些资源仍被「其他素材」复用（这些资源要保留），不扫描任务和画布。
-			snapshot, snapshotErr = s.repo.OtherAssetResourceReferences(userID, assetIDs, ownedIDs...)
-			if snapshotErr == nil {
-				// 短剧表直接持有的媒体同样保留：素材记录只是它在素材库里的入口。
-				var dramaReferences []repository.ResourceDirectReference
-				dramaReferences, snapshotErr = s.repo.DramaResourceReferences(userID, ownedIDs)
-				snapshot.Direct = append(snapshot.Direct, dramaReferences...)
-			}
-			if snapshotErr == nil {
-				var logReferences []repository.ResourceDirectReference
-				logReferences, snapshotErr = s.repo.APICallLogResourceReferences(userID, ownedIDs)
-				snapshot.Direct = append(snapshot.Direct, logReferences...)
-			}
+			snapshot, snapshotErr = s.repo.AssetPurgeReferences(userID, assetIDs, ownedIDs)
 		} else {
 			snapshot, snapshotErr = s.repo.ResourceReferenceSnapshotExcludingAssets(userID, assetIDs, ownedIDs)
 		}
@@ -209,22 +196,15 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 					sharedAssetResourceIDs[reference.ResourceID] = struct{}{}
 					continue
 				}
-				if !deleteReferencedResources {
+				if !deleteReferencedResources || reference.Kind == "任务" {
 					usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
 				}
 			}
 		}
 		for _, document := range snapshot.Documents {
-			// 已结束任务的输出和日志仅记录生成历史，不构成素材占用。
-			// 仅在素材删除时放行；孤儿清理仍保留尚未入库的任务产物。
-			switch document.TaskStatus {
-			case model.TaskStatusSucceeded, model.TaskStatusFailed, model.TaskStatusCancelled:
-				if document.Kind == "任务日志" || document.Kind == "任务结果" {
-					continue
-				}
-				if document.Kind == "任务" {
-					document.SecondaryJSON = ""
-				}
+			// 团队任务还可能直接引用 assetId，和个人空间的资源索引使用相同的终态规则。
+			if document.TaskStatus.IsTerminal() && (document.Kind == "任务" || document.Kind == "任务日志" || document.Kind == "任务结果") {
+				continue
 			}
 			if team {
 				for _, raw := range []string{document.PrimaryJSON, document.SecondaryJSON} {

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -305,7 +306,7 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("expected auto connection from --from flag, got %#v", node2Resp)
 	}
 
-	editNodeOut := runCLI("canvas", "edit-node", newCanvasID, node2ID, "--title", "画面01-精修", "--x", "600", "--y", "240", "--json")
+	editNodeOut := runCLI("canvas", "edit-node", newCanvasID, node2ID, "--title", "画面01-精修", "--prompt", "霓虹雨夜远景", "--x", "600", "--y", "240", "--json")
 	var editNodeResp map[string]any
 	if err := json.Unmarshal([]byte(editNodeOut), &editNodeResp); err != nil {
 		t.Fatalf("edit-node json invalid: %v\n%s", err, editNodeOut)
@@ -314,9 +315,8 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("expected updated node title, got %#v", editNodeResp["node"])
 	}
 
-	delNodeOut := runCLI("canvas", "delete-node", newCanvasID, node2ID, "--json")
-	if !strings.Contains(delNodeOut, node2ID) {
-		t.Fatalf("delete-node output unexpected: %s", delNodeOut)
+	if meta := editNodeResp["node"].(map[string]any)["metadata"].(map[string]any); meta["prompt"] != "霓虹雨夜远景" || meta["composerContent"] != meta["prompt"] {
+		t.Fatalf("CLI prompt mismatch: %+v", meta)
 	}
 
 	// 12. Short drama project creation, listing, and cast operations via real Node.js CLI + full token with drama scope.
@@ -397,6 +397,19 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	narrowTools := narrowRes["result"].(map[string]any)["tools"].([]any)
 	if len(narrowTools) >= len(mcpTools) {
 		t.Fatalf("expected narrower token without drama scope to see fewer tools: narrow=%d all=%d", len(narrowTools), len(mcpTools))
+	}
+
+	updateRec, updateRes := callMCP(allScopesToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"linghua_update_canvas_node","arguments":{"canvasId":%q,"nodeId":%q,"prompt":"雨后清晨"}}}`, newCanvasID, node2ID))
+	if updateRec.Code != http.StatusOK || updateRes["error"] != nil || updateRes["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("MCP update failed: %s", updateRec.Body.String())
+	}
+	updated := updateRes["result"].(map[string]any)["structuredContent"].(map[string]any)["node"].(map[string]any)
+	if meta := updated["metadata"].(map[string]any); meta["prompt"] != "雨后清晨" || meta["composerContent"] != meta["prompt"] {
+		t.Fatalf("MCP prompt mismatch: %+v", meta)
+	}
+	delNodeOut := runCLI("canvas", "delete-node", newCanvasID, node2ID, "--json")
+	if !strings.Contains(delNodeOut, node2ID) {
+		t.Fatalf("delete-node output unexpected: %s", delNodeOut)
 	}
 
 	// tools/call: linghua_create_canvas & linghua_list_dramas

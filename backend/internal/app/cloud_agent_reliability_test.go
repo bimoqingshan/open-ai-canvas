@@ -230,6 +230,14 @@ func TestCloudAgentJournalIsAppendOnlyAndTranscriptCanCompact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	last := &state.Events[len(state.Events)-1]
+	last.Payload["value"] = "1"
+	if err = s.repo.MutateCloudAgent("user", root.ID, revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+		return cloudAgentSave(current, &state)
+	}); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("journal value changed from a number to a string: %v", err)
+	}
+	last.Payload["value"] = 1
 	state.Events[0].Type = "rewritten"
 	if err = s.repo.MutateCloudAgent("user", root.ID, revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 		return cloudAgentSave(current, &state)

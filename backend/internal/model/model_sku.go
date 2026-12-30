@@ -24,11 +24,17 @@ func CanonicalSKUSelector(raw map[string]string) (map[string]string, string, err
 	return selector, string(encoded), nil
 }
 
-func DecodeSKUSelector(raw string) map[string]string {
+// 空值表示旧版通用档。解析失败时不能把空 map 或解码到一半的字段用于计价。
+func DecodeSKUSelector(raw string) (map[string]string, error) {
 	selector := map[string]string{}
 	if strings.TrimSpace(raw) == "" {
-		return selector
+		return selector, nil
 	}
-	_ = json.Unmarshal([]byte(raw), &selector)
-	return selector
+	if err := json.Unmarshal([]byte(raw), &selector); err != nil {
+		return nil, err
+	}
+	if selector == nil {
+		selector = map[string]string{}
+	}
+	return selector, nil
 }

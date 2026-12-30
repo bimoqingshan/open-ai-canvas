@@ -179,10 +179,11 @@ func layeredGenerationRequest(input canvasGenerationInput) (layeredGenerationPla
 }
 
 func normalizeLayerDescriptions(value interface{}, layerCount int) ([]string, error) {
-	if value == nil {
+	values, ok := value.([]string)
+	// 旧 metadata 缺字段时为 nil，新版 layering 未填描述时为装进接口的 nil 切片。
+	if value == nil || (ok && values == nil) {
 		return nil, nil
 	}
-	values, ok := value.([]string)
 	if !ok {
 		raw, rawOK := value.([]interface{})
 		if !rawOK {

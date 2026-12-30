@@ -154,6 +154,13 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.POST("/dramas/:id/jobs/:jobId/cancel", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
 		return svc.CancelDramaJob(userID, c.Param("id"), c.Param("jobId"))
 	}))
+	r.POST("/dramas/:id/jobs/:jobId/recover", dramaRoute(svc, 4<<10, func(c *gin.Context, userID string) (any, error) {
+		var req service.RecoverDramaJobRequest
+		if err := bindDramaJSON(c, &req); err != nil {
+			return nil, err
+		}
+		return svc.RecoverDramaJob(userID, c.Param("id"), c.Param("jobId"), req)
+	}))
 	r.POST("/dramas/:id/cast/regenerate-all", dramaRoute(svc, 16<<10, func(c *gin.Context, userID string) (any, error) {
 		var req service.RegenerateDramaCastsRequest
 		if err := bindDramaJSON(c, &req); err != nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/protocol"
 )
 
 func (s *Service) invalidateRouteCatalog() {
@@ -327,12 +328,9 @@ func channelModelPriceTierForIntent(channelModel model.ChannelModel, intent Mode
 		if !tier.Enabled || !tier.PriceConfigured {
 			continue
 		}
-		tierSelector := skuSelectorForTier(*tier)
-		if parameters != nil {
-			tierSelector = model.DecodeSKUSelector(tier.SelectorJSON)
-			if validateImageParameterPriceSelector(parameters, tierSelector) != nil {
-				continue
-			}
+		tierSelector, err := skuSelectorForTier(*tier, parameters)
+		if err != nil {
+			continue
 		}
 		matched, score := matchSKUSelector(tierSelector, selector)
 		if !matched {
@@ -359,12 +357,9 @@ func channelModelHasCompatiblePriceTier(channelModel model.ChannelModel, intent 
 			continue
 		}
 		compatible := true
-		tierSelector := skuSelectorForTier(tier)
-		if parameters != nil {
-			tierSelector = model.DecodeSKUSelector(tier.SelectorJSON)
-			if validateImageParameterPriceSelector(parameters, tierSelector) != nil {
-				continue
-			}
+		tierSelector, err := skuSelectorForTier(tier, parameters)
+		if err != nil {
+			continue
 		}
 		for key, expected := range tierSelector {
 			expected = strings.TrimSpace(expected)
@@ -529,8 +524,14 @@ func isImageResolutionTier(value string) bool {
 	}
 }
 
-func skuSelectorForTier(tier model.ChannelModelPriceTier) map[string]string {
-	selector := model.DecodeSKUSelector(tier.SelectorJSON)
+func skuSelectorForTier(tier model.ChannelModelPriceTier, parameters []protocol.ImageParameter) (map[string]string, error) {
+	selector, err := model.DecodeSKUSelector(tier.SelectorJSON)
+	if err != nil {
+		return nil, err
+	}
+	if parameters != nil {
+		return selector, validateImageParameterPriceSelector(parameters, selector)
+	}
 	if quality := strings.ToLower(strings.TrimSpace(selector["quality"])); isImageResolutionTier(quality) && strings.TrimSpace(selector["resolution"]) == "" {
 		selector["resolution"] = quality
 		delete(selector, "quality")
@@ -543,7 +544,7 @@ func skuSelectorForTier(tier model.ChannelModelPriceTier) map[string]string {
 			selector["videoSeconds"] = strconv.Itoa(tier.VideoSeconds)
 		}
 	}
-	return selector
+	return selector, nil
 }
 
 func matchSKUSelector(tier map[string]string, requested map[string]string) (bool, int) {

@@ -28,14 +28,14 @@ const (
 // 内存里只有最近一窗（repository.CloudAgentJournalWindow），所以两条读路径都要显式
 // 说明"这一页在整条日志里的位置"：
 //
-//   - sinceSeq > 0：只返回该序号之后的增量（SSE 断线重连 / 滚动拉取），走
+//   - sinceSeq > 0 或 fromStart：只返回该序号之后的增量，走
 //     `sequence > ? ORDER BY sequence LIMIT ?` 的 keyset 读，不载入更早的行。
-//   - sinceSeq == 0：返回最近 cloudAgentRunEventPageLimit 条；窗口不够时（eventLimit
+//   - 默认返回最近 cloudAgentRunEventPageLimit 条；窗口不够时（eventLimit
 //     大于窗口）再从事件表往前补一页，仍然只按 seq 读。
 //
-// 事件表里没有该运行的行时（升级前的旧检查点把事件放在 state_json 里），退回内存窗口，
-// 保证老运行仍可读。
-func (s *Service) cloudAgentRunEventsForView(userID string, run *model.CloudAgentExecution, state *cloudAgentRuntime, sinceSeq, limit int, fromStart bool) []CloudAgentEvent {
+// 旧检查点的事件只在 state_json 里，查询成功但无记录时仍可读内存窗口。
+// 查询失败时必须返回错误，避免客户端收到有缺口的页后推进游标。
+func (s *Service) cloudAgentRunEventsForView(userID string, run *model.CloudAgentExecution, state *cloudAgentRuntime, sinceSeq, limit int, fromStart bool) ([]CloudAgentEvent, error) {
 	if sinceSeq > 0 || fromStart {
 		pageLimit := cloudAgentRunEventDeltaLimit
 		if limit > 0 && limit < pageLimit {
@@ -43,8 +43,7 @@ func (s *Service) cloudAgentRunEventsForView(userID string, run *model.CloudAgen
 		}
 		rows, err := s.repo.CloudAgentEventRecords(userID, run.ID, sinceSeq, pageLimit)
 		if err != nil {
-			log.Printf("agent event delta %s: %v", run.ID, err)
-			rows = nil
+			return nil, err
 		}
 		events := make([]CloudAgentEvent, 0, pageLimit)
 		for _, row := range rows {
@@ -53,7 +52,7 @@ func (s *Service) cloudAgentRunEventsForView(userID string, run *model.CloudAgen
 		// 数据库页已达到上限时不能再拼接内存窗口，否则可能超过请求的页大小，
 		// 或在表中间隔着未返回的历史记录直接跳到窗口尾部，制造序号缺口。
 		if len(events) == pageLimit {
-			return events
+			return events, nil
 		}
 		last := sinceSeq
 		if len(rows) > 0 {
@@ -68,42 +67,28 @@ func (s *Service) cloudAgentRunEventsForView(userID string, run *model.CloudAgen
 				}
 			}
 		}
-		if len(events) > 0 {
-			return events
-		}
-		// 表与窗口都没有更新的内容：按游标过滤内存窗口（旧检查点的运行走这里）。
-		pending := make([]CloudAgentEvent, 0, len(state.Events))
-		for _, event := range state.Events {
-			if event.Seq > sinceSeq {
-				pending = append(pending, event)
-				if len(pending) == pageLimit {
-					break
-				}
-			}
-		}
-		return pending
+		return events, nil
 	}
 	tail := state.Events
 	if limit <= 0 {
 		limit = cloudAgentRunEventPageLimit
 	}
 	if len(tail) >= limit {
-		return append([]CloudAgentEvent(nil), tail[len(tail)-limit:]...)
+		return append([]CloudAgentEvent(nil), tail[len(tail)-limit:]...), nil
 	}
 	// 窗口已经是全量（水位 0）：没有更早的记录可补，直接返回。
 	if state.EventSeqBase == 0 {
-		return append([]CloudAgentEvent(nil), tail...)
+		return append([]CloudAgentEvent(nil), tail...), nil
 	}
 	rows, err := s.repo.CloudAgentEventRecordsBefore(userID, run.ID, state.EventSeqBase+1, limit-len(tail))
 	if err != nil {
-		log.Printf("agent event page %s: %v", run.ID, err)
-		return append([]CloudAgentEvent(nil), tail...)
+		return nil, err
 	}
 	events := make([]CloudAgentEvent, 0, len(rows)+len(tail))
 	for _, row := range rows {
 		events = append(events, cloudAgentEventFromRecord(row))
 	}
-	return append(events, tail...)
+	return append(events, tail...), nil
 }
 
 // SSE opens on the normal tail window. Once subscribed, even a cursor of

@@ -408,7 +408,7 @@ func TestResourceObjectPlaybackScanBatchesObjectQueries(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				got, err := r.localVideosWithPlaybackStatus(status, 100)
+				got, err := r.localVideosWithPlaybackStatus(status, 100, nil)
 				if err != nil || len(got) != count {
 					t.Fatalf("批量扫描结果错误：len=%d err=%v", len(got), err)
 				}

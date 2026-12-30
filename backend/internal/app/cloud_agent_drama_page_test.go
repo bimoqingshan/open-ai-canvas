@@ -3,9 +3,11 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 	agenttool "yingce/backend/internal/agent/tool"
@@ -61,7 +63,18 @@ func TestCloudAgentDramaPageToolsUsePageScopeAndApproval(t *testing.T) {
 		req := cloudAgentDramaPageRequest(page, "scope-page-key", mode)
 		advertised := map[string]bool{}
 		for _, item := range cloudAgentTools(req) {
-			advertised[item["function"].(map[string]any)["name"].(string)] = true
+			function := item["function"].(map[string]any)
+			name := function["name"].(string)
+			advertised[name] = true
+			if name == agenttool.DramaChapterUpdate {
+				params := function["parameters"].(map[string]any)
+				if !reflect.DeepEqual(params["required"], []any{"chapterId", "expectedUpdatedAt"}) {
+					t.Fatalf("chapter write must require a version: %+v", params)
+				}
+			}
+		}
+		if !advertised[agenttool.DramaChapterRead] || advertised[agenttool.DramaChapterUpdate] != (mode != "read_only") || !agenttool.Of(agenttool.DramaChapterUpdate).ApprovalRequired(mode) {
+			t.Fatalf("unexpected chapter permissions for %s", mode)
 		}
 		if !advertised[agenttool.DramaShotRead] || advertised[agenttool.DramaShotUpdate] != (mode != "read_only") {
 			t.Fatalf("wrong page tools for %s: %v", mode, advertised)
@@ -423,8 +436,8 @@ func TestCloudAgentDramaPageUpdateValidationAndRollback(t *testing.T) {
 	}
 }
 
-func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
-	s, _, page := cloudAgentDramaPageFixture(t)
+func cloudAgentDramaPendingPageApproval(t *testing.T, s *Service, page *CloudAgentPageContext, call cloudAgentCall) (*model.CloudAgentExecution, cloudAgentRuntime) {
+	t.Helper()
 	root, err := s.CreateCloudAgentRun("user", cloudAgentDramaPageRequest(page, "page-approval-run", "auto"), "")
 	if err != nil {
 		t.Fatal(err)
@@ -432,7 +445,7 @@ func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
 	run, _ := s.repo.CloudAgent("user", root.ID)
 	state, _ := cloudAgentDecode(run)
 	state.ActiveTaskID = ""
-	state.Calls = []cloudAgentCall{cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "runtime-shot-call", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": "已审批版本"}})}
+	state.Calls = []cloudAgentCall{call}
 	state.CallIndex = 0
 	if err := s.repo.MutateCloudAgent("user", run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 		current.Status = "running"
@@ -446,8 +459,18 @@ func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
 	}
 	run, _ = s.repo.CloudAgent("user", root.ID)
 	state, _ = cloudAgentDecode(run)
+	if run.Status != "waiting_approval" || state.Approval == nil {
+		t.Fatalf("auto mode skipped approval: %s %+v", run.Status, state.Approval)
+	}
+	return run, state
+}
+
+func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
+	s, _, page := cloudAgentDramaPageFixture(t)
+	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "runtime-shot-call", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": "已审批版本"}})
+	run, state := cloudAgentDramaPendingPageApproval(t, s, page, call)
 	shot, _ := s.repo.DramaShot(page.ProjectID, page.ShotID)
-	if run.Status != "waiting_approval" || state.Approval == nil || shot.Dialogue != "你来了" {
+	if shot.Dialogue != "你来了" {
 		t.Fatalf("auto mode skipped approval: %s %+v %+v", run.Status, state.Approval, shot)
 	}
 	approvalID := state.Approval.ID
@@ -480,15 +503,22 @@ func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
 	}
 }
 
-func TestCloudAgentDramaChapterReadCreateAndUpdate(t *testing.T) {
+func cloudAgentDramaChapterFixture(t *testing.T) (*Service, *CloudAgentPageContext, *model.ProjectUnit) {
+	t.Helper()
 	s, db, page := cloudAgentDramaPageFixture(t)
 	chapter := &model.ProjectUnit{ID: "page-chapter", ProjectID: page.ProjectID, Kind: model.ProjectUnitKindChapter, Title: "第一章", SourceText: "原始正文", WordCount: 4, Status: model.ProjectUnitStatusReady, Position: 0}
+	chapter.UpdatedAt = time.Date(2026, 3, 1, 9, 8, 7, 123456789, time.FixedZone("east", 8*3600))
 	if err := db.Create(chapter).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", page.EpisodeID).Update("chapter_ids_json", `["page-chapter"]`).Error; err != nil {
 		t.Fatal(err)
 	}
+	return s, page, chapter
+}
+
+func TestCloudAgentDramaChapterReadCreateAndUpdate(t *testing.T) {
+	s, page, chapter := cloudAgentDramaChapterFixture(t)
 	state := &cloudAgentRuntime{Request: CloudAgentRequest{PageContext: page}}
 	readCall := cloudAgentStoryboardCall(t, agenttool.DramaChapterRead, "chapter-directory", map[string]any{})
 	value, err := cloudAgentHandleDramaChapterRead(s.repo, "user", state, readCall)
@@ -502,6 +532,10 @@ func TestCloudAgentDramaChapterReadCreateAndUpdate(t *testing.T) {
 	value, err = cloudAgentHandleDramaChapterRead(s.repo, "user", state, cloudAgentStoryboardCall(t, agenttool.DramaChapterRead, "chapter-detail", map[string]any{"chapterId": chapter.ID}))
 	if err != nil || value.(map[string]any)["chapter"].(map[string]any)["sourceText"] != chapter.SourceText {
 		t.Fatalf("chapter detail: %+v %v", value, err)
+	}
+	version := value.(map[string]any)["chapter"].(map[string]any)["expectedUpdatedAt"].(time.Time)
+	if !version.Equal(chapter.UpdatedAt) || version.Nanosecond() != 123456789 {
+		t.Fatalf("chapter version lost precision: %v", version)
 	}
 	createCall := cloudAgentStoryboardCall(t, agenttool.DramaEpisodeCreate, "create-episode", map[string]any{"title": "第二章", "text": "第二章正文", "sourceFormat": "script"})
 	if _, err := previewCloudAgentDramaEpisodeCreate(s.repo, "user", page, createCall, s); err != nil {
@@ -517,7 +551,7 @@ func TestCloudAgentDramaChapterReadCreateAndUpdate(t *testing.T) {
 	if created.(map[string]any)["episodeNumber"] != 3 {
 		t.Fatalf("new episode number: %+v", created)
 	}
-	updateCall := cloudAgentStoryboardCall(t, agenttool.DramaChapterUpdate, "update-chapter", map[string]any{"chapterId": chapter.ID, "title": "第一章·修订", "text": "修订后的正文"})
+	updateCall := cloudAgentStoryboardCall(t, agenttool.DramaChapterUpdate, "update-chapter", map[string]any{"chapterId": chapter.ID, "expectedUpdatedAt": version.UTC(), "title": "第一章·修订", "text": "修订后的正文"})
 	preview, err := previewCloudAgentDramaChapterUpdate(s.repo, "user", page, updateCall, s)
 	if err != nil || len(preview.Items) != 1 || !strings.Contains(preview.Description, "不会自动重写") {
 		t.Fatalf("chapter preview: %+v %v", preview, err)
@@ -534,7 +568,79 @@ func TestCloudAgentDramaChapterReadCreateAndUpdate(t *testing.T) {
 	if resultChapter.Title != "第一章·修订" || resultChapter.SourceText != "修订后的正文" {
 		t.Fatalf("chapter was not updated: %+v", resultChapter)
 	}
+	stored, err := s.repo.ProjectUnit(page.ProjectID, chapter.ID)
+	if err != nil || resultChapter.UpdatedAt.Equal(version) || !resultChapter.UpdatedAt.Equal(stored.UpdatedAt) {
+		t.Fatalf("returned version must match the new stored version: %+v %+v %v", resultChapter, stored, err)
+	}
 	if _, err := applyCloudAgentDramaChapterUpdate(s.repo, "other", page, updateCall, s); err == nil {
 		t.Fatal("foreign user updated a chapter")
+	}
+}
+
+func TestCloudAgentDramaChapterRequiresVersionEvenForOldApprovals(t *testing.T) {
+	s, page, chapter := cloudAgentDramaChapterFixture(t)
+	call := cloudAgentStoryboardCall(t, agenttool.DramaChapterUpdate, "old-approval", map[string]any{"chapterId": chapter.ID, "title": "过期提议"})
+	_, previewErr := previewCloudAgentDramaChapterUpdate(s.repo, "user", page, call, s)
+	_, applyErr := applyCloudAgentDramaChapterUpdate(s.repo, "user", page, call, s)
+	for _, err := range []error{previewErr, applyErr} {
+		var field *cloudAgentFieldArgumentError
+		var appErr *AppError
+		if !errors.As(err, &field) || field.Field != "expectedUpdatedAt" || field.Issue != "required" || !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest {
+			t.Fatalf("unversioned request must require a fresh read: %v", err)
+		}
+	}
+	stored, err := s.repo.ProjectUnit(page.ProjectID, chapter.ID)
+	if err != nil || stored.Title != chapter.Title || !stored.UpdatedAt.Equal(chapter.UpdatedAt) {
+		t.Fatalf("old approval changed chapter: %+v %v", stored, err)
+	}
+}
+
+func TestCloudAgentDramaChapterApprovalPreservesConcurrentWebEdit(t *testing.T) {
+	s, page, chapter := cloudAgentDramaChapterFixture(t)
+	call := cloudAgentStoryboardCall(t, agenttool.DramaChapterUpdate, "pending-chapter", map[string]any{
+		"chapterId": chapter.ID, "expectedUpdatedAt": chapter.UpdatedAt, "text": "待审批正文",
+	})
+	run, state := cloudAgentDramaPendingPageApproval(t, s, page, call)
+	text := "用户在网页上手动修改的正文"
+	manual, err := s.UpdateDramaChapter("user", page.ProjectID, chapter.ID, UpdateDramaChapterRequest{Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DecideCloudAgentApproval("user", run.ID, state.Approval.ID, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	run, err = s.repo.CloudAgent("user", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = cloudAgentDecode(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range state.Events {
+		if event.Type == "tool_failed" && event.Payload["toolName"] == agenttool.DramaChapterUpdate {
+			found = strings.Contains(event.Payload["text"].(string), "重新读取")
+		}
+	}
+	if !found {
+		t.Fatal("expired approval did not return a tool failure requesting a fresh read")
+	}
+	_, previewErr := previewCloudAgentDramaChapterUpdate(s.repo, "user", page, call, s)
+	_, writeErr := s.UpdateDramaChapter("user", page.ProjectID, chapter.ID, UpdateDramaChapterRequest{Text: &chapter.SourceText, ExpectedUpdatedAt: &chapter.UpdatedAt})
+	for _, err := range []error{previewErr, writeErr} {
+		var appErr *AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusConflict {
+			t.Fatalf("stale version must report a conflict: %v", err)
+		}
+	}
+	// 模拟服务层读完章节后、写入前有另一笔更新已提交。
+	err = s.repo.UpdateDramaChapterSource(page.ProjectID, chapter.ID, &chapter.UpdatedAt, map[string]any{"source_text": "过期写入"})
+	if !errors.Is(err, repository.ErrTaskStateConflict) {
+		t.Fatalf("repository accepted a stale version: %v", err)
+	}
+	stored, err := s.repo.ProjectUnit(page.ProjectID, chapter.ID)
+	if err != nil || stored.SourceText != text || !stored.UpdatedAt.Equal(manual.UpdatedAt) {
+		t.Fatalf("concurrent edit overwritten: %+v %v", stored, err)
 	}
 }

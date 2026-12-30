@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 
 	"gorm.io/gorm"
 )
@@ -17,11 +18,12 @@ import (
 type signupBonusSpyHost struct {
 	Host
 	userIDs []string
+	err     error
 }
 
-func (h *signupBonusSpyHost) EnsureSignupBonus(userID string) error {
+func (h *signupBonusSpyHost) EnsureSignupBonus(_ *repository.Repository, userID string) error {
 	h.userIDs = append(h.userIDs, userID)
-	return nil
+	return h.err
 }
 
 func newRegistrationTestService(t *testing.T) (*Service, *gorm.DB) {
@@ -147,11 +149,13 @@ func TestLinuxDORegistrationAgreement(t *testing.T) {
 		accepted     bool
 		existing     bool
 		registration bool
+		bonusFailure bool
 		wantError    string
 		wantBonus    int
 	}{
 		{name: "new user without agreement", registration: true, wantError: "请先同意影策服务协议"},
 		{name: "new user with agreement", accepted: true, registration: true, wantBonus: 1},
+		{name: "bonus failure rolls back user and identity", accepted: true, registration: true, bonusFailure: true, wantBonus: 1, wantError: "注册奖励写入失败"},
 		{name: "existing user without agreement", existing: true, registration: true},
 		{name: "existing user with registration closed", existing: true},
 		{name: "agreement does not bypass registration closure", accepted: true, wantError: "管理员未开放新用户注册"},
@@ -159,6 +163,9 @@ func TestLinuxDORegistrationAgreement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, db := newRegistrationTestService(t)
 			bonusHost := &signupBonusSpyHost{Host: svc.host}
+			if tc.bonusFailure {
+				bonusHost.err = &AuthError{Status: 500, Message: tc.wantError}
+			}
 			svc.host = bonusHost
 			if err := db.Create(&model.User{ID: "admin", Username: "admin", Role: model.UserRoleAdmin, Status: model.UserStatusActive}).Error; err != nil {
 				t.Fatal(err)

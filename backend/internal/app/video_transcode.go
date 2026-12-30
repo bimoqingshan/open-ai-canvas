@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
@@ -384,79 +385,89 @@ func (s *Service) runPlaybackTranscode(ctx context.Context, userID string, resou
 	// 转码 goroutine 意外 panic 时把状态落 failed，避免 processing 卡死到下次重启。
 	defer func() {
 		if r := recover(); r != nil {
-			if res, err := s.repo.ResourceForUser(userID, resourceID); err == nil && res != nil {
-				res.PlaybackStatus = model.PlaybackStatusFailed
-				res.PlaybackError = clipText(fmt.Sprintf("转码 panic：%v", r), 1000)
-				_ = persistPlaybackResourceOwned(s.repo, res, owner, "panic")
-			}
+			s.persistTerminalPlayback(ctx, userID, resourceID, owner, "", fmt.Errorf("转码 panic：%v", r))
 		}
 	}()
-	status := model.PlaybackStatusFailed
-	objectKey := ""
-	var errText string
 	dst := filepath.Join(s.dataDir, playbackDirName, resourceID+".mp4")
 	var tmpDst string
-	cleanupTmp := true
+	var err error
+	// 副本已存在且为 H.264（上次转码完成但回写随进程崩溃丢失）：直接置 ready 不重转。
+	if probeVideoCodec(dst) != videoCodecH264 {
+		tmpDst, err = runH264Transcode(ctx, src, dst)
+	}
+	s.persistTerminalPlayback(ctx, userID, resourceID, owner, tmpDst, err)
+}
+
+func (s *Service) persistTerminalPlayback(ctx context.Context, userID, resourceID, owner, tmpDst string, transcodeErr error) {
 	defer func() {
-		if cleanupTmp && tmpDst != "" {
+		if tmpDst != "" {
 			_ = os.Remove(tmpDst)
 		}
 	}()
-	// 副本已存在且为 H.264（上次转码完成但回写随进程崩溃丢失）：直接置 ready 不重转。
-	if probeVideoCodec(dst) == videoCodecH264 {
-		status = model.PlaybackStatusReady
-		objectKey = resourceID + ".mp4"
-	} else {
-		var err error
-		tmpDst, err = runH264Transcode(ctx, src, dst)
-		if err != nil {
-			if ctx.Err() != nil {
-				// 服务优雅停机或租约丢失取消时主动释放本实例租约，让其他实例或下次重启立即恢复。
-				_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
-				return
-			}
-			errText = clipText(err.Error(), 1000)
-		} else {
-			status = model.PlaybackStatusReady
-			objectKey = resourceID + ".mp4"
+	repo := s.repo.WithContext(ctx)
+	var resource *model.Resource
+	persist := func() error {
+		if err := repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); err != nil {
+			return err
 		}
+		// 首次读取成功后固定对象身份，后续写库重试不能重复移动文件或改写新绑定。
+		if resource == nil {
+			res, err := repo.ResourceForUser(userID, resourceID)
+			if err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			resource = res
+			key := resourceID + ".mp4"
+			if tmpDst != "" {
+				if err := os.Rename(tmpDst, filepath.Join(s.dataDir, playbackDirName, key)); err != nil {
+					transcodeErr = fmt.Errorf("保存转码播放副本失败：%w", err)
+				} else {
+					tmpDst = ""
+				}
+			}
+			if transcodeErr != nil {
+				resource.PlaybackStatus = model.PlaybackStatusFailed
+				resource.PlaybackObjectKey = ""
+				resource.PlaybackError = clipText(transcodeErr.Error(), 1000)
+			} else {
+				resource.PlaybackStatus = model.PlaybackStatusReady
+				resource.PlaybackObjectKey = key
+				resource.PlaybackError = ""
+			}
+		}
+		return repo.SaveResourcePlaybackOwned(resource, owner)
 	}
-	if ctx.Err() != nil {
-		_ = s.repo.ReleasePlaybackTranscodeLease(resourceID, owner)
-		return
-	}
-	if owner != "" {
-		if err := s.repo.RenewPlaybackTranscodeLease(resourceID, owner, playbackLeaseTTL); errors.Is(err, repository.ErrResourceObjectUnavailable) {
-			log.Printf("playback transcode persist skipped: resource=%s lease lost before rename", resourceID)
+	backoffs := [...]time.Duration{time.Second, 4 * time.Second, 16 * time.Second}
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		err := persist()
+		if err == nil {
 			return
 		}
-	}
-	res, err := s.repo.ResourceForUser(userID, resourceID)
-	if err != nil || res == nil {
-		log.Printf("playback transcode persist skipped: resource=%s user=%s lookup_error=%v", resourceID, userID, err)
-		return
-	}
-	if tmpDst != "" {
-		if err := os.Rename(tmpDst, dst); err != nil {
-			status = model.PlaybackStatusFailed
-			objectKey = ""
-			errText = clipText(fmt.Sprintf("保存转码播放副本失败：%v", err), 1000)
-		} else {
-			cleanupTmp = false
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, repository.ErrResourceObjectUnavailable) {
+			log.Printf("playback transcode persist skipped: resource=%s error=%v", resourceID, err)
+			return
+		}
+		if attempt == len(backoffs) {
+			log.Printf("playback transcode persist failed: resource=%s attempts=%d error=%v", resourceID, attempt+1, err)
+			return
+		}
+		if sleepContext(ctx, backoffs[attempt]) != nil {
+			break
 		}
 	}
-	res.PlaybackStatus = status
-	res.PlaybackObjectKey = objectKey
-	res.PlaybackError = errText
-	_ = persistPlaybackResourceOwned(s.repo, res, owner, "transcode_complete")
+	if err := s.repo.ReleasePlaybackTranscodeLease(resourceID, owner); err != nil {
+		log.Printf("playback transcode release failed: resource=%s error=%v", resourceID, err)
+	}
 }
 
 type resourcePersister interface {
 	SaveResourcePlayback(resource *model.Resource) error
-}
-
-type ownedResourcePersister interface {
-	SaveResourcePlaybackOwned(resource *model.Resource, owner string) error
 }
 
 func persistPlaybackResource(saver resourcePersister, resource *model.Resource, context string) error {
@@ -465,18 +476,6 @@ func persistPlaybackResource(saver resourcePersister, resource *model.Resource, 
 		err = saver.SaveResourcePlayback(resource)
 		if err == nil {
 			return nil
-		}
-	}
-	log.Printf("playback transcode persist failed: resource=%s context=%s attempts=%d error=%v", resource.ID, context, playbackPersistAttempts, err)
-	return err
-}
-
-func persistPlaybackResourceOwned(saver ownedResourcePersister, resource *model.Resource, owner string, context string) error {
-	var err error
-	for attempt := 1; attempt <= playbackPersistAttempts; attempt++ {
-		err = saver.SaveResourcePlaybackOwned(resource, owner)
-		if err == nil || errors.Is(err, repository.ErrResourceObjectUnavailable) {
-			return err
 		}
 	}
 	log.Printf("playback transcode persist failed: resource=%s context=%s attempts=%d error=%v", resource.ID, context, playbackPersistAttempts, err)
@@ -577,18 +576,24 @@ func (s *Service) BackfillPlaybackTranscodesContext(ctx context.Context) {
 	}
 	cleanupStalePlaybackTempFiles(filepath.Join(s.dataDir, playbackDirName), time.Hour)
 	// 上次进程可能崩溃在转码中途（状态卡 processing），先重置为待判定。
-	_ = s.repo.ResetStuckPlaybackTranscodes()
-	var prevFirstID string
+	repo := s.repo.WithContext(ctx)
+	if err := repo.ResetStuckPlaybackTranscodes(); err != nil && ctx.Err() == nil {
+		log.Printf("reset stuck playback transcodes failed: %v", err)
+	}
+	// 按稳定顺序推进，不让仍待判定的失败项反复占据首批。
+	var after *model.Resource
 	for ctx.Err() == nil {
-		resources, err := s.repo.PlaybackPendingVideos(20)
-		if err != nil || len(resources) == 0 {
+		resources, err := repo.PlaybackPendingVideosAfter(after, 20)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("query pending playback videos failed: %v", err)
+			}
 			break
 		}
-		// 防止数据库持久化出错时同一批记录无限自旋扫描。
-		if resources[0].ID == prevFirstID {
+		if len(resources) == 0 {
 			break
 		}
-		prevFirstID = resources[0].ID
+		after = &resources[len(resources)-1]
 		for i := range resources {
 			if ctx.Err() != nil {
 				return
@@ -603,14 +608,18 @@ func (s *Service) BackfillPlaybackTranscodesContext(ctx context.Context) {
 	// 做一次有界重判（H.264 保持 none，H.265/MPEG-4 Part 2 触发转码），使 codec
 	// 判定规则的变更覆盖规则变更前已导入的文件。每次启动最多重判 20 条最旧行，
 	// 天然收敛且不会重复转码（claim 原子地把 none → processing）。
-	legacy, err := s.repo.PlaybackNoneVideos(20)
-	if err == nil {
-		for i := range legacy {
-			if ctx.Err() != nil {
-				return
-			}
-			s.maybeStartPlaybackTranscode(&legacy[i])
+	legacy, err := repo.PlaybackNoneVideos(20)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("query legacy playback videos failed: %v", err)
 		}
+		return
+	}
+	for i := range legacy {
+		if ctx.Err() != nil {
+			return
+		}
+		s.maybeStartPlaybackTranscode(&legacy[i])
 	}
 }
 

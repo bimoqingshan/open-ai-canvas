@@ -131,12 +131,30 @@ func TestReserveUploadSessionSeparatesCommunityWorkVideoLimitAndAntiAbuse(t *tes
 	if err := svc.ReleaseChunkUploadSession(user.ID, "sess-ok-1"); err != nil {
 		t.Fatal(err)
 	}
-	videoRes := &model.Resource{ID: "res-v1", UserID: user.ID, Kind: "video", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "k1", MimeType: "video/mp4", Size: 1024, DurationMs: 40_000}
+	videoRes := &model.Resource{ID: "res-v1", UserID: user.ID, Kind: "video", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "k1", MimeType: "video/mp4", Size: largeVideoSize, DurationMs: 40_000, UploadKey: normalizedResourceUploadKey([]string{"work-key"})}
 	coverRes := &model.Resource{ID: "res-c1", UserID: user.ID, Kind: "image", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "k2", MimeType: "image/png", Size: 1024}
 	if err := svc.repo.CreateResource(videoRes); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.repo.CreateResource(coverRes); err != nil {
+		t.Fatal(err)
+	}
+	replay := UploadSessionSpec{
+		Purpose: UploadPurposeCommunityWorkVideo, CanvasProjectID: project.ID,
+		Kind: "video", Size: videoRes.Size, DurationMs: videoRes.DurationMs, IdempotencyKey: "work-key",
+	}
+	if err := svc.ReserveUploadSessionWithSpec(user.ID, "work-replay", replay, expires, 32); err != nil {
+		t.Fatalf("community replay of already charged video: %v", err)
+	}
+	if used, err := svc.repo.CommunityVideoDailyUsedBytes(user.ID, time.Now()); err != nil || used != videoRes.Size {
+		t.Fatalf("community usage during replay=%d err=%v", used, err)
+	}
+	newVideo := replay
+	newVideo.IdempotencyKey = "different-work-key"
+	if err := svc.ReserveUploadSessionWithSpec(user.ID, "other-work", newVideo, expires, 32); err == nil {
+		t.Fatal("different video must still respect community quota")
+	}
+	if err := svc.ReleaseChunkUploadSession(user.ID, "work-replay"); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.repo.CreateCommunityWork(&model.CommunityWork{
@@ -152,6 +170,7 @@ func TestReserveUploadSessionSeparatesCommunityWorkVideoLimitAndAntiAbuse(t *tes
 		t.Fatal(err)
 	}
 	if err := svc.ReserveUploadSessionWithSpec(user.ID, "sess-dup-work", UploadSessionSpec{
+		IdempotencyKey:  "work-key",
 		Purpose:         UploadPurposeCommunityWorkVideo,
 		CanvasProjectID: project.ID,
 		Kind:            "video",
@@ -265,8 +284,12 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := svc.ReserveChunkUploadSession(userID, "sess-direct-retry", int64(len(pngPayload)), time.Now().Add(time.Hour), 32); err != nil {
+	spec := UploadSessionSpec{IdempotencyKey: idemKey, Size: int64(len(pngPayload))}
+	if err := svc.ReserveUploadSessionWithSpec(userID, "sess-direct-retry", spec, time.Now().Add(time.Hour), 32); err != nil {
 		t.Fatal(err)
+	}
+	if pending, err := svc.repo.UserPendingUploadReservationBytes(userID); err != nil || pending != spec.Size {
+		t.Fatalf("failed resource retry pending bytes=%d err=%v", pending, err)
 	}
 	res, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-retry", DirectS3CompleteInput{
 		FileName:         "retry.png",
@@ -290,10 +313,13 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 	}
 
 	// 再次用相同幂等键提交应直接复用已就绪记录并清理重复对象。
-	if err := svc.ReserveChunkUploadSession(userID, "sess-direct-dup", int64(len(pngPayload)), time.Now().Add(time.Hour), 32); err != nil {
+	if err := svc.ReserveUploadSessionWithSpec(userID, "sess-direct-dup", spec, time.Now().Add(time.Hour), 32); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-dup", DirectS3CompleteInput{
+	if used, err := svc.repo.DailyUploadBytes(userID, time.Now().UTC().Format("2006-01-02")); err != nil || used != spec.Size {
+		t.Fatalf("ready resource retry daily bytes=%d err=%v", used, err)
+	}
+	duplicateInput := DirectS3CompleteInput{
 		FileName:         "retry.png",
 		Kind:             "image",
 		MimeType:         "image/png",
@@ -306,9 +332,23 @@ func TestCompleteDirectS3UploadReusesFailedIdempotentResource(t *testing.T) {
 		Bucket:           "linghua",
 		ObjectKey:        "new/dup.png",
 		Multipart:        false,
-	})
+	}
+	res2, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-dup", duplicateInput)
 	if err != nil || res2.ID != failedRow.ID || deletedKeys != 2 {
 		t.Fatalf("duplicate ready retry res2=%+v deletedKeys=%d err=%v", res2, deletedKeys, err)
+	}
+	if err := svc.ReserveUploadSessionWithSpec(userID, "sess-direct-lost", spec, time.Now().Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.DeleteResource(userID, res.ID); err != nil {
+		t.Fatal(err)
+	}
+	duplicateInput.ObjectKey = "new/lost.png"
+	if _, err := svc.CompleteDirectS3ResourceUpload(context.Background(), userID, "sess-direct-lost", duplicateInput); err == nil || deletedKeys != 3 {
+		t.Fatalf("lost ready resource must reject replay and delete duplicate, deletedKeys=%d err=%v", deletedKeys, err)
+	}
+	if got, err := svc.resourceForUploadKey(userID, uploadKey); err != nil || got != nil {
+		t.Fatalf("unexpected replacement resource=%+v err=%v", got, err)
 	}
 }
 

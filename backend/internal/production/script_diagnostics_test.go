@@ -5,6 +5,41 @@ import (
 	"testing"
 )
 
+func TestScriptDiagnosticsAcceptOneCompleteAnnotatedArray(t *testing.T) {
+	const shots = `[{"action":"推门","characters":["甲","乙"]},{"dialogue":"[停] 别走。"}]`
+	const fenced = "```json\n" + shots + "\n```"
+	for _, raw := range []string{
+		"以下是结果：" + shots + "。完毕",
+		shots + " 完毕",
+		"<think>取材 [1]</think>分镜如下：\n" + fenced,
+		"[1] 剧本 " + `{"shots":` + shots + `}`,
+	} {
+		got, err := ParseScriptWithDiagnostics(raw)
+		if err != nil || len(got.Shots) != 2 || got.Shots[0].Action != "推门" || got.Shots[1].Dialogue != "[停] 别走。" {
+			t.Fatalf("annotated script %q: %+v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"分镜如下：" + strings.TrimSuffix(shots, "]"),
+		"```json\n" + shots,
+		"以下是结果：" + `[{"action":"开门","action":"关门"}]`,
+		shots + " " + shots,
+		shots + " [",
+		`{"shots":` + shots + `} []`,
+		fenced + "\n" + fenced,
+		fenced + "\n" + shots,
+		shots + "\n" + fenced,
+		`{"cast":[{"action":"推门"}]}`,
+	} {
+		if got, err := ParseScriptWithDiagnostics(raw); err == nil {
+			t.Fatalf("accepted incomplete or ambiguous script %q: %+v", raw, got)
+		}
+	}
+	if got, err := ParseStoryboardSource("以下是结果：" + shots); err == nil && got != nil {
+		t.Fatalf("model-only recovery changed direct import: %+v", got)
+	}
+}
+
 func TestScriptDiagnosticsKeepGoodShotsAndFields(t *testing.T) {
 	result, err := ParseScriptWithDiagnostics(`{shots:[{"action":"推门","characters":["甲",3],"durationSeconds":"3秒"},{"scene":"空镜"},{"dialogue":"你好","camera":{},"durationSeconds":"坏值"}],episode:{"synopsis":"回家","hook":true},cast:[{"kind":"character","name":"甲"},{}]}`)
 	if err != nil || len(result.Shots) != 2 || result.Shots[0].DurationSeconds != 3 || len(result.Shots[0].Characters) != 1 || result.Shots[1].Dialogue != "你好" || len(result.Cast) != 1 || result.Episode.Synopsis != "回家" {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -342,8 +343,11 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			code := "UPSTREAM_ERROR"
 			message := "生成失败"
 			var ae *app.EcommerceAgentError
+			var appErr *service.AppError
 			if errors.As(err, &ae) {
 				code, message = ae.Code, ae.Message
+			} else if errors.As(err, &appErr) && appErr.Code == service.CodeQuotaExceeded {
+				code, message = strings.ToUpper(string(appErr.Reason)), appErr.Message
 			}
 			if errors.Is(err, streamCtx.Err()) || c.Request.Context().Err() != nil {
 				code, message = "CANCELLED", "任务已取消"

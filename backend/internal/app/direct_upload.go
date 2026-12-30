@@ -32,6 +32,7 @@ const (
 
 type UploadSessionSpec struct {
 	Purpose         string
+	IdempotencyKey  string
 	CanvasProjectID string
 	IsTeamWorkspace bool
 	Kind            string
@@ -160,6 +161,7 @@ func (s *Service) ReserveUploadSessionWithSpec(userID, id string, spec UploadSes
 		storedLimit,
 		sessionLimit,
 		communityDailyLimit,
+		normalizedResourceUploadKey([]string{spec.IdempotencyKey}),
 	)
 	return uploadReservationError(err)
 }
@@ -622,6 +624,12 @@ func (s *Service) CompleteDirectS3ResourceUpload(ctx context.Context, userID, re
 	existing, lookupErr := s.resourceForUploadKey(userID, uploadKey)
 	if lookupErr != nil {
 		return nil, lookupErr
+	}
+	if uploadKey != nil && (existing == nil || existing.Status == model.ResourceStatusFailed) {
+		if _, err := s.repo.ActiveUploadReservation(userID, reservationID, input.Size, time.Now()); err != nil {
+			cleanupObject()
+			return nil, uploadReservationError(err)
+		}
 	}
 
 	now := time.Now()

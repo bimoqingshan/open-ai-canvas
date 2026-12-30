@@ -77,7 +77,7 @@ func (q PaymentReconciliationQuery) filter() (repository.PaymentReconciliationFi
 
 func validatePaymentResult(result string) error {
 	switch result {
-	case "", "all", "abnormal", "unchecked", "invalid_bill_record", "matched", "recovered", "local_order_not_found", "provider_record_missing", "amount_mismatch", "trade_no_mismatch", "credit_failed":
+	case "", "all", "abnormal", "unchecked", "invalid_bill_record", "matched", "recovered", "local_order_not_found", "provider_record_missing", "amount_mismatch", "trade_no_mismatch", "credit_failed", "referral_review":
 		return nil
 	default:
 		return BadAuthRequest("无效的对账结果")
@@ -248,6 +248,9 @@ func (s *Service) paymentProviderDisplayName(id string) string {
 }
 
 func paymentExportLabel(value string) string {
+	if value == string(model.PaymentReconciliationReferralReview) {
+		return "返佣待复核"
+	}
 	if value == string(model.PaymentReconciliationInvalidBillRecord) {
 		return "账单明细异常"
 	}

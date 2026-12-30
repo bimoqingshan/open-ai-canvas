@@ -48,7 +48,7 @@ func TestPaymentReconciliationResumesAndCreditsOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 	if err := db.AutoMigrate(&model.PaymentOrder{}, &model.PaymentProviderConfig{}, &model.PaymentReconciliationRun{},
-		&model.PaymentReconciliationItem{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ReferralBinding{}, &model.AdminAuditEvent{}); err != nil {
+		&model.PaymentReconciliationItem{}, &model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.ReferralBinding{}, &model.ReferralCommission{}, &model.AdminAuditEvent{}); err != nil {
 		t.Fatal(err)
 	}
 	for i, kind := range []string{"order", "bill"} {
@@ -105,6 +105,111 @@ func TestPaymentReconciliationResumesAndCreditsOnce(t *testing.T) {
 	missing, err := s.runPaymentReconciliation(ctx, nil, order.ProviderID, day.AddDate(0, 0, -1).Format(time.DateOnly))
 	if err == nil || missing == nil || missing.Status != model.PaymentReconciliationFailed || missing.BillImportedAt != nil || missing.Error != "TRADE_BILL_NOT_FOUND" {
 		t.Fatalf("missing bill treated as complete: %+v, %v", missing, err)
+	}
+}
+
+func TestReconcileCreditedOrderReferral(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		testReconcileCreditedOrderReferral(t, newSQLiteTestDB(t))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		_, db := newProjectNameConflictPostgresService(t)
+		conn, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		testReconcileCreditedOrderReferral(t, db)
+	})
+}
+
+func testReconcileCreditedOrderReferral(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if err := db.AutoMigrate(&model.User{}, &model.SystemSetting{}, &model.ReferralBinding{}, &model.ReferralCommission{},
+		&model.CreditAccount{}, &model.CreditLedgerEntry{}, &model.PaymentOrder{}, &model.PaymentProviderConfig{},
+		&model.PaymentReconciliationRun{}, &model.PaymentReconciliationItem{}, &model.AdminAuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().In(paymentBillLocation).AddDate(0, 0, -2)
+	before := day.Add(-time.Hour)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	provider := &reconciliationTestProvider{t: t, result: payment.Result{MerchantOrderNo: "sale", ProviderTradeNo: "trade"}}
+	registry, err := payment.NewRegistry(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+	s.paymentRegistry.Store(registry)
+	setting := model.SystemSetting{Key: referralSettingKey, ValueJSON: `{"enabled":true,"mode":"all","commissionRateBasisPoints":1000}`, CreatedAt: before, UpdatedAt: before}
+	order := model.PaymentOrder{ID: "o", UserID: "buyer", MerchantOrderNo: "sale", ProviderID: PaymentProviderAlipay,
+		Status: model.PaymentOrderCredited, ProviderPaidAt: &day, CreditedAt: &day, ProviderTradeNo: &provider.result.ProviderTradeNo,
+		ChargeAmountFen: 101, AmountFen: 100, ChargeCurrency: "CNY", CreditsMicrocredits: 1_000_000}
+	for _, fixture := range []any{
+		&setting, &order,
+		&model.User{ID: "ref", Username: "ref", Status: model.UserStatusActive, CreatedAt: before, UpdatedAt: before},
+		&model.ReferralBinding{InviteeUserID: "buyer", InviterUserID: "ref", CreatedAt: before},
+		&model.PaymentProviderConfig{ID: "bill", ProviderID: PaymentProviderAlipay, PluginID: PaymentPluginAlipayPage, Version: 1, ConfigCipher: `{"fixture":"bill"}`},
+	} {
+		if err := db.Create(fixture).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	request := RunPaymentReconciliationRequest{ProviderID: order.ProviderID, BillDate: day.Format(time.DateOnly)}
+	check := func(want model.PaymentReconciliationResult, resolved bool) *model.PaymentReconciliationRun {
+		t.Helper()
+		run, err := s.RunPaymentReconciliation(ctx, admin, request)
+		if err != nil || run.Status != model.PaymentReconciliationCompleted {
+			t.Fatalf("run=%+v err=%v", run, err)
+		}
+		page, err := s.AdminPaymentReconciliationItems(admin, run.ID, string(want), 1, 10)
+		if err != nil || len(page.Items) != 1 || page.Items[0].PaymentOrderID != order.ID || page.Items[0].Resolved != resolved {
+			t.Fatalf("want %s resolved=%t, got %+v err=%v", want, resolved, page, err)
+		}
+		return run
+	}
+	check(model.PaymentReconciliationAmountMismatch, false)
+	if err := db.Model(&order).Update("charge_amount_fen", 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&setting).Update("updated_at", day.Add(time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
+	review := check(model.PaymentReconciliationReferralReview, false)
+	csv, err := s.AdminPaymentReconciliationItemsCSV(ctx, admin, review.ID, "referral_review")
+	if err != nil || !strings.Contains(string(csv), "返佣待复核") || !strings.Contains(string(csv), "入账时的推广规则") {
+		t.Fatalf("review CSV=%s err=%v", csv, err)
+	}
+	if err := db.Model(&setting).Update("updated_at", before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.User{}).Where("id = ?", "ref").Update("is_promoter", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(model.PaymentReconciliationReferralReview, false)
+	assertModelCount(t, db, &model.ReferralCommission{}, "payment_order_id = ?", 0, order.ID)
+	if err := db.Model(&model.User{}).Where("id = ?", "ref").Update("updated_at", before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if db.Dialector.Name() == "sqlite" {
+		if err := db.Exec("CREATE TRIGGER stop_save BEFORE UPDATE ON payment_reconciliation_items WHEN NEW.result = 'recovered' BEGIN SELECT RAISE(ABORT, 'save failed'); END").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RunPaymentReconciliation(ctx, admin, request); err == nil {
+			t.Fatal("expected failed item save")
+		}
+		assertModelCount(t, db, &model.ReferralCommission{}, "payment_order_id = ?", 0, order.ID)
+		if err := db.Exec("DROP TRIGGER stop_save").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(model.PaymentReconciliationRecovered, true)
+	check(model.PaymentReconciliationMatched, true)
+	assertModelCount(t, db, &model.ReferralCommission{}, "payment_order_id = ?", 1, order.ID)
+	assertModelCount(t, db, &model.CreditLedgerEntry{}, "payment_order_id = ? AND type = ?", 1, order.ID, model.CreditLedgerReferral)
+	var account model.CreditAccount
+	if err := db.First(&account, "user_id = ?", "ref").Error; err != nil || account.AvailableMicrocredits != 100_000 || provider.queries != 0 {
+		t.Fatalf("account=%+v err=%v queries=%d", account, err, provider.queries)
 	}
 }
 

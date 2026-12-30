@@ -98,6 +98,10 @@ func (s *Service) referralSetting() (ReferralSetting, error) {
 	if err != nil {
 		return ReferralSetting{}, err
 	}
+	return decodeReferralSetting(stored)
+}
+
+func decodeReferralSetting(stored *model.SystemSetting) (ReferralSetting, error) {
 	var setting ReferralSetting
 	if json.Unmarshal([]byte(stored.ValueJSON), &setting) != nil {
 		return ReferralSetting{}, errors.New("推广设置格式无效")
@@ -363,9 +367,13 @@ func (s *Service) retryReferralCommission(job *model.PaymentNotification) error 
 	return s.repo.CompletePaymentNotification(job.ID)
 }
 
+func isReferralTopup(order *model.PaymentOrder) bool {
+	return order != nil && order.Status == model.PaymentOrderCredited && topupProductKind(order.ProductKind) == model.TopupProductKindCredits && order.CreditsMicrocredits > 0
+}
+
 // 支付通知、查单和对账共用资格判断，按 payment_order_id 去重。
 func (s *Service) tryGrantReferralCommission(order *model.PaymentOrder) error {
-	if order == nil || order.Status != model.PaymentOrderCredited || topupProductKind(order.ProductKind) != model.TopupProductKindCredits || order.CreditsMicrocredits <= 0 {
+	if !isReferralTopup(order) {
 		return nil
 	}
 	binding, err := s.repo.ReferralBindingByInvitee(order.UserID)
@@ -386,19 +394,70 @@ func (s *Service) tryGrantReferralCommission(order *model.PaymentOrder) error {
 	if err != nil {
 		return err
 	}
+	_, err = issueReferralCommission(s.repo, order, inviter, setting)
+	return err
+}
+
+func issueReferralCommission(repo *repository.Repository, order *model.PaymentOrder, inviter *model.User, setting ReferralSetting) (bool, error) {
 	if !referralEligible(inviter, setting) {
-		return nil
+		return false, nil
 	}
 	amount := referralCommissionAmount(order.CreditsMicrocredits, setting.CommissionRateBasisPoints)
 	if amount <= 0 {
-		return nil
+		return false, nil
 	}
-	_, err = s.repo.GrantReferralCommission(&model.ReferralCommission{
+	return repo.GrantReferralCommission(&model.ReferralCommission{
 		ID: newID(), InviterUserID: inviter.ID, InviteeUserID: order.UserID, PaymentOrderID: order.ID,
 		OrderAmountFen: order.AmountFen, OrderCreditsMicrocredits: order.CreditsMicrocredits,
 		RateBasisPoints: setting.CommissionRateBasisPoints, CommissionMicrocredits: amount,
 	}, "推广返佣 · 邀请用户充值")
-	return err
+}
+
+// 订单不保存历史推广比例。只有归属、推广设置和推广人资格均能追溯到入账时，才自动补发。
+func reconcilePaymentReferral(repo *repository.Repository, item *model.PaymentReconciliationItem, order *model.PaymentOrder, binding model.ReferralBinding) error {
+	review := func(reason string) {
+		item.Result, item.Resolved = model.PaymentReconciliationReferralReview, false
+		item.Detail = "充值已入账，未自动补发返佣。" + reason
+	}
+	if order.CreditedAt == nil || order.CreditedAt.IsZero() || binding.CreatedAt.IsZero() {
+		review("请核对入账时间和邀请关系。")
+		return nil
+	}
+	credited := *order.CreditedAt
+	if binding.CreatedAt.After(credited) {
+		return nil
+	}
+	stored, err := repo.SystemSettingOptional(referralSettingKey)
+	if err != nil {
+		return err
+	}
+	if stored == nil || stored.UpdatedAt.IsZero() || stored.UpdatedAt.After(credited) {
+		review("请核对入账时的推广规则和返佣比例。")
+		return nil
+	}
+	setting, err := decodeReferralSetting(stored)
+	if err != nil {
+		return err
+	}
+	if !setting.Enabled || referralCommissionAmount(order.CreditsMicrocredits, setting.CommissionRateBasisPoints) == 0 {
+		return nil
+	}
+	inviter, err := repo.User(binding.InviterUserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if inviter == nil || inviter.UpdatedAt.IsZero() || inviter.UpdatedAt.After(credited) {
+		review("请核对入账时的推广人资格。")
+		return nil
+	}
+	granted, err := issueReferralCommission(repo, order, inviter, setting)
+	if err != nil {
+		return err
+	}
+	if granted {
+		item.Result, item.Detail = model.PaymentReconciliationRecovered, "充值已入账，已补发推广返佣"
+	}
+	return nil
 }
 
 // referralCommissionAmount 先除后乘避免大额积分与比例相乘溢出，结果向下取整到微积分。

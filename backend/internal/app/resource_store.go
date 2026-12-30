@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 func (s *Service) UploadResource(userID string, header *multipart.FileHeader, kind string, width int, height int, durationMs int64, uploadIdentity ...string) (*model.Resource, error) {
@@ -139,6 +140,12 @@ func (s *Service) uploadResourceFileWithPurposeContext(ctx context.Context, user
 	}
 	if existing != nil && existing.Status == model.ResourceStatusPending {
 		return nil, resourceUploadInProgress()
+	}
+	// 会话创建后原资源可能被删除或失效。写入新对象或认领失败记录前必须有足额预留。
+	if reservationID != "" && uploadKey != nil && (existing == nil || existing.Status == model.ResourceStatusFailed) {
+		if _, err := s.repo.ActiveUploadReservation(userID, reservationID, size, time.Now()); err != nil {
+			return nil, uploadReservationError(err)
+		}
 	}
 	mimeType, err := detectUploadedMimeType(file)
 	if err != nil {
@@ -373,7 +380,7 @@ func (s *Service) resourceForUploadKey(userID string, uploadKey *string) (*model
 }
 
 func resourceUploadInProgress() *AppError {
-	err := NewAppError(http.StatusConflict, "相同素材正在上传，请稍后重试")
+	err := NewAppError(http.StatusConflict, repository.ErrUploadInProgress.Error())
 	err.Retryable = true
 	return err
 }
@@ -731,7 +738,7 @@ func probeLocalCommunityVideoDurationMsContext(ctx context.Context, file io.Read
 
 func validateResourceUploadIdentity(resource *model.Resource, kind, mimeType string, size int64) error {
 	if resource.Size != size || resource.Kind != kind || resource.MimeType != mimeType {
-		return NewAppError(http.StatusConflict, "上传幂等标识已用于其他文件")
+		return NewAppError(http.StatusConflict, repository.ErrUploadIdentityConflict.Error())
 	}
 	return nil
 }

@@ -91,6 +91,24 @@ func (r *Repository) AssetsResourceRecords(assetIDs []string) ([]model.AssetVers
 	return versions, representations, nil
 }
 
+// AssetPurgeReferences 个人空间彻底删除时，任务用于判断占用，其他素材、短剧和调用日志用于保留共享文件。
+func (r *Repository) AssetPurgeReferences(userID string, assetIDs, resourceIDs []string) (ResourceReferenceSnapshot, error) {
+	snapshot, err := r.OtherAssetResourceReferences(userID, assetIDs, resourceIDs...)
+	if err != nil {
+		return snapshot, err
+	}
+	for _, lookup := range []func(string, []string) ([]ResourceDirectReference, error){
+		r.taskResourceReferences, r.DramaResourceReferences, r.APICallLogResourceReferences,
+	} {
+		refs, err := lookup(userID, resourceIDs)
+		if err != nil {
+			return snapshot, err
+		}
+		snapshot.Direct = append(snapshot.Direct, refs...)
+	}
+	return snapshot, nil
+}
+
 // OtherAssetResourceReferences 只查询整批删除范围之外的素材，不扫描任务和画布。
 // 传入待删资源 ID 时在 SQL 层以 LIKE 预筛与列投影缩小扫描范围，避免把用户全部资产 JSON 拉进内存。
 func (r *Repository) OtherAssetResourceReferences(userID string, excludedAssetIDs []string, resourceIDs ...string) (ResourceReferenceSnapshot, error) {
@@ -1425,19 +1443,7 @@ func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []st
 					return ErrResourceCleanupStillReferenced
 				}
 			}
-		}
-		if deleteReferencedResources {
-			// 彻底删除：移除被删资源的画布历史索引，让删除 worker 可以释放物理对象；
-			// 历史快照正文保留，恢复该版本时由画布断链修复处理失效媒体。
-			if len(resourceIDs) > 0 {
-				if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.CanvasSnapshotResource{}).Error; err != nil {
-					return err
-				}
-			}
-		} else {
-			if err := txRepo.RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
-				return err
-			}
+			// 任务可能在首次检查后重新入队，必须在资源锁内复查，再移除历史索引。
 			references, err := txRepo.taskResourceReferences(userID, resourceIDs)
 			if err != nil {
 				return err
@@ -1446,6 +1452,14 @@ func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []st
 				if reference.BlocksAssetDelete() {
 					return ErrResourceCleanupStillReferenced
 				}
+			}
+			if deleteReferencedResources {
+				// 彻底删除只移除历史索引，保留快照正文供恢复时修复失效媒体。
+				if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.CanvasSnapshotResource{}).Error; err != nil {
+					return err
+				}
+			} else if err := txRepo.RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
+				return err
 			}
 		}
 		versionIDs := tx.Model(&model.AssetVersion{}).Select("id").Where("asset_id IN ?", assetIDs)

@@ -11,6 +11,7 @@ import (
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 type OfficialAssetRecommendationDetail struct {
@@ -458,11 +459,19 @@ func (s *Service) ResubmitOfficialAssetRecommendation(user *model.User, id, note
 	}
 	now := time.Now().UTC()
 	fields := map[string]any{"note": strings.TrimSpace(note), "snapshot_json": string(raw), "consent_version": consentVersion, "consent_at": now, "status": model.OfficialAssetRecommendationPending, "reviewer_id": "", "reviewer_note": "", "reviewed_at": nil, "official_asset_id": "", "updated_at": now}
-	if err := s.repo.UpdateOfficialAssetRecommendation(row.ID, fields); err != nil {
-		return nil, err
+	if err := s.repo.UpdateOfficialAssetRecommendation(row, fields, nil); err != nil {
+		return nil, recommendationWriteError(err)
 	}
 	return s.repo.OfficialAssetRecommendationByID(row.ID)
 }
+
+func recommendationWriteError(err error) error {
+	if errors.Is(err, repository.ErrOfficialRecommendationChanged) {
+		return creationConflict("推荐已更新，请刷新后重试")
+	}
+	return err
+}
+
 func (s *Service) ReviewOfficialAssetRecommendation(user *model.User, id, action, note string, metadata *OfficialAssetRecommendationReviewMetadata) (*model.OfficialAssetRecommendation, error) {
 	if err := s.RequireAdmin(user); err != nil {
 		return nil, err
@@ -484,6 +493,7 @@ func (s *Service) ReviewOfficialAssetRecommendation(user *model.User, id, action
 	now := time.Now().UTC()
 	status := actionToRecommendationStatus(action)
 	fields := map[string]any{"status": status, "reviewer_id": user.ID, "reviewer_note": strings.TrimSpace(note), "reviewed_at": now, "updated_at": now}
+	var oa *model.OfficialAsset
 	if action == "approve" {
 		if row.ConsentVersion != officialRecommendationConsentVersion || row.ConsentAt == nil {
 			return nil, BadAuthRequest("尚未确认素材使用授权，请退回并让推荐人重新提交")
@@ -557,18 +567,19 @@ func (s *Service) ReviewOfficialAssetRecommendation(user *model.User, id, action
 		if e != nil {
 			return nil, e
 		}
-		oa := &model.OfficialAsset{ID: "oas_" + kernel.NewID(), ResourceID: resourceID, Title: title, Description: description, MediaType: media, Category: model.AssetCategory(category), TagsJSON: tagsJSON, SourceName: sourceName, SourceURL: sourceURL, LicenseNote: licenseNote, UsageNote: usageNote, Status: model.OfficialAssetStatusPublished, CreatedBy: user.ID, CreatedAt: now, UpdatedAt: now, PublishedAt: &now}
+		oa = &model.OfficialAsset{ID: "oas_" + kernel.NewID(), ResourceID: resourceID, Title: title, Description: description, MediaType: media, Category: model.AssetCategory(category), TagsJSON: tagsJSON, SourceName: sourceName, SourceURL: sourceURL, LicenseNote: licenseNote, UsageNote: usageNote, Status: model.OfficialAssetStatusPublished, CreatedBy: user.ID, CreatedAt: now, UpdatedAt: now, PublishedAt: &now}
 		if asset.Kind == "entity" {
 			oa.CharacterSnapshotJSON = submittedCharacterSnapshot
 		}
 		fields["official_asset_id"] = oa.ID
-		if e = s.repo.ApproveOfficialAssetRecommendation(row.ID, oa, fields); e != nil {
-			return nil, e
-		}
-		row.OfficialAssetID = oa.ID
-	} else if err = s.repo.UpdateOfficialAssetRecommendation(row.ID, fields); err != nil {
-		return nil, err
 	}
+	if err := s.repo.UpdateOfficialAssetRecommendation(row, fields, oa); err != nil {
+		return nil, recommendationWriteError(err)
+	}
+	if oa != nil {
+		row.OfficialAssetID = oa.ID
+	}
+	row.UpdatedAt = now
 	row.Status = status
 	row.ReviewerID = user.ID
 	row.ReviewerNote = strings.TrimSpace(note)

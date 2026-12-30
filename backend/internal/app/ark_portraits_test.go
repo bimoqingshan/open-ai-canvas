@@ -171,6 +171,52 @@ func arkTestReference(id string) *canvasGenerationInput {
 	return &canvasGenerationInput{Mode: "video", ReferenceImages: []providerMedia{{URL: "asset://" + id}}}
 }
 
+func TestArkLibraryCertificationDistinguishesCorruptAndMissingAssets(t *testing.T) {
+	s, db, _ := arkPortraitTestService(t)
+	group := model.ArkPortraitGroup{ID: "group", UserID: "user", Scope: arkGroupScopeUser}
+	portrait := model.ArkPortraitAsset{
+		ID: "portrait", UserID: group.UserID, GroupID: group.ID, AssetType: "Image",
+		ResourceID: "portrait-res", LibraryAssetID: "original", ArkAssetID: "upstream-id",
+	}
+	if err := db.Create(&portrait).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := model.Asset{ID: portrait.LibraryAssetID, UserID: portrait.UserID, Kind: "image", PayloadJSON: "null"}
+	if err := db.Create(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"null", `{"data":`, "[]"} {
+		if err := db.Model(&original).Update("payload_json", invalid).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := s.syncArkLibraryAfterActive(&portrait, group); err == nil {
+			t.Fatalf("certifying malformed asset %q succeeded", invalid)
+		}
+		if err := s.uncertifyArkLibraryAsset(portrait.UserID, original.ID, portrait.ID); err == nil {
+			t.Fatalf("uncertifying malformed asset %q succeeded", invalid)
+		}
+		stored, err := s.repo.AssetForUser(portrait.UserID, original.ID)
+		if err != nil || stored.PayloadJSON != invalid || portrait.LibraryAssetID != original.ID {
+			t.Fatalf("corrupt asset was changed or rebound: %#v, link=%s, err=%v", stored, portrait.LibraryAssetID, err)
+		}
+	}
+	newID := arkOwnLibraryAssetID(portrait.ID)
+	var count int64
+	if err := db.Model(&model.Asset{}).Where("id = ?", newID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("unexpected replacement: count=%d, err=%v", count, err)
+	}
+	if err := db.Delete(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncArkLibraryAfterActive(&portrait, group); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := s.repo.AssetForUser(portrait.UserID, newID)
+	if err != nil || replacement.Category != model.AssetCategoryArk || portrait.LibraryAssetID != newID {
+		t.Fatalf("missing asset not replaced: %#v, link=%s, err=%v", replacement, portrait.LibraryAssetID, err)
+	}
+}
+
 func TestArkRealGroupChargesOnVerificationReviewsUploadsAndCertifiesLibrary(t *testing.T) {
 	s, db, fake := arkPortraitTestService(t, func(value *arkPrivateAssetSettingValue) {
 		value.BillingEnabled, value.RealGroupPriceMicrocredits = true, 5*CreditScale

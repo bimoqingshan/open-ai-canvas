@@ -42,11 +42,7 @@ func (s *Service) requireStoredFileCapacityWhileLocked(userID string, taskType s
 	if storedLimit <= 0 {
 		return nil
 	}
-	storedBytes, err := s.repo.UserStoredFileBytes(userID)
-	if err != nil {
-		return err
-	}
-	reservedBytes, err := s.repo.UserPendingUploadReservationBytes(userID)
+	storedBytes, reservedBytes, err := s.repo.UploadStorageSnapshot(userID)
 	if err != nil {
 		return err
 	}

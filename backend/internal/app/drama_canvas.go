@@ -412,7 +412,10 @@ func (s *Service) prepareDramaSegmentAdoption(userID, projectID, episodeID strin
 		return nil, BadAuthRequest("请选择已完成的视频")
 	}
 	// 并行出片的段不以上一段尾帧为首帧，换掉本段不影响后续段，级联重生成只会白白计费。
-	settings := parseDramaSettings(productionRow.SettingsJSON)
+	settings, settingsErr := parseDramaSettingsStrict(productionRow.SettingsJSON)
+	if req.Cascade && settingsErr != nil {
+		return nil, settingsErr
+	}
 	cascadeThrough := index
 	if req.Cascade && !settings.parallelVideo() {
 		cascadeThrough = rows[len(rows)-1].SegmentIndex

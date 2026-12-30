@@ -3,14 +3,67 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func TestResourceOffloadRedactsInitialAndRetryErrors(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.AutoMigrate(&model.ResourceOffloadJob{}, &model.Task{}, &model.TaskLog{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{repo: repository.New(db), dataDir: t.TempDir()}
+	staged := filepath.Join(t.TempDir(), "staged.png")
+	if err := os.WriteFile(staged, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{ID: "task", UserID: "owner"}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	res := &model.Resource{ID: "image", UserID: task.UserID, Kind: "image", MimeType: "image/png", Size: 4, Provider: "s3", ObjectKey: "image.png"}
+	// 签名链接可能长于错误字段上限，脱敏后仍应保留结尾的失败原因。
+	signed := "https://store.example.invalid/image?X-Amz-Signature=" + strings.Repeat("a", 1100)
+	cause := errors.New("Put " + signed + ": dial tcp 192.0.2.10:443: connect: timeout")
+	if err := svc.fallbackTaskMediaToLocal(task, res, staged, cause); err != nil {
+		t.Fatal(err)
+	}
+	check := func(code, detail string) {
+		t.Helper()
+		var stored model.ResourceOffloadJob
+		if err := db.Where("resource_id = ?", res.ID).First(&stored).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != model.ResourceOffloadStatusPending || stored.LeaseOwner != "" || stored.LastErrorCode != code {
+			t.Fatalf("offload state=%s lease=%q code=%q", stored.Status, stored.LeaseOwner, stored.LastErrorCode)
+		}
+		if strings.Contains(stored.LastError, "store.example.invalid") || strings.Contains(stored.LastError, "X-Amz-Signature") || strings.Contains(stored.LastError, "192.0.2.") {
+			t.Error("stored offload error includes a URL or IP address")
+		}
+		if !strings.Contains(stored.LastError, detail) {
+			t.Errorf("stored offload error lost the cause %q", detail)
+		}
+	}
+	check(classifyStorageError(cause).Label(), "connect: timeout")
+	if err := db.Model(&model.ResourceOffloadJob{}).Where("resource_id = ?", res.ID).Update("next_attempt_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	job, err := svc.repo.ClaimNextResourceOffloadJobForLocalOwner(svc.resourceOffloadLocalOwner(), "worker", time.Minute)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	svc.retryResourceOffload(job, "worker", "upload_failed", "Put "+signed+": write tcp 192.0.2.11:443: broken pipe")
+	check("upload_failed", "broken pipe")
+}
 
 func TestCancelResourceOffloadPreservesSharedOSSObject(t *testing.T) {
 	db := newSQLiteTestDB(t)

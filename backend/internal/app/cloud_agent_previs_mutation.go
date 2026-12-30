@@ -518,6 +518,33 @@ func cloudAgentPrevisValidateTransform(value any, label string) error {
 	return nil
 }
 
+func cloudAgentPrevisValidateKeyframes(value any, label string, allowLift bool) error {
+	keyframes := creationMaps(value)
+	seen := make(map[string]bool, len(keyframes))
+	for _, keyframe := range keyframes {
+		id := stringValue(keyframe["id"])
+		if err := validateCloudAgentID(id, label+" ID", 120); err != nil {
+			return err
+		}
+		if seen[id] {
+			return BadAuthRequest(label + " ID 重复：" + id)
+		}
+		seen[id] = true
+		if err := cloudAgentPrevisFiniteInRange(numberValue(keyframe["time"], math.NaN()), label+" time", 0, 60); err != nil {
+			return err
+		}
+		if err := cloudAgentPrevisValidateTransform(keyframe["transform"], label+" "+id); err != nil {
+			return err
+		}
+		if lift := keyframe["lift"]; allowLift && lift != nil {
+			if err := cloudAgentPrevisFiniteInRange(numberValue(lift, math.NaN()), "对象关键帧 lift（离地高度）", 0, 1000); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func cloudAgentPrevisValidateScene(scene map[string]any) error {
 	if err := validateCloudAgentID(stringValue(scene["id"]), "导演场景 ID", 80); err != nil {
 		return err
@@ -625,23 +652,8 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 				}
 			}
 		}
-		if keyframes, ok := object["keyframes"]; ok {
-			for _, keyframe := range creationMaps(keyframes) {
-				if err := validateCloudAgentID(stringValue(keyframe["id"]), "对象关键帧 ID", 120); err != nil {
-					return err
-				}
-				if err := cloudAgentPrevisFiniteInRange(numberValue(keyframe["time"], math.NaN()), "对象关键帧 time", 0, 60); err != nil {
-					return err
-				}
-				if err := cloudAgentPrevisValidateTransform(keyframe["transform"], "对象关键帧 "+stringValue(keyframe["id"])); err != nil {
-					return err
-				}
-				if lift, ok := keyframe["lift"]; ok && lift != nil {
-					if err := cloudAgentPrevisFiniteInRange(numberValue(lift, math.NaN()), "对象关键帧 lift（离地高度）", 0, 1000); err != nil {
-						return err
-					}
-				}
-			}
+		if err := cloudAgentPrevisValidateKeyframes(object["keyframes"], "对象关键帧", true); err != nil {
+			return err
 		}
 		if motionPath, ok := object["motionPath"].(map[string]any); ok {
 			if err := cloudAgentPrevisValidateMotionPath(motionPath); err != nil {
@@ -674,18 +686,8 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 		if err := cloudAgentPrevisValidateTransform(camera["transform"], "导演摄影机 "+id); err != nil {
 			return err
 		}
-		if keyframes, ok := camera["keyframes"]; ok {
-			for _, keyframe := range creationMaps(keyframes) {
-				if err := validateCloudAgentID(stringValue(keyframe["id"]), "摄影机关键帧 ID", 120); err != nil {
-					return err
-				}
-				if err := cloudAgentPrevisFiniteInRange(numberValue(keyframe["time"], math.NaN()), "摄影机关键帧 time", 0, 60); err != nil {
-					return err
-				}
-				if err := cloudAgentPrevisValidateTransform(keyframe["transform"], "摄影机关键帧 "+stringValue(keyframe["id"])); err != nil {
-					return err
-				}
-			}
+		if err := cloudAgentPrevisValidateKeyframes(camera["keyframes"], "摄影机关键帧", false); err != nil {
+			return err
 		}
 		if err := cloudAgentPrevisValidateCameraMoves(id, camera); err != nil {
 			return err
@@ -1332,6 +1334,19 @@ func cloudAgentPrevisValidateEasing(value string) error {
 	return cloudAgentPrevisValidateEnum(value, "关键帧 easing", "step", "linear", "smooth")
 }
 
+func cloudAgentPrevisNextTrackID(prefix string, entries []map[string]any) string {
+	used := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		used[stringValue(entry["id"])] = true
+	}
+	for seq := len(entries) + 1; ; seq++ {
+		id := fmt.Sprintf("%s-%d", prefix, seq)
+		if !used[id] {
+			return id
+		}
+	}
+}
+
 func cloudAgentPrevisUpsertKeyframe(item map[string]any, operation cloudAgentPrevisPatchOperation, duration float64) error {
 	if operation.Time == nil {
 		return BadAuthRequest("关键帧操作需要 time")
@@ -1347,38 +1362,39 @@ func cloudAgentPrevisUpsertKeyframe(item map[string]any, operation cloudAgentPre
 		return err
 	}
 	keyframes := creationMaps(item["keyframes"])
+	var target map[string]any
 	keyframeID := ""
 	if operation.KeyframeID != nil {
 		if err := validateCloudAgentID(*operation.KeyframeID, "keyframeId", 120); err != nil {
 			return err
 		}
 		keyframeID = *operation.KeyframeID
+		target = cloudAgentPrevisFindByID(keyframes, keyframeID)
 	}
-	match := -1
-	for index, keyframe := range keyframes {
-		if (keyframeID != "" && stringValue(keyframe["id"]) == keyframeID) || math.Abs(numberValue(keyframe["time"], math.NaN())-*operation.Time) < 0.001 {
-			match = index
-			break
+	if target == nil {
+		for _, keyframe := range keyframes {
+			if math.Abs(numberValue(keyframe["time"], math.NaN())-*operation.Time) < 0.001 {
+				if keyframeID != "" {
+					return BadAuthRequest("目标时间已存在其他关键帧，请调整 time 或修改原关键帧的 keyframeId")
+				}
+				target = keyframe
+				break
+			}
 		}
 	}
-	if match < 0 {
+	if target == nil {
 		if keyframeID == "" {
-			keyframeID = fmt.Sprintf("%s-kf-%d", stringValue(item["id"]), len(keyframes)+1)
+			keyframeID = cloudAgentPrevisNextTrackID(stringValue(item["id"])+"-kf", keyframes)
 		}
-		keyframe := map[string]any{"id": keyframeID, "time": *operation.Time, "transform": transform}
-		if operation.Easing != "" {
-			keyframe["easing"] = operation.Easing
-		}
-		keyframes = append(keyframes, keyframe)
+		target = map[string]any{"id": keyframeID}
+		keyframes = append(keyframes, target)
+	}
+	target["time"] = *operation.Time
+	target["transform"] = transform
+	if operation.Easing == "" {
+		delete(target, "easing")
 	} else {
-		keyframes[match]["id"] = keyframeIDOrExisting(keyframeID, keyframes[match])
-		keyframes[match]["time"] = *operation.Time
-		keyframes[match]["transform"] = transform
-		if operation.Easing == "" {
-			delete(keyframes[match], "easing")
-		} else {
-			keyframes[match]["easing"] = operation.Easing
-		}
+		target["easing"] = operation.Easing
 	}
 	for i := range keyframes {
 		for j := i + 1; j < len(keyframes); j++ {
@@ -1389,13 +1405,6 @@ func cloudAgentPrevisUpsertKeyframe(item map[string]any, operation cloudAgentPre
 	}
 	item["keyframes"] = keyframes
 	return nil
-}
-
-func keyframeIDOrExisting(requested string, existing map[string]any) string {
-	if requested != "" {
-		return requested
-	}
-	return stringValue(existing["id"])
 }
 
 func cloudAgentPrevisRemoveKeyframe(item map[string]any, operation cloudAgentPrevisPatchOperation) error {
@@ -2227,21 +2236,27 @@ func applyCloudAgentPrevisMutation(repo *repository.Repository, userID, canvasID
 	if err != nil {
 		return nil, err
 	}
-	if err = saveCloudAgentDocument(repo, plan.Canvas, plan.Document, policy); err != nil {
+	appliedPreview := cloudAgentCanvasAppliedPreview(plan.Preview)
+	var afterCanvasHash string
+	// 工具报错时运行检查点仍会提交，场景和撤销记录必须在同一事务内回滚。
+	err = repo.Transaction(func(tx *repository.Repository) error {
+		if err := saveCloudAgentDocument(tx, plan.Canvas, plan.Document, policy); err != nil {
+			return err
+		}
+		afterCanvasHash = cloudAgentCanvasHash(plan.Document)
+		if len(recorder) > 0 && recorder[0] != nil {
+			return recorder[0](tx, cloudAgentMutationInput{UserID: userID, CanvasID: canvasID, StepID: call.ID, Operation: plan.Operation, BeforeSnapshotHash: plan.BeforeSnapshotHash, AfterSnapshotHash: afterCanvasHash, BeforeJSON: plan.BeforeJSON, Preview: &appliedPreview})
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	appliedPreview := cloudAgentCanvasAppliedPreview(plan.Preview)
-	afterCanvasHash := cloudAgentCanvasHash(plan.Document)
 	afterSceneHash := plan.ResultSnapshotHash
 	var reviews []map[string]any
 	if scene, ok := findPrevisScene(creationMaps(plan.Document["previsScenes"]), plan.SceneID); ok {
 		afterSceneHash = creationHash(scene)
 		reviews = cloudAgentPrevisShotReviews(scene)
-	}
-	if len(recorder) > 0 && recorder[0] != nil {
-		if err := recorder[0](repo, cloudAgentMutationInput{UserID: userID, CanvasID: canvasID, StepID: call.ID, Operation: plan.Operation, BeforeSnapshotHash: plan.BeforeSnapshotHash, AfterSnapshotHash: afterCanvasHash, BeforeJSON: plan.BeforeJSON, Preview: &appliedPreview}); err != nil {
-			return nil, err
-		}
 	}
 	resultSnapshotHash := afterSceneHash
 	if resultSnapshotHash == "" {
@@ -2312,17 +2327,17 @@ func cloudAgentPrevisApplyActorMotion(object map[string]any, operation cloudAgen
 	if err := cloudAgentPrevisFiniteInRange(intensity, "动作幅度", 0.2, 2); err != nil {
 		return err
 	}
-	id := fmt.Sprintf("%s-motion-%d", stringValue(object["id"]), len(motions)+1)
+	var id string
 	if operation.KeyframeID != nil && *operation.KeyframeID != "" {
 		if err := validateCloudAgentID(*operation.KeyframeID, "动作 id", 120); err != nil {
 			return err
 		}
 		id = *operation.KeyframeID
-	}
-	for _, item := range motions {
-		if stringValue(item["id"]) == id {
+		if cloudAgentPrevisFindByID(motions, id) != nil {
 			return BadAuthRequest("动作 id 已存在")
 		}
+	} else {
+		id = cloudAgentPrevisNextTrackID(stringValue(object["id"])+"-motion", motions)
 	}
 	object["motions"] = append(motions, map[string]any{"id": id, "motion": operation.Motion, "start": start, "duration": length, "intensity": intensity})
 	return nil

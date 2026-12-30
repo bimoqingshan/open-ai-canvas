@@ -172,6 +172,62 @@ func TestCloudAgentPrevisSceneCreateAndPatchKeepSemanticAndCanvasHashesSeparate(
 	}
 }
 
+func TestCloudAgentPrevisRecorderFailureRollsBackCanvas(t *testing.T) {
+	s, canvas := previsMutationFixture(t)
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := creationDocument(canvas.PayloadJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := previsMutationCall(t, "create", "previs_scene_create", map[string]any{
+		"canvasSnapshotHash": cloudAgentCanvasHash(doc), "sceneId": "scene-1", "title": "原场景", "templateId": "dialogue",
+	})
+	recorder := cloudAgentMutationRecorderForRun("previs-run")
+	result, err := applyCloudAgentPrevisMutation(s.repo, "user", canvas.ID, create, policy, recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.repo.CanvasProjectForUser("user", canvas.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := previsMutationCall(t, "patch", "previs_apply_patch", map[string]any{
+		"snapshotHash": previsResultString(t, result, "snapshotHash"), "sceneId": "scene-1",
+		"operations": []map[string]any{{"type": "scene_update", "id": "scene-1", "title": "未完成变更"}},
+	})
+	failure := errors.New("mutation recorder failed after insert")
+	// 工具失败也要保存外层运行检查点，内层写入必须独立回滚。
+	err = s.repo.Transaction(func(tx *repository.Repository) error {
+		_, toolErr := applyCloudAgentPrevisMutation(tx, "user", canvas.ID, patch, policy, func(repo *repository.Repository, input cloudAgentMutationInput) error {
+			if err := recorder(repo, input); err != nil {
+				return err
+			}
+			return failure
+		})
+		if !errors.Is(toolErr, failure) {
+			t.Fatalf("unexpected tool error: %v", toolErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.repo.CanvasProjectForUser("user", canvas.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PayloadJSON != before.PayloadJSON || after.Revision != before.Revision {
+		t.Fatalf("canvas changed despite recorder failure: rev %d -> %d", before.Revision, after.Revision)
+	}
+	last, err := s.repo.LatestCloudAgentCanvasMutation("user", "previs-run")
+	if err != nil || last.StepID != create.ID {
+		t.Fatalf("undo history advanced despite recorder failure: %+v, %v", last, err)
+	}
+}
+
 func TestCloudAgentPrevisSceneCreateBindsVideoWorkstation(t *testing.T) {
 	s, canvas := previsMutationFixture(t)
 	policy, err := s.RuntimePolicy()
@@ -628,6 +684,98 @@ func TestCloudAgentPrevisRejectsMismatchedCharacterBinding(t *testing.T) {
 		t.Fatal("mismatched character binding was accepted")
 	}
 }
+func TestCloudAgentPrevisAnimationIDsAfterRemoval(t *testing.T) {
+	for _, tc := range []struct{ collection, target, track, add, remove string }{
+		{"objects", "ids-actor-1", "keyframes", "object_keyframe_upsert", "object_keyframe_remove"},
+		{"cameras", "ids-camera-1", "keyframes", "camera_keyframe_upsert", "camera_keyframe_remove"},
+		{"objects", "ids-actor-1", "motions", "actor_motion_add", "actor_motion_remove"},
+	} {
+		t.Run(tc.add, func(t *testing.T) {
+			scene, err := cloudAgentPrevisSceneCreateTemplate(cloudAgentPrevisSceneCreateArgs{SceneID: "ids", Title: "动作", TemplateID: "monologue"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := cloudAgentPrevisFindByID(creationMaps(scene[tc.collection]), tc.target)
+			add := func(at float64) {
+				t.Helper()
+				op := cloudAgentPrevisPatchOperation{Type: tc.add, ID: tc.target, Time: &at}
+				if tc.track == "motions" {
+					op.Motion = "wave"
+				}
+				if _, err := cloudAgentPrevisApplyPatchOperation(scene, op, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(0)
+			add(1)
+			add(2)
+			before := creationMaps(item[tc.track])
+			removed := stringValue(before[1]["id"])
+			if _, err := cloudAgentPrevisApplyPatchOperation(scene, cloudAgentPrevisPatchOperation{Type: tc.remove, ID: tc.target, KeyframeID: &removed}, 1); err != nil {
+				t.Fatal(err)
+			}
+			add(3)
+			after := creationMaps(item[tc.track])
+			if len(after) != 3 || after[1]["id"] != before[2]["id"] || after[2]["id"] == after[1]["id"] {
+				t.Fatalf("reused or changed an active ID: %+v", after)
+			}
+			if tc.track == "motions" {
+				_, err := cloudAgentPrevisApplyPatchOperation(scene, cloudAgentPrevisPatchOperation{Type: tc.add, ID: tc.target, Motion: "nod", KeyframeID: previsStringPtr(stringValue(after[0]["id"]))}, 2)
+				if err == nil {
+					t.Fatal("explicit duplicate motion ID was accepted")
+				}
+			}
+		})
+	}
+}
+
+func TestCloudAgentPrevisValidateSceneRejectsDuplicateKeyframeIDs(t *testing.T) {
+	for _, collection := range []string{"objects", "cameras"} {
+		scene, err := cloudAgentPrevisSceneCreateTemplate(cloudAgentPrevisSceneCreateArgs{SceneID: "ids", Title: "重复关键帧", TemplateID: "monologue"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := creationMaps(scene[collection])[0]
+		item["keyframes"] = []map[string]any{
+			{"id": "same", "time": 1.0, "transform": item["transform"]},
+			{"id": "same", "time": 2.0, "transform": item["transform"]},
+		}
+		if err := cloudAgentPrevisValidateScene(scene); err == nil || !strings.Contains(err.Error(), "关键帧 ID 重复") {
+			t.Errorf("%s accepted duplicate keyframe IDs: %v", collection, err)
+		}
+	}
+}
+
+func TestCloudAgentPrevisKeyframeExplicitTarget(t *testing.T) {
+	scene, err := cloudAgentPrevisSceneCreateTemplate(cloudAgentPrevisSceneCreateArgs{SceneID: "ids", Title: "指定关键帧", TemplateID: "monologue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := creationMaps(scene["objects"])[0]
+	update := func(id *string, at float64, easing string) error {
+		return cloudAgentPrevisUpsertKeyframe(item, cloudAgentPrevisPatchOperation{Time: &at, KeyframeID: id, Easing: easing}, 5)
+	}
+	if err := update(previsStringPtr("first"), 1, "linear"); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(previsStringPtr("second"), 2, "step"); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(nil, 1, "smooth"); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(previsStringPtr("missing"), 1, "step"); err == nil {
+		t.Error("a new explicit ID took over another keyframe at the same time")
+	}
+	if err := update(previsStringPtr("second"), 1, "linear"); err != nil {
+		t.Fatal(err)
+	}
+	frames := creationMaps(item["keyframes"])
+	if len(frames) != 2 || frames[0]["id"] != "first" || frames[0]["easing"] != "smooth" || frames[1]["id"] != "second" || frames[1]["easing"] != "linear" {
+		t.Fatalf("explicit target corrupted an earlier keyframe: %+v", frames)
+	}
+}
+
 func TestCloudAgentPrevisAnimationOperationsRespectShotDurationAndRemoval(t *testing.T) {
 	scene, err := cloudAgentPrevisSceneCreateTemplate(cloudAgentPrevisSceneCreateArgs{SceneID: "animation-scene", Title: "动画边界", TemplateID: "monologue"})
 	if err != nil {

@@ -22,6 +22,7 @@ type (
 	GenerateDramaSegmentsRequest     = app.GenerateDramaSegmentsRequest
 	DramaListRequest                 = app.DramaListRequest
 	RegenerateDramaCastsRequest      = app.RegenerateDramaCastsRequest
+	RecoverDramaJobRequest           = app.RecoverDramaJobRequest
 	ReleaseDramaMediaRequest         = app.ReleaseDramaMediaRequest
 	AddDramaEpisodeRequest           = app.AddDramaEpisodeRequest
 	UpdateDramaChapterRequest        = app.UpdateDramaChapterRequest

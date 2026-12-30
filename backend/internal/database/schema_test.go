@@ -23,6 +23,32 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+func TestMigratePriceTierSelectorsPreservesMalformedData(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: ":memory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := db.AutoMigrate(&model.ChannelModelPriceTier{}); err != nil {
+		t.Fatal(err)
+	}
+	tier := model.ChannelModelPriceTier{ID: "broken", ChannelModelID: "video", SelectorJSON: `{"quality"`, Resolution: "720p"}
+	if err := db.Create(&tier).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateChannelModelPriceTierSelectors(db); err == nil || !strings.Contains(err.Error(), tier.ID) {
+		t.Fatalf("expected the malformed tier ID in the migration error, got %v", err)
+	}
+	var saved model.ChannelModelPriceTier
+	if err := db.First(&saved, "id = ?", tier.ID).Error; err != nil || saved.SelectorJSON != tier.SelectorJSON {
+		t.Fatalf("malformed data overwritten: %q %v", saved.SelectorJSON, err)
+	}
+}
+
 func TestEncryptedSQLiteBackupPreservesConcurrentSnapshot(t *testing.T) {
 	directory := t.TempDir()
 	db, err := sql.Open("sqlite3", filepath.Join(directory, "source.sqlite")+"?_journal_mode=WAL&_busy_timeout=1000")

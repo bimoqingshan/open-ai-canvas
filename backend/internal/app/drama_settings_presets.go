@@ -179,9 +179,8 @@ func validateDramaSettingsSnapshot(settings DramaSettings) error {
 	}
 	models := settings.Models
 	for _, choice := range []DramaModelChoice{models.Text, models.Image, models.Video, models.BibleText, models.ScriptText, models.PromptText, models.CharacterImage, models.PropImage, models.SceneImage} {
-		logical, channel, key := strings.TrimSpace(choice.LogicalModelID) != "", strings.TrimSpace(choice.ChannelID) != "", strings.TrimSpace(choice.ModelKey) != ""
-		if channel != key || logical && channel {
-			return BadAuthRequest("模型引用须使用逻辑模型或完整的渠道型号")
+		if err := choice.validateReference(); err != nil {
+			return err
 		}
 	}
 	return nil

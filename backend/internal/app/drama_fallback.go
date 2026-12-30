@@ -2,22 +2,35 @@ package app
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
 )
 
 func dramaModelTransient(call model.ApiCallLog) bool {
-	if call.Status != model.ApiCallStatusFailed || call.ProviderStatus == "cancelled" {
-		return false
+	reason, eligible := dramaCallRetryReason(call)
+	return eligible && (reason == agentModelFailureTransient || reason == agentModelFailureTimeout || call.ErrorCode == string(ReasonUpstreamDNSFailed))
+}
+
+// 首选项只调整本次目录的顺序，不绕过校验，也不改变其余选项的相对顺序。
+func (r *dramaRun) fallbackOptions(capability string) ([]DramaModelOption, error) {
+	options, _, err := r.s.dramaModelOptions(r.project.UserID, capability)
+	if err != nil {
+		return nil, err
 	}
-	switch strings.ToLower(call.ErrorCode) {
-	case "content_policy", "content_policy_violation", "sensitive_words_detected", "safety", "content_filter", "task_cancelled":
-		return false
+	preferred := r.settings.FallbackModels.choice(capability)
+	if !preferred.Empty() {
+		index := slices.IndexFunc(options, func(option DramaModelOption) bool {
+			return dramaSameChoice(option.Choice, preferred)
+		})
+		if index > 0 {
+			first := options[index]
+			copy(options[1:index+1], options[:index])
+			options[0] = first
+		}
 	}
-	reason := agentModelUpstreamReason(call.StatusCode, call.ErrorCode)
-	return reason == agentModelFailureTransient || reason == agentModelFailureTimeout || call.ErrorCode == string(ReasonUpstreamDNSFailed)
+	return options, nil
 }
 
 // 仅检查本作业最近两次已结算的请求，避免把其他用户的失败或内容拦截当成模型故障。
@@ -47,7 +60,7 @@ func (r *dramaRun) dramaFallbackChoice(job *model.DramaJob, primary DramaModelCh
 	if !ok {
 		return primary, nil
 	}
-	options, _, err := r.s.dramaModelOptions(userID, intent.Capability)
+	options, err := r.fallbackOptions(intent.Capability)
 	if err != nil {
 		return primary, &dramaSyncDeferred{err: err}
 	}

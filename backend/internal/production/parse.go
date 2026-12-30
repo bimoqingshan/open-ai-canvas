@@ -160,6 +160,7 @@ type Bible struct {
 }
 
 type PlannedEpisode struct {
+	Warnings      []string             `json:"-"`
 	SourceWindows map[int]SourceWindow `json:"sourceWindows,omitempty"`
 	Title         string               `json:"title"`
 	Chapters      []int                `json:"chapters"`
@@ -351,30 +352,40 @@ func ParsePlan(raw string, batch []Chapter) ([]PlannedEpisode, error) {
 	var payload struct {
 		Episodes []struct {
 			SourceWindows map[int]SourceWindow `json:"sourceWindows"`
-			Title         string               `json:"title"`
+			Title         json.RawMessage      `json:"title"`
 			Chapters      []any                `json:"chapters"`
-			Synopsis      string               `json:"synopsis"`
-			Hook          string               `json:"hook"`
-			Cliffhanger   string               `json:"cliffhanger"`
+			Synopsis      json.RawMessage      `json:"synopsis"`
+			Hook          json.RawMessage      `json:"hook"`
+			Cliffhanger   json.RawMessage      `json:"cliffhanger"`
 		} `json:"episodes"`
 	}
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
 		return nil, err
 	}
-	allowed := make(map[int]bool, len(batch))
+	allowed := make(map[int]Chapter, len(batch))
 	for _, chapter := range batch {
-		allowed[chapter.Index] = true
+		allowed[chapter.Index] = chapter
 	}
 	covered := map[int]bool{}
 	episodes := make([]PlannedEpisode, 0, len(payload.Episodes))
 	for _, item := range payload.Episodes {
-		episode := PlannedEpisode{Title: strings.TrimSpace(item.Title), Synopsis: strings.TrimSpace(item.Synopsis), Hook: strings.TrimSpace(item.Hook), Cliffhanger: strings.TrimSpace(item.Cliffhanger), SourceWindows: item.SourceWindows}
-		if episode.Synopsis == "" {
+		var invalid []string
+		episode := PlannedEpisode{
+			Title:         modelTextField(item.Title, "标题", &invalid),
+			Synopsis:      modelTextField(item.Synopsis, "梗概", &invalid),
+			Hook:          modelTextField(item.Hook, "开场钩子", &invalid),
+			Cliffhanger:   modelTextField(item.Cliffhanger, "结尾悬念", &invalid),
+			SourceWindows: item.SourceWindows,
+		}
+		if episode.Synopsis == "" && episode.Title == "" && episode.Hook == "" && episode.Cliffhanger == "" && len(episode.SourceWindows) == 0 {
 			continue
+		}
+		if len(invalid) > 0 {
+			episode.Warnings = append(episode.Warnings, "分集规划的"+strings.Join(invalid, "、")+"格式异常，请核对")
 		}
 		for _, value := range item.Chapters {
 			index, ok := anyInt(value)
-			if ok && allowed[index] && !slices.Contains(episode.Chapters, index) {
+			if _, inBatch := allowed[index]; ok && inBatch && !slices.Contains(episode.Chapters, index) {
 				episode.Chapters = append(episode.Chapters, index)
 				covered[index] = true
 			}
@@ -385,8 +396,14 @@ func ParsePlan(raw string, batch []Chapter) ([]PlannedEpisode, error) {
 		slices.Sort(episode.Chapters)
 		if episode.Title == "" {
 			episode.Title = truncateRunes(episode.Synopsis, 10)
+			if episode.Title == "" {
+				episode.Title = allowed[episode.Chapters[0]].Title
+			}
 		}
 		episodes = append(episodes, episode)
+	}
+	if len(episodes) == 0 {
+		return nil, errors.New("分集规划没有可用章节")
 	}
 	for _, chapter := range batch {
 		if covered[chapter.Index] {
@@ -399,12 +416,13 @@ func ParsePlan(raw string, batch []Chapter) ([]PlannedEpisode, error) {
 			chapters := episodes[span].Chapters
 			position, _ := slices.BinarySearch(chapters, chapter.Index)
 			episodes[span].Chapters = slices.Insert(chapters, position, chapter.Index)
+			episodes[span].Warnings = append(episodes[span].Warnings, fmt.Sprintf("分集规划漏掉第 %d 章，已按原文顺序补入本集", chapter.Index))
 			continue
 		}
-		episodes = append(episodes, PlannedEpisode{Title: chapter.Title, Chapters: []int{chapter.Index}, Synopsis: truncateRunes(strings.TrimSpace(chapter.Text), 120)})
-	}
-	if len(episodes) == 0 {
-		return nil, errors.New("分集规划为空")
+		episodes = append(episodes, PlannedEpisode{
+			Title: chapter.Title, Chapters: []int{chapter.Index}, Synopsis: truncateRunes(strings.TrimSpace(chapter.Text), 120),
+			Warnings: []string{fmt.Sprintf("分集规划漏掉第 %d 章，已按原文单独补成一集", chapter.Index)},
+		})
 	}
 	slices.SortStableFunc(episodes, func(left, right PlannedEpisode) int {
 		return cmp.Compare(left.Chapters[0], right.Chapters[0])
@@ -437,11 +455,7 @@ func ParseScriptWithDiagnostics(raw string) (ScriptParseResult, error) {
 		Episode json.RawMessage   `json:"episode"`
 		Cast    json.RawMessage   `json:"cast"`
 	}
-	// 裸数组也必须完整，不能把截断数组里的第一个对象误当成完整脚本。
-	if strings.HasPrefix(strings.TrimSpace(raw), "[") {
-		raw = `{"shots":` + raw + `}`
-	}
-	object, err := ExtractJSONObject(raw)
+	object, err := extractModelJSON(raw, true)
 	if err != nil {
 		return ScriptParseResult{}, err
 	}

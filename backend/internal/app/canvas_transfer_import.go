@@ -87,6 +87,22 @@ func transferState(record *model.CanvasTransferImport) (CanvasTransferImportStat
 	return result, nil
 }
 
+// 在账号存储锁和导入事务内检查。刚固定或克隆的文件已按对象去重，另计未落库的上传和复刻预留。
+func (s *Service) checkCanvasTransferCapacity(tx *repository.Repository, userID string, limit int64) error {
+	stored, err := tx.UserStoredFileBytes(userID)
+	if err != nil {
+		return err
+	}
+	reserved, err := tx.UserPendingUploadReservationBytes(userID)
+	if err != nil {
+		return err
+	}
+	if stored+reserved+s.pendingStorageBytes(userID) >= limit {
+		return transferError(403, "transfer_quota_exceeded", "账号文件容量不足")
+	}
+	return nil
+}
+
 func (s *Service) PrepareCanvasTransferImport(userID string, req CanvasTransferImportRequest, teamID ...string) (CanvasTransferImportStatus, error) {
 	var result CanvasTransferImportStatus
 	scope, err := s.canvasTransferScope(userID, teamID)
@@ -181,6 +197,8 @@ func (s *Service) PrepareCanvasTransferImport(userID string, req CanvasTransferI
 	if err != nil {
 		return result, err
 	}
+	unlock := s.lockUserStorage(userID)
+	defer unlock()
 	err = scope.storageWrite(s.repo, func(tx *repository.Repository) error {
 		if err := validateTransferMetadataLimit(tx, userID, int64(len(record.SnapshotJSON)+len(record.IdentityJSON))); err != nil {
 			return err
@@ -213,13 +231,7 @@ func (s *Service) PrepareCanvasTransferImport(userID string, req CanvasTransferI
 			if err := tx.PinResourceObjects(pins); err != nil {
 				return err
 			}
-			used, err := tx.UserStoredFileBytes(userID)
-			if err != nil {
-				return err
-			}
-			if used > limit {
-				return transferError(403, "transfer_quota_exceeded", "账号文件容量不足")
-			}
+			return s.checkCanvasTransferCapacity(tx, userID, limit)
 		}
 		return nil
 	})

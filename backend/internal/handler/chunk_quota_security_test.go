@@ -54,6 +54,9 @@ func TestChunkAdmissionReservesBeforeBody(t *testing.T) {
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		if path == "/api/resources/uploads" {
+			req.Header.Set("X-Idempotency-Key", "repeat-upload")
+		}
 		req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "chunk-session.test-token"})
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -104,5 +107,30 @@ func TestChunkAdmissionReservesBeforeBody(t *testing.T) {
 	w = call("POST", fmt.Sprintf("/api/resources/uploads/%s/complete", id), "")
 	if w.Code != 404 {
 		t.Fatalf("duplicate completion status=%d", w.Code)
+	}
+	w = call("POST", "/api/resources/uploads", `{"fileName":"test.txt","size":7}`)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+		t.Fatalf("replay admission status=%d body=%s", w.Code, w.Body.String())
+	}
+	id = response.Data.UploadID
+	if used, err := repo.DailyUploadBytes("chunk-user", time.Now().UTC().Format("2006-01-02")); err != nil || used != 7 {
+		t.Fatalf("replay daily bytes=%d want 7 err=%v", used, err)
+	}
+	if pending, err := repo.UserPendingUploadReservationBytes("chunk-user"); err != nil || pending != 0 {
+		t.Fatalf("replay pending bytes=%d want 0 err=%v", pending, err)
+	}
+	w = call("PUT", fmt.Sprintf("/api/resources/uploads/%s/chunks/0", id), "payload")
+	if w.Code != 200 {
+		t.Fatalf("replay chunk status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = call("POST", fmt.Sprintf("/api/resources/uploads/%s/complete", id), "")
+	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"resource"`)) {
+		t.Fatalf("replay complete status=%d body=%s", w.Code, w.Body.String())
+	}
+	if err := db.Model(&model.Resource{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("replay resources=%d want 1 err=%v", count, err)
+	}
+	if err := db.Model(&model.UploadReservation{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("remaining replay reservations=%d err=%v", count, err)
 	}
 }

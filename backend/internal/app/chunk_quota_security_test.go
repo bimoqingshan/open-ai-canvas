@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,8 +44,21 @@ func TestChunkQuotaReservedUploadConsumesOnce(t *testing.T) {
 	if used, _ := svc.repo.DailyUploadBytes("user", day); used != 7 {
 		t.Fatalf("quota after completion=%d", used)
 	}
-	if err := svc.ReserveChunkUploadSession("user", "retry", 7, time.Now().Add(time.Hour), 32); err != nil {
+	spec := UploadSessionSpec{Size: 7, IdempotencyKey: "logical-key"}
+	expires := time.Now().Add(time.Hour)
+	if err := svc.ReserveChunkUploadSession("user", "retry", spec.Size, expires, 1, spec.IdempotencyKey); err != nil {
 		t.Fatal(err)
+	}
+	if used, err := svc.repo.DailyUploadBytes("user", day); err != nil || used != 7 {
+		t.Fatalf("daily usage before replay completion=%d err=%v", used, err)
+	}
+	team := model.TeamContentKey("team")
+	spec.IsTeamWorkspace = true
+	if err := svc.ReserveUploadSessionWithSpec(team, "team-session", spec, expires, 1); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := svc.repo.DailyUploadBytes(team, day); err != nil || used != 7 {
+		t.Fatalf("team must reserve its own bytes, got %d err=%v", used, err)
 	}
 	reused, err := svc.UploadReservedResourceFile("user", "retry", "test.txt", 7, "file", 0, 0, 0, bytes.NewReader([]byte("payload")), "logical-key")
 	if err != nil || reused.ID != resource.ID {
@@ -52,6 +66,72 @@ func TestChunkQuotaReservedUploadConsumesOnce(t *testing.T) {
 	}
 	if used, _ := svc.repo.DailyUploadBytes("user", day); used != 7 {
 		t.Fatalf("quota after replay=%d", used)
+	}
+}
+
+func TestChunkQuotaReplayRequiresReadyMatchingResource(t *testing.T) {
+	svc := newResourceTestService(t)
+	const user = "replay-user"
+	spec := UploadSessionSpec{Size: 7, IdempotencyKey: "file-key"}
+	key := normalizedResourceUploadKey([]string{spec.IdempotencyKey})
+	resource := &model.Resource{ID: "file-id", UserID: user, UploadKey: key, Kind: "file", MimeType: "text/plain", Size: 7, Status: model.ResourceStatusPending}
+	if err := svc.repo.CreateResource(resource); err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	var appErr *AppError
+	err := svc.ReserveUploadSessionWithSpec(user, "pending", spec, expires, 1)
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || !appErr.Retryable {
+		t.Fatalf("pending upload must return retryable conflict, got %v", err)
+	}
+	resource.Status = model.ResourceStatusReady
+	if err := svc.repo.SaveResource(resource); err != nil {
+		t.Fatal(err)
+	}
+	mismatch := spec
+	mismatch.Size++
+	err = svc.ReserveUploadSessionWithSpec(user, "mismatch", mismatch, expires, 1)
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Retryable {
+		t.Fatalf("different size must return conflict, got %v", err)
+	}
+	if err := svc.ReserveUploadSessionWithSpec(user, "changed", spec, expires, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.UploadReservedResourceFile(user, "changed", "test.txt", 7, "file", 0, 0, 0, bytes.NewReader([]byte("GIF89a!")), spec.IdempotencyKey)
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusConflict {
+		t.Fatalf("different content type must return conflict, got %v", err)
+	}
+	for _, id := range []string{"failed", "deleted"} {
+		if err := svc.ReserveUploadSessionWithSpec(user, id, spec, expires, 1); err != nil {
+			t.Fatal(err)
+		}
+		if id == "failed" {
+			resource.Status = model.ResourceStatusFailed
+			if err := svc.repo.SaveResource(resource); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := svc.repo.DeleteResource(user, resource.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.UploadReservedResourceFile(user, id, "test.txt", 7, "file", 0, 0, 0, bytes.NewReader([]byte("payload")), spec.IdempotencyKey)
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest {
+			t.Fatalf("%s replay without valid reservation: %v", id, err)
+		}
+		got, err := svc.resourceForUploadKey(user, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "failed" {
+			if got == nil || got.Status != model.ResourceStatusFailed {
+				t.Fatalf("replay mutated failed resource: %+v", got)
+			}
+			resource.Status = model.ResourceStatusReady
+			if err := svc.repo.SaveResource(resource); err != nil {
+				t.Fatal(err)
+			}
+		} else if got != nil {
+			t.Fatalf("replay recreated deleted resource: %+v", got)
+		}
 	}
 }
 

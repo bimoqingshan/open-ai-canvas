@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -166,6 +167,31 @@ func TestCloudAgentRunDetailPagesJournalBySeq(t *testing.T) {
 	assertAgentEventPage(t, next, total, total+1, false)
 	if len(next.Events) != 1 || next.Events[0].Seq != total+1 {
 		t.Fatalf("追加后的增量不对：%+v", next.Events)
+	}
+}
+
+func TestCloudAgentRunDetailReturnsEventPageErrors(t *testing.T) {
+	s, db, root := reliableAgentRoot(t)
+	growAgentJournal(t, s, root.ID, repository.CloudAgentJournalWindow+3)
+	pageErr := errors.New("event page unavailable")
+	// 保留运行详情的尾部窗口读取，只让后续按序号分页的查询失败。
+	if err := db.Callback().Query().After("gorm:query").Register("test:agent_event_page_error", func(tx *gorm.DB) {
+		query := tx.Statement.SQL.String()
+		if strings.Contains(query, "sequence >") || strings.Contains(query, "sequence <") {
+			tx.AddError(pageErr)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range []CloudAgentRunViewOptions{
+		{FromStart: true},
+		{SinceSeq: 1},
+		{EventLimit: repository.CloudAgentJournalWindow + 1},
+	} {
+		view, err := s.CloudAgentRun("user", root.ID, options)
+		if !errors.Is(err, pageErr) || view != nil {
+			t.Errorf("options %+v: expected page error without partial view, got view=%t err=%v", options, view != nil, err)
+		}
 	}
 }
 

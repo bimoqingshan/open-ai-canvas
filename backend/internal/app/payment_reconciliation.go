@@ -121,6 +121,16 @@ func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.Use
 		if batchErr != nil {
 			return s.failPaymentReconciliation(run, batchErr)
 		}
+		var creditedIDs []string
+		for _, order := range ordersByMerchant {
+			if isReferralTopup(order) {
+				creditedIDs = append(creditedIDs, order.ID)
+			}
+		}
+		bindings, err := repo.MissingPaymentReferrals(creditedIDs)
+		if err != nil {
+			return s.failPaymentReconciliation(run, err)
+		}
 		for i := start; i < end; i++ {
 			item := &items[i]
 			prepared, err := s.preparePaymentReconciliationCheck(ctx, repo, item, ordersByMerchant)
@@ -130,6 +140,11 @@ func (s *Service) runPaymentReconciliation(ctx context.Context, actor *model.Use
 			var recovered *model.PaymentOrder
 			var granted bool
 			if txErr := repo.Transaction(func(txRepo *repository.Repository) error {
+				if binding, ok := bindings[item.PaymentOrderID]; ok && item.Result == model.PaymentReconciliationMatched {
+					if err := reconcilePaymentReferral(txRepo, item, ordersByMerchant[item.MerchantOrderNo], binding); err != nil {
+						return err
+					}
+				}
 				if prepared != nil {
 					var completeErr error
 					recovered, granted, completeErr = txRepo.CompletePaymentOrder(prepared.providerID, prepared.merchantOrderNo, prepared.evidence)

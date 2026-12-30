@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 
 	"yingce/backend/internal/assets"
@@ -8,6 +11,8 @@ import (
 
 	"gorm.io/gorm/clause"
 )
+
+var errTaskResourceDocument = errors.New("任务资源引用文档解析失败")
 
 // The caller must own the task write transaction. Backfill only projects an
 // existing document; a live write also protects newly attached resources.
@@ -19,10 +24,13 @@ func (r *Repository) syncTaskResourceReferences(task *model.Task, protect bool) 
 	} {
 		found, err := assets.CollectDocumentResourceReferences(source.raw)
 		if err != nil {
-			// The existing reader accepts a standalone locator as well as JSON.
-			if id := assets.ResourceID(strings.TrimSpace(source.raw)); id != "" {
-				found = []assets.DocumentResourceReference{{ResourceID: id}}
+			// 兼容旧版裸定位符，不能把截断 JSON 中的单个文件链接当成完整索引。
+			raw := strings.TrimSpace(source.raw)
+			id := assets.ResourceID(raw)
+			if _, parseErr := url.ParseRequestURI(raw); parseErr != nil || id == "" {
+				return fmt.Errorf("%w (task_id=%s, role=%s): %w", errTaskResourceDocument, task.ID, source.role, err)
 			}
+			found = []assets.DocumentResourceReference{{ResourceID: id}}
 		}
 		seen := make(map[string]struct{}, len(found))
 		for _, reference := range found {
@@ -78,10 +86,17 @@ func (r *Repository) resyncTaskResourceReferences(taskID string) error {
 	return r.syncTaskResourceReferences(&task, true)
 }
 
-func (r *Repository) BackfillTaskResourceReferences(limit int) error {
-	return r.Transaction(func(tx *Repository) error {
+// 坏文档在写索引前就会失败，保留为未索引并在提交同批正常记录后报告。
+// 游标到尾部归零，修复后的历史任务可在下一轮重新处理。
+func (r *Repository) BackfillTaskResourceReferences(afterID string, limit int) (string, error) {
+	var nextID string
+	var invalid []error
+	err := r.Transaction(func(tx *Repository) error {
 		var tasks []model.Task
 		query := tx.db.Select("id", "input_json", "result_json").Where("resource_references_indexed = false").Order("id").Limit(limit)
+		if afterID != "" {
+			query = query.Where("id > ?", afterID)
+		}
 		if tx.Dialect() == "postgres" {
 			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
@@ -90,11 +105,21 @@ func (r *Repository) BackfillTaskResourceReferences(limit int) error {
 		}
 		for i := range tasks {
 			if err := tx.syncTaskResourceReferences(&tasks[i], false); err != nil {
-				return err
+				if !errors.Is(err, errTaskResourceDocument) {
+					return err
+				}
+				invalid = append(invalid, err)
 			}
+		}
+		if len(tasks) > 0 && len(tasks) == limit {
+			nextID = tasks[len(tasks)-1].ID
 		}
 		return nil
 	})
+	if err != nil {
+		return afterID, err
+	}
+	return nextID, errors.Join(invalid...)
 }
 
 // Read indexed and pending tasks in one statement so a backfill commit cannot
@@ -143,12 +168,8 @@ func (r *Repository) taskResourceReferences(userID string, resourceIDs []string)
 }
 
 func (reference ResourceDirectReference) BlocksAssetDelete() bool {
-	switch reference.TaskStatus {
-	case model.TaskStatusSucceeded, model.TaskStatusFailed, model.TaskStatusCancelled:
-		return reference.TaskResourceRole != model.TaskResourceResult
-	default:
-		return true
-	}
+	// 仅素材删除按任务当前状态放行；孤儿清理仍需保护所有输入和产物。
+	return !reference.TaskStatus.IsTerminal()
 }
 
 func (r *Repository) requireNoTaskResourceReferences(resources []model.Resource) error {

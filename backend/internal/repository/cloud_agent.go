@@ -973,13 +973,13 @@ func canonicalJSONValue(value any) any {
 		// 等价数值误判成"历史事件被改写"。小数/科学计数按 float64 归一，整数仍精确。
 		if strings.ContainsAny(raw, ".eE") {
 			if f, err := strconv.ParseFloat(raw, 64); err == nil {
-				return strconv.FormatFloat(f, 'g', -1, 64)
+				return json.Number(strconv.FormatFloat(f, 'g', -1, 64))
 			}
 		}
-		if rational, ok := new(big.Rat).SetString(raw); ok {
-			return rational.RatString()
+		if rational, ok := new(big.Rat).SetString(raw); ok && rational.IsInt() {
+			return json.Number(rational.RatString())
 		}
-		return raw
+		return typed
 	case []any:
 		for index := range typed {
 			typed[index] = canonicalJSONValue(typed[index])

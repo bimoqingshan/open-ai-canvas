@@ -307,7 +307,10 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if count == 0 && req.wechatRegistration == nil {
+	if count == 0 {
+		if req.wechatRegistration != nil {
+			return nil, kernel.Forbidden("请先创建本地管理员账号")
+		}
 		user.Role = model.UserRoleAdmin
 	}
 	createUser := func(repo *repository.Repository) error {
@@ -332,11 +335,9 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 		}
 		return repo.CreateRegisteredUser(&user)
 	}
-	if pending := req.wechatRegistration; pending != nil {
-		if count == 0 {
-			return nil, kernel.Forbidden("请先创建本地管理员账号")
-		}
-		err = s.repo.Transaction(func(repo *repository.Repository) error {
+	err = s.repo.Transaction(func(repo *repository.Repository) error {
+		var identity *model.UserIdentity
+		if pending := req.wechatRegistration; pending != nil {
 			state, err := repo.ConsumeOAuthState(wechatRegistrationProvider, pending.StateHash)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return kernel.BadAuthRequest("微信注册已过期或已完成，请重新登录")
@@ -348,18 +349,19 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 			if state.ID != pending.ID || json.Unmarshal([]byte(state.ProfileJSON), &profile) != nil || profile.Subject == "" {
 				return kernel.BadAuthRequest("微信注册身份无效")
 			}
-			if err := createUser(repo); err != nil {
+			identity = &model.UserIdentity{ID: kernel.NewID(), UserID: user.ID, Provider: "wechat", Subject: profile.Subject, ProviderUsername: profile.Name, AvatarURL: profile.AvatarURL}
+		}
+		if err := createUser(repo); err != nil {
+			return err
+		}
+		if identity != nil {
+			if err := repo.CreateUserIdentity(identity); err != nil {
 				return err
 			}
-			return repo.CreateUserIdentity(&model.UserIdentity{ID: kernel.NewID(), UserID: user.ID, Provider: "wechat", Subject: profile.Subject, ProviderUsername: profile.Name, AvatarURL: profile.AvatarURL})
-		})
-	} else {
-		err = createUser(s.repo)
-	}
+		}
+		return s.host.EnsureSignupBonus(repo, user.ID)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := s.host.EnsureSignupBonus(user.ID); err != nil {
 		return nil, err
 	}
 	if count > 0 {

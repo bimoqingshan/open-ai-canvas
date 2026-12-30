@@ -253,6 +253,40 @@ func TestRequireStoredFileCapacityForTaskChecksDailyUploadHeadroom(t *testing.T)
 	}
 }
 
+func TestRequireStoredFileCapacityForTaskReleasesExpiredUploadQuota(t *testing.T) {
+	svc, db := newTimelineTaskTestService(t)
+	policy := defaultRuntimePolicy()
+	used := megabytes(policy.Resource.DailyUploadMB) - megabytes(policy.Resource.GeneratedFileMB)
+	now := time.Now().UTC()
+	day := now.Format("2006-01-02")
+	const userID = "usr-upload-admission"
+	if err := db.Create(&model.UserDailyUploadUsage{ID: userID + ":" + day, UserID: userID, Day: day, Bytes: used}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.UploadReservation{
+		{ID: "expired", UserID: userID, Day: day, Size: 7, ExpiresAt: now.Add(-time.Minute).In(time.FixedZone("UTC+14", 14*3600))},
+		{ID: "active", UserID: userID, Day: day, Size: 9, ExpiresAt: now.Add(time.Hour)},
+		{ID: "other", UserID: "another-user", Day: day, Size: 12, ExpiresAt: now.Add(-time.Minute)},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := svc.requireStoredFileCapacityForTask(userID, "canvas_image", policy); err != nil {
+			t.Fatalf("admit after releasing expired reservation: %v", err)
+		}
+		if got, err := svc.repo.DailyUploadBytes(userID, day); err != nil || got != used-7 {
+			t.Fatalf("daily usage=%d want %d err=%v", got, used-7, err)
+		}
+		if pending, err := svc.repo.UserPendingUploadReservationBytes(userID); err != nil || pending != 9 {
+			t.Fatalf("active reservation bytes=%d want 9 err=%v", pending, err)
+		}
+	}
+	var count int64
+	if err := db.Model(&model.UploadReservation{}).Where("id IN ?", []string{"active", "other"}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("other reservations=%d want 2 err=%v", count, err)
+	}
+}
+
 func TestRequireStoredFileCapacityForTaskChecksAssetQuota(t *testing.T) {
 	for _, test := range []struct {
 		name      string

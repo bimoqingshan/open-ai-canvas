@@ -26,6 +26,10 @@ func TestDramaTextThinkingFlowsPerOrchestrationStep(t *testing.T) {
 			if options["thinkingLevel"] != test.want || options["stream"] != true {
 				t.Fatalf("textOptions = %#v", options)
 			}
+			format, set := options["responseFormat"]
+			if (test.step == DramaStepPrompt && set) || (test.step != DramaStepPrompt && format != "json_object") {
+				t.Fatalf("unexpected response format for %s: %#v", test.step, options)
+			}
 		})
 	}
 	if err := run.settings.TextThinking.validate(); err != nil {

@@ -31,6 +31,7 @@ import (
 	"yingce/backend/internal/workbench"
 
 	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm"
 )
 
 type Service struct {
@@ -549,6 +550,9 @@ func (s *Service) hydrateTaskSummaries(userID string, tasks []model.Task) ([]Tas
 func (s *Service) Task(userID string, id string) (*TaskDetail, error) {
 	task, order, err := s.repo.TaskWithBillingForUser(userID, id)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, kernel.WrapAppError(kernel.CodeNotFound, "任务不存在", err)
+		}
 		return nil, err
 	}
 	var billing *TaskBillingSummary

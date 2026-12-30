@@ -143,7 +143,10 @@ func exportChannelModel(item model.ChannelModel) (SystemChannelExportModel, erro
 		tierEnabled := tier.Enabled
 		selector := tier.Selector
 		if selector == nil {
-			selector = model.DecodeSKUSelector(tier.SelectorJSON)
+			selector, err = model.DecodeSKUSelector(tier.SelectorJSON)
+			if err != nil {
+				return SystemChannelExportModel{}, fmt.Errorf("解析价格档 %s 的条件：%w", tier.ID, err)
+			}
 		}
 		tiers = append(tiers, ChannelModelPriceTierRequest{
 			ImagePricing: tier.ImagePricing,
