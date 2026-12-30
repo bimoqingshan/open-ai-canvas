@@ -5,6 +5,13 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 官方素材、生成模板与后台管理
+
+- `backend/internal/app/official_assets.go` 在新建和换源时检查资源归属，跨用户引用复用 `backend/internal/repository/canvas_official_resource.go` 的发布状态判断。
+- `backend/internal/app/task_creation.go` 中的 `validateTaskGenerationModes` 供创建与重试共用。`provider.go` 的 `generationPromptTemplate` 也检查已入队任务，`provider_style.go` 负责模板变量转字符串。
+- `backend/internal/repository/repository_users.go` 汇总可用积分并返回查询错误。`web/src/pages/admin/components/analytics-panel.tsx` 区分余额为零与读取失败。
+- `backend/internal/handler/finance.go` 统一处理 JSON 请求大小和超限响应。`channel_model_batch.go` 和 `channel_model_protocol_batch.go` 仍严格检查字段和单个 JSON 对象。
+
 ## 资源读取、短剧导入与读屏操作
 
 - `backend/internal/app/resource.go` 和 `backend/internal/canvas/user_data.go` 区分记录缺失与读取失败。`backend/internal/handler/user_data.go` 负责返回错误响应并处理画布 ETag。
