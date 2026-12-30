@@ -97,26 +97,35 @@ func (s *Service) ecommerceReference(userID, rawURL string) (string, []byte, str
 		}
 		id = resource.ID
 	}
-	resource, stream, err := s.OpenResource(userID, id)
+	raw, mime, err := s.readEcommerceImageResource(context.Background(), userID, id, 10)
 	if err != nil {
 		return "", nil, "", err
 	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), raw, mime, nil
+}
+
+func (s *Service) readEcommerceImageResource(ctx context.Context, userID, id string, limitMB int64) ([]byte, string, error) {
+	resource, stream, err := s.OpenResourceContext(ctx, userID, id)
+	if err != nil {
+		return nil, "", err
+	}
 	defer stream.Close()
-	if resource.Kind != "image" || resource.Size > 10<<20 {
-		return "", nil, "", ecommerceErr("INVALID_INPUT", "商品图须为不超过 10 MB 的图片")
+	limit := megabytes(limitMB)
+	if resource.Kind != "image" || resource.Size > limit {
+		return nil, "", ecommerceErr("INVALID_INPUT", fmt.Sprintf("商品图须为不超过 %d MB 的图片", limitMB))
 	}
 	mime := resource.MimeType
 	if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
-		return "", nil, "", ecommerceErr("INVALID_INPUT", "商品图格式须为 PNG、JPEG 或 WebP")
+		return nil, "", ecommerceErr("INVALID_INPUT", "商品图格式须为 PNG、JPEG 或 WebP")
 	}
-	raw, err := io.ReadAll(io.LimitReader(stream, 10<<20+1))
+	raw, err := io.ReadAll(io.LimitReader(stream, limit+1))
 	if err != nil {
-		return "", nil, "", err
+		return nil, "", err
 	}
-	if len(raw) > 10<<20 {
-		return "", nil, "", ecommerceErr("INVALID_INPUT", "商品图超过 10 MB")
+	if int64(len(raw)) > limit {
+		return nil, "", ecommerceErr("INVALID_INPUT", fmt.Sprintf("商品图超过 %d MB", limitMB))
 	}
-	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), raw, mime, nil
+	return raw, mime, nil
 }
 
 func (s *Service) AnalyzeEcommerceAgent(ctx context.Context, userID string, req ecommerceagent.Request) (*ecommerceagent.Analysis, error) {
@@ -415,7 +424,14 @@ func (s *Service) ecommerceAgentGeneratedURL(ctx context.Context, userID string,
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	var err error
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return "", "", err
+	}
+	limit := megabytes(policy.Resource.GeneratedFileMB)
+	if int64(len(data)) > limit {
+		return "", "", ecommerceErr("UPSTREAM_ERROR", fmt.Sprintf("生成图片超过 %dMB", policy.Resource.GeneratedFileMB))
+	}
 	if len(data) == 0 && rawURL != "" {
 		// 上游返回外部图片 URL 时直接以有界流下载到内存做补边后单次落库，
 		// 避免先经 ImportResourceURL 写入第一份资源再 UploadResourceFile 造成永久孤儿资源与双倍配额消耗。
@@ -425,9 +441,9 @@ func (s *Service) ecommerceAgentGeneratedURL(ctx context.Context, userID string,
 		}
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) == 4 && parts[0] == "api" && parts[1] == "resources" && parts[3] == "file" {
-			_, data, _, err = s.ecommerceReference(userID, rawURL)
+			data, _, err = s.readEcommerceImageResource(ctx, userID, parts[2], policy.Resource.GeneratedFileMB)
 		} else {
-			tempPath, _, _, _, dlErr := downloadRemoteResourceToTempFileWithContext(ctx, "", rawURL, 10<<20)
+			tempPath, _, _, _, dlErr := downloadRemoteResourceToTempFileWithContext(ctx, "", rawURL, limit+1)
 			if dlErr != nil {
 				return "", "", dlErr
 			}

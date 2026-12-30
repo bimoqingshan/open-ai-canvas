@@ -341,7 +341,8 @@ func TestEcommerceAgentTimeoutRecordsAllPagesAndRefunds(t *testing.T) {
 	}
 }
 
-func TestEcommerceAgentCancelledContextSkipsUploadAndDiscardRemovesUnpersistedResource(t *testing.T) {
+func ecommerceStorageTestService(t *testing.T) (*Service, *gorm.DB) {
+	t.Helper()
 	db := newSQLiteTestDB(t)
 	if err := database.MigrateSchema(db); err != nil {
 		t.Fatal(err)
@@ -351,6 +352,74 @@ func TestEcommerceAgentCancelledContextSkipsUploadAndDiscardRemovesUnpersistedRe
 	}
 	svc := New(repository.New(db), t.TempDir())
 	t.Cleanup(func() { _ = svc.Close() })
+	return svc, db
+}
+
+func TestEcommerceAgentGeneratedURLRejectsOversizedImage(t *testing.T) {
+	svc, db := ecommerceStorageTestService(t)
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	if err := svc.repo.SaveSystemSetting(&model.SystemSetting{Key: runtimePolicySettingKey, ValueJSON: `{"resource":{"generatedFileMB":1}}`}); err != nil {
+		t.Fatal(err)
+	}
+	oversized := make([]byte, megabytes(1)+1)
+	copy(oversized, mediaTestPNG(t))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(oversized)
+	}))
+	defer server.Close()
+	if _, _, err := svc.ecommerceAgentGeneratedURL(t.Context(), "owner", nil, server.URL+"/generated.png", "1:1"); !errors.Is(err, errRemoteResourceSizeExceeded) {
+		t.Errorf("oversized URL error=%v, want download limit rejection", err)
+	}
+	var agentErr *EcommerceAgentError
+	if _, _, err := svc.ecommerceAgentGeneratedURL(t.Context(), "owner", oversized, "", "1:1"); !errors.As(err, &agentErr) || agentErr.Code != "UPSTREAM_ERROR" {
+		t.Errorf("oversized base64 error=%v, want generated size rejection", err)
+	}
+	for _, table := range []any{&model.Resource{}, &model.UploadReservation{}, &model.UserDailyUploadUsage{}} {
+		var count int64
+		if err := db.Model(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("%T rows=%d err=%v after oversized rejection", table, count, err)
+		}
+	}
+}
+
+func TestEcommerceAgentGeneratedURLAcceptsExactLimitAboveReferenceLimit(t *testing.T) {
+	svc, _ := ecommerceStorageTestService(t)
+	t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
+	if err := svc.repo.SaveSystemSetting(&model.SystemSetting{Key: runtimePolicySettingKey, ValueJSON: `{"resource":{"generatedFileMB":11}}`}); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, megabytes(11))
+	copy(data, mediaTestPNG(t))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	resource := seedLocalTestImageResource(t, svc, "owner", data)
+	localURL := "/api/resources/" + resource.ID + "/file"
+	if _, _, _, err := svc.ecommerceReference("owner", localURL); err == nil {
+		t.Fatal("product references must still be limited to 10 MB")
+	}
+	for _, test := range []struct {
+		name string
+		data []byte
+		url  string
+	}{
+		{"base64", data, ""},
+		{"remote", nil, server.URL + "/generated.png"},
+		{"local", nil, localURL},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, id, err := svc.ecommerceAgentGeneratedURL(t.Context(), "owner", test.data, test.url, "1:1"); err != nil || id == "" {
+				t.Fatalf("generated image at exact size limit: id=%q err=%v", id, err)
+			}
+		})
+	}
+}
+
+func TestEcommerceAgentCancelledContextSkipsUploadAndDiscardRemovesUnpersistedResource(t *testing.T) {
+	svc, db := ecommerceStorageTestService(t)
 
 	pixel := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	pixel.Set(0, 0, color.RGBA{R: 255, A: 255})
