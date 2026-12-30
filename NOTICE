@@ -22,7 +22,7 @@ Selected post-change upstream references for this integration
   Voice library and cloning                 f31c56451
   Credit balances and wallet retries        85efbc67b, 0827434d8
   Media parsing updates                     80cc8bbb0
-  Canvas tabs, edge pan and shortcuts       78995a43e, 8f671ea2c, d33b7c340
+  Canvas tabs, edge pan, zoom and shortcuts 78995a43e, 8f671ea2c, d33b7c340
   Drama quality, recovery and JSON repair   cef5600a0, ddf2fdad8
   Empty model display groups                b670e9fdd
   Provider protocols and presets            4127b686f, c54b7787d, f85ce4a71,
@@ -46,7 +46,7 @@ Selected post-change upstream references for this integration
   Drama fallback health and lock ordering   cef5600a0, ddf2fdad8
   Admin search and payment navigation        f3abdfec5, 6af28a9c3
   Canvas node search and keyboard controls   e92840941
-  Compact workbench assistant                80cc8bbb0
+  Compact workbench assistant, scene covers  80cc8bbb0
   Mobile navigation focus                    4085fda77
   Settings navigation                        5aecc1ebc
   Creation drafts and canvas handoff         c62d6d0c0, 588c4d3c7
@@ -69,7 +69,8 @@ node binding), 759b4e197 (project activity checks, drama revisions and workbench
 updates), b444217fb (canvas, skill market loading, model
 channels, Agent queues, drama import and e-commerce drafts), cf59e0225 (provider
 adapters), 3dcf8e6c5, 5c0ad65d8 and 0cad55158 (storage checks),
-d173f8cfd (Agent panel keyboard resizing), 81b86bce5, 3c7e3fa78, 3bea4f7c4,
+d173f8cfd (Agent panel keyboard resizing), 3c7e3fa78 (price tier
+and SQLite to PostgreSQL migrations), 81b86bce5, 3c7e3fa78, 3bea4f7c4,
 d07bf9889 and b8ab98843 (canvas), 7ab0e098c (media), 205e4e9a5 (referral codes),
 047b73c2c (drama), 752ce97a5 (e-commerce preview) and 32d9ce31a (New API video).
 

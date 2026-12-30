@@ -5,6 +5,12 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 画布缩放、场景封面与迁移工具
+
+- `web/src/components/canvas/canvas-node.tsx` 按交互状态注册标题。`web/src/lib/canvas/canvas-live-viewport.ts` 逐帧校正活动标题，普通标题在倍率偏差超过 1.6 倍时统一校正。缩放弹窗的定位、滚动与焦点由 `web/src/components/canvas/canvas-zoom-controls.tsx` 管理。
+- `web/src/pages/workbench/workbench-composer.tsx` 的 `SceneGlyph` 复用工具目录中的封面、图标和示例图地址。
+- `backend/cmd/migrate-channel-model-price-tiers/main.go` 将迁移计划和写入放在同一事务。`backend/cmd/migrate-sqlite-postgres/main.go` 分页复制并按主键核对数据。执行条件见[手动迁移工具](./backend-database#手动迁移工具)。
+
 ## 框选、键盘操作与任务收尾
 
 - `web/src/lib/canvas/canvas-selection.ts` 将展开分组和可见成员的包围盒合并到最外层分组的空间索引条目。`web/src/pages/canvas/use-canvas-selection-controller.ts` 用同一索引处理双向框选的预览和提交。
