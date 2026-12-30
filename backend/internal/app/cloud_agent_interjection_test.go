@@ -3,6 +3,7 @@ package app
 // 自研（2026-09-17）：运行中插话。见 cloud_agent_interjection.go。
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -140,6 +141,44 @@ func TestCloudAgentInterjectionIsIdempotentByMessageID(t *testing.T) {
 	_, state := agentInterjectionState(t, s, root.ID)
 	if len(state.PendingInterjections) != 1 {
 		t.Fatalf("队列里应当只有一条: %+v", state.PendingInterjections)
+	}
+}
+
+func TestCloudAgentInterjectionQueueLimitPreservesReceipts(t *testing.T) {
+	s, db, root := interjectionPiRoot(t)
+	run, state := agentInterjectionState(t, s, root.ID)
+	interjectionApprovalRun(t, s, db, run, &state)
+	for i := 1; i <= 10; i++ {
+		pending, err := s.InterjectCloudAgent("user", root.ID, fmt.Sprintf("msg-%d", i), "补充说明")
+		if err != nil || pending != i {
+			t.Fatalf("queue item %d: pending=%d, err=%v", i, pending, err)
+		}
+	}
+	before, _ := agentInterjectionState(t, s, root.ID)
+	if pending, err := s.InterjectCloudAgent("user", root.ID, "msg-1", "补充说明"); err != nil || pending != 10 {
+		t.Fatalf("full queue lost the original receipt: pending=%d, err=%v", pending, err)
+	}
+	_, err := s.InterjectCloudAgent("user", root.ID, "msg-11", "改成黄昏")
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != "agent_interjection_queue_full" || appErr.Retryable {
+		t.Fatalf("queue full must be a non-retryable conflict, got %#v", err)
+	}
+	after, state := agentInterjectionState(t, s, root.ID)
+	if after.Revision != before.Revision || after.EventCount != before.EventCount || after.Status != "waiting_approval" || len(state.PendingInterjections) != 10 {
+		t.Fatal("duplicate or rejected interjection changed the run or emitted an event")
+	}
+	if err := s.WithdrawCloudAgentInterjection("user", root.ID, "msg-1"); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.InterjectCloudAgent("user", root.ID, "msg-11", "改成黄昏"); err != nil || pending != 10 {
+		t.Fatalf("manual retry after withdrawal: pending=%d, err=%v", pending, err)
+	}
+	if pending, err := s.InterjectCloudAgent("user", root.ID, "msg-1", "补充说明"); err != nil || pending != 10 {
+		t.Fatalf("withdrawn message lost its receipt: pending=%d, err=%v", pending, err)
+	}
+	_, state = agentInterjectionState(t, s, root.ID)
+	if last := state.PendingInterjections[9]; last.ID != "msg-11" || last.Text != "改成黄昏" {
+		t.Fatalf("manual retry did not preserve message: %+v", last)
 	}
 }
 

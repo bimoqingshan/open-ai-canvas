@@ -54,6 +54,7 @@ let refreshOverride: (() => Promise<CloudAgentConversation[]>) | undefined;
 const subscriptions: Array<{ id: string; after: number; event: (event: AgentEvent) => void; connection: (status: string) => void; closed: boolean }> = [];
 const sent: string[] = [];
 const sendInputs: Array<Record<string, any>> = [];
+const sendInterjection = mock(async (_id: string, _input: { text: string; messageId: string }) => ({ accepted: true, pending: 1 }));
 let sendFailure: Error | undefined;
 let capabilitiesOverride: (() => Promise<unknown>) | undefined;
 let sendOverride: (() => Promise<{ run: AgentRun }>) | undefined;
@@ -92,6 +93,7 @@ mock.module("antd", () => ({
 }));
 mock.module("@/services/api/agent", () => ({
     ...agent,
+    sendAgentInterjection: sendInterjection,
     getAgentProfile: async () => {
         cloudCalls.push("profile");
         if (draftCanvasUntilPrepared && !canvasPrepared) throw new Error("画布不存在或尚未保存到服务端，请先完成画布同步");
@@ -582,6 +584,47 @@ test("读取队列失败保留旧记录，重新读取后按顺序补入暂存�
         expect(sendInputs).toHaveLength(0);
     } finally {
         loadOutbox = async () => null;
+        await mounted.close();
+    }
+});
+
+test("插话队满时保留未发文字，手动重试沿用原 ID，编辑和本轮结束都不会自动另开一轮", async () => {
+    const initial = chat("interjection-full", makeRun("working", "running"));
+    const mounted = await mount(initial, [initial]);
+    try {
+        const full = new ApiError("本轮已有 10 条插话等待送达", { status: 409, reason: "agent_interjection_queue_full" });
+        sendInterjection.mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+        await act(async () => composer.onPromptChange("请改成黄昏"));
+        await act(async () => {
+            composer.onSubmit({ alternate: true });
+            await settle();
+        });
+        const tray = composer.tray.props;
+        const item = tray.outbox.items[0];
+        expect(item).toMatchObject({ text: "请改成黄昏", status: "failed" });
+        expect(item.error).toContain(full.message);
+        expect(savedOutboxes.at(-1)?.items).toEqual([item]);
+        expect(document.querySelector('[data-testid="conversation"]')?.textContent).not.toContain(item.text);
+        expect(sendInterjection).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            tray.onPrimary(item, tray.primaryAction(item));
+            await settle();
+        });
+        expect(sendInterjection).toHaveBeenCalledTimes(2);
+        expect(sendInterjection.mock.calls[1]).toEqual(sendInterjection.mock.calls[0]);
+        await act(async () => composer.tray.props.onEdit(item));
+        expect(composer.prompt).toBe(item.text);
+        await act(async () => composer.onPromptChange("请改成黄昏，保留远景"));
+        await act(async () => composer.onSubmit());
+        await act(async () => {
+            subscriptions.at(-1)!.event({ eventId: "finished", runId: "working", seq: 5, type: "run_status", payload: { status: "completed" }, createdAt: initial.updatedAt });
+            await settle();
+        });
+        expect(sendInputs).toHaveLength(0);
+        expect(generated).toBe(0);
+        expect(composer.tray.props.outbox.items[0]).toMatchObject({ id: item.id, text: "请改成黄昏，保留远景", status: "failed" });
+    } finally {
+        sendInterjection.mockClear();
         await mounted.close();
     }
 });

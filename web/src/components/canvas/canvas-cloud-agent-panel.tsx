@@ -325,7 +325,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     const [outboxReadAttempt, setOutboxReadAttempt] = useState(0);
     // 队列还没读出时到达的「发送到 Agent」，读出后按顺序补进队列。
     const pendingEnqueueRef = useRef<{ conversationId: string; item: AgentOutboxItem }[]>([]);
-    const [outboxEdit, setOutboxEdit] = useState<{ itemId: string; stash: string } | null>(null);
+    const [outboxEdit, setOutboxEdit] = useState<{ itemId: string; stash: string; restoreStatus: "queued" | "failed" } | null>(null);
     const [forceDispatchId, setForceDispatchId] = useState<string | null>(null);
     const outboxDispatchRef = useRef(false);
     const outboxRunEndRef = useRef("");
@@ -1903,7 +1903,9 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         }
         const ambiguous = status === undefined || status >= 500 || (failure as { retryable?: boolean }).retryable === true;
         const detail = ambiguous ? "插话结果未确认；如果它出现在对话里，会自动从队列移出" : `插话没有成功：${failure instanceof Error ? failure.message : String(failure)}`;
-        updateOutbox(scope, (current) => updateAgentOutboxItem(current, item.id, { status: "queued", error: detail }));
+        // 本轮已满时保留原文，不能在本轮结束后自动变成一次新的计费请求。
+        const statusAfterFailure = reason === "agent_interjection_queue_full" ? "failed" : "queued";
+        updateOutbox(scope, (current) => updateAgentOutboxItem(current, item.id, { status: statusAfterFailure, error: detail }));
         return false;
     };
 
@@ -1914,8 +1916,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const target = store?.conversationId === scope ? store.outbox.items.find((entry) => entry.id === item.id) : undefined;
         if (!target || !agentOutboxItemEditable(target)) return;
         const previous = outboxEdit;
-        updateOutbox(scope, (current) => updateAgentOutboxItem(previous && previous.itemId !== target.id ? updateAgentOutboxItem(current, previous.itemId, { status: "queued" }) : current, target.id, { status: "editing" }));
-        setOutboxEdit({ itemId: target.id, stash: previous ? previous.stash : prompt });
+        updateOutbox(scope, (current) => updateAgentOutboxItem(previous && previous.itemId !== target.id ? updateAgentOutboxItem(current, previous.itemId, { status: previous.restoreStatus }) : current, target.id, { status: "editing" }));
+        setOutboxEdit({ itemId: target.id, stash: previous ? previous.stash : prompt, restoreStatus: target.status === "failed" ? "failed" : "queued" });
         setPrompt(target.text);
     };
     const finishOutboxEdit = (save: boolean) => {
@@ -1927,7 +1929,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
             void appMessage.warning(`单条消息最多 ${AGENT_PROMPT_MAX_CHARS} 字`);
             return;
         }
-        updateOutbox(conversationScope, (current) => updateAgentOutboxItem(current, edit.itemId, save ? { text, displayText: undefined, status: "queued", error: undefined } : { status: "queued" }));
+        updateOutbox(conversationScope, (current) => updateAgentOutboxItem(current, edit.itemId, save ? { text, displayText: undefined, status: edit.restoreStatus, error: undefined } : { status: edit.restoreStatus }));
         setOutboxEdit(null);
         setPrompt(edit.stash);
     };

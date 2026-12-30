@@ -23,6 +23,7 @@ export const API_ERROR_REASONS = [
     "drama_segment_changed",
     "drama_episode_confirm_required",
     "agent_interjection_run_finished",
+    "agent_interjection_queue_full",
     "agent_interjection_already_delivered",
     "agent_run_state_busy",
     "rate_limited",

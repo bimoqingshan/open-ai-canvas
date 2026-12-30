@@ -38,6 +38,7 @@ const (
 	ReasonDramaSegmentChanged          = kernel.ReasonDramaSegmentChanged
 	ReasonDramaEpisodeConfirmRequired  = kernel.ReasonDramaEpisodeConfirmRequired
 	ReasonAgentInterjectionRunFinished = kernel.ReasonAgentInterjectionRunFinished
+	ReasonAgentInterjectionQueueFull   = kernel.ReasonAgentInterjectionQueueFull
 	ReasonAgentInterjectionDelivered   = kernel.ReasonAgentInterjectionDelivered
 	ReasonAgentRunStateBusy            = kernel.ReasonAgentRunStateBusy
 	ReasonRateLimited                  = kernel.ReasonRateLimited
