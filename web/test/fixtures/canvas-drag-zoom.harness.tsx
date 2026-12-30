@@ -43,7 +43,7 @@ const { CanvasConnectionCreateMenu, CanvasNodePanelOverlay, CanvasSelectionToolb
 const { useCanvasViewportController } = await import("@/pages/canvas/use-canvas-viewport-controller");
 const { useCanvasNodeOperations } = await import("@/pages/canvas/use-canvas-node-operations");
 const { useCanvasSelectionController } = await import("@/pages/canvas/use-canvas-selection-controller");
-const { subscribeCanvasNodeDragPreview, observeCanvasGestureActive, setCanvasGestureActive, applyCanvasLiveViewport, canvasGridSnapSize } = await import("@/lib/canvas/canvas-live-viewport");
+const { subscribeCanvasNodeDragPreview, observeCanvasGestureActive, setCanvasGestureActive, applyCanvasLiveViewport, applyCanvasNodeSelectionPreview, canvasGridSnapSize } = await import("@/lib/canvas/canvas-live-viewport");
 const { CanvasGestureRenderWindow } = await import("@/pages/canvas/canvas-gesture-render-window");
 const { useCanvasProgressiveNodeMount } = await import("@/pages/canvas/use-canvas-progressive-node-mount");
 const { buildCanvasSpatialIndex, canvasNodeBounds } = await import("@/lib/canvas/canvas-spatial-index");
@@ -1821,6 +1821,7 @@ function worldFixture(nodes: CanvasNodeData[]) {
                 selectedConnectionId={null}
                 relatedConnectionIds={model.relatedHighlight.connectionIds}
                 connectionTargetNodeId={null}
+                connectingNodeId={null}
                 isConnecting={false}
                 connectionApproach={null}
                 gestureNodes={[]}
@@ -1879,6 +1880,39 @@ function worldFixture(nodes: CanvasNodeData[]) {
         },
     };
 }
+
+test("手势聚焦跟随拖动落点、单条和批量连线及框选预览，松手和挑选参考时清除", async () => {
+    const world = worldFixture([moving, frameNode, { ...moving, id: "target" }, { ...moving, id: "other" }]);
+    const kept = () => [...world.host.querySelectorAll<HTMLElement>("[data-canvas-gesture-keep]")].map((el) => el.dataset.nodeId).sort();
+    const active = () => world.host.hasAttribute("data-canvas-gesture-focus");
+    try {
+        await world.render({ selectedNodeIds: new Set(["other"]) });
+        expect(active()).toBe(false);
+        const drag = { isNodeDragging: true, dragPreview: { x: 0, y: 0, nodeIds: new Set(["moving"]) } };
+        await world.render({ ...drag, frameDropTargetId: "frame" });
+        expect(active()).toBe(true);
+        expect(kept()).toEqual(["frame", "moving"]);
+        await world.render(drag);
+        expect(kept()).toEqual(["moving"]);
+        await world.render({ isConnecting: true, connectingNodeId: "moving", connectionTargetNodeId: "target", relatedNodeIds: new Set(["other"]) });
+        expect(kept()).toEqual(["moving", "target"]);
+        await world.render({ isConnecting: true, batchConnectionPreview: { sourceNodeIds: ["moving", "other"], targetNodeId: "target", mouseWorld: { x: 100, y: 100 }, status: "valid" } });
+        expect(kept()).toEqual(["moving", "other", "target"]);
+        await world.render({ selectionBox: world.box, selectedNodeIds: new Set(["other"]) });
+        expect(kept()).toEqual(["other"]);
+        applyCanvasNodeSelectionPreview(world.host, { includeNodeIds: new Set(["moving"]), removeNodeIds: new Set(["other"]) });
+        expect(world.host.querySelector('[data-canvas-selection-preview="include"]')?.getAttribute("data-node-id")).toBe("moving");
+        expect(world.host.querySelector('[data-canvas-selection-preview="remove"]')?.getAttribute("data-node-id")).toBe("other");
+        applyCanvasNodeSelectionPreview(world.host, null);
+        await world.render({});
+        expect(active()).toBe(false);
+        expect(kept()).toEqual([]);
+        await world.render({ ...drag, referencePickStates: new Map([["target", "target"]]) });
+        expect(active()).toBe(false);
+    } finally {
+        await world.dispose();
+    }
+});
 
 test("平移补入的重叠节点按文档顺序绘制，保留点击置顶和相同 DOM 元素", async () => {
     const nodes = ["base", "middle", "top"].map((id) => ({ ...moving, id }));

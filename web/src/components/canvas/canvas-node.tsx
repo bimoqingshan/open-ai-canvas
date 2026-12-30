@@ -65,6 +65,7 @@ type CanvasNodeProps = {
     dragOffset?: Position;
     scale: number;
     isSelected: boolean;
+    inGestureFocus?: boolean;
     mediaActive?: boolean;
     isRelated: boolean;
     isFocusRelated: boolean;
@@ -119,6 +120,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     dragOffset,
     scale,
     isSelected,
+    inGestureFocus,
     mediaActive = false,
     isRelated,
     isFocusRelated,
@@ -256,6 +258,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         <div
             ref={nodeRef}
             data-node-id={data.id}
+            data-canvas-gesture-keep={inGestureFocus || undefined}
             data-canvas-reference-state={referencePickState}
             data-node-kind={data.metadata?.workflowKind === "character" ? "character" : data.type}
             data-popover-anchor-container
@@ -538,6 +541,7 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.dragOffset?.y === next.dragOffset?.y &&
         areCanvasNodeScalesEquivalent(previous, next) &&
         previous.isSelected === next.isSelected &&
+        previous.inGestureFocus === next.inGestureFocus &&
         previous.mediaActive === next.mediaActive &&
         previous.isRelated === next.isRelated &&
         previous.isFocusRelated === next.isFocusRelated &&

@@ -1679,6 +1679,43 @@
         opacity: 0.72;
     }
 
+    /* 框选的实时预览先于选中集合更新。只遮节点自身，保留指针命中和悬浮工具。 */
+    [data-canvas-gesture-focus] {
+        --canvas-gesture-shade: color-mix(in srgb, var(--foreground) 18%, transparent);
+    }
+
+    .dark [data-canvas-gesture-focus] {
+        --canvas-gesture-shade: color-mix(in srgb, var(--background) 45%, transparent);
+    }
+
+    [data-canvas-gesture-focus] [data-node-id]:not([data-canvas-gesture-keep], [data-canvas-selection-preview="include"]),
+    [data-canvas-gesture-focus] [data-node-id][data-canvas-selection-preview="remove"] {
+        --canvas-node-shade: var(--canvas-gesture-shade);
+        --canvas-node-label-opacity: 0.65;
+    }
+
+    [data-canvas-gesture-focus] :where(.node-element, .canvas-frame-shell, .canvas-folder-node .canvas-folder-front)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: var(--node-z-overlay);
+        border-radius: var(--node-radius);
+        background: var(--canvas-node-shade, transparent);
+        pointer-events: none;
+    }
+
+    [data-canvas-gesture-focus] .canvas-frame-shell::after {
+        border-radius: inherit;
+    }
+
+    [data-canvas-gesture-focus] .canvas-node-external-header {
+        opacity: var(--canvas-node-label-opacity, 1);
+    }
+
+    [data-canvas-node-dragging="true"] [data-canvas-leafer-underlay] {
+        opacity: 0.275;
+    }
+
     [data-canvas-pan-state="grab"] [data-node-id] {
         cursor: grab !important;
     }

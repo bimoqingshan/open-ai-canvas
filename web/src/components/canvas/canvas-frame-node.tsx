@@ -25,6 +25,7 @@ type CanvasFrameNodeProps = {
     renderLOD?: CanvasNodeRenderLOD;
     scale: number;
     isSelected: boolean;
+    inGestureFocus?: boolean;
     isDropTarget: boolean;
     onMouseDown: (event: ReactMouseEvent | ReactPointerEvent, nodeId: string) => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position) => void;
@@ -47,6 +48,7 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     childNodes,
     scale,
     isSelected,
+    inGestureFocus,
     isDropTarget,
     onMouseDown,
     onResize,
@@ -209,6 +211,7 @@ export const CanvasFrameNode = React.memo(function CanvasFrameNode({
     return (
         <div
             data-node-id={data.id}
+            data-canvas-gesture-keep={inGestureFocus || undefined}
             data-node-lod={fullDetail ? "full" : renderLOD}
             data-agent-enter={entranceDelay === null ? undefined : "true"}
             data-frame-color={frameColor || undefined}
@@ -371,6 +374,7 @@ function areCanvasFrameNodePropsEqual(previous: CanvasFrameNodeProps, next: Canv
         previous.childNodes === next.childNodes &&
         areCanvasFrameNodeScalesEquivalent(previous, next) &&
         previous.isSelected === next.isSelected &&
+        previous.inGestureFocus === next.inGestureFocus &&
         previous.isDropTarget === next.isDropTarget &&
         previous.readOnly === next.readOnly &&
         previous.onMouseDown === next.onMouseDown &&

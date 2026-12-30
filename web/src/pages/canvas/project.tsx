@@ -3362,6 +3362,7 @@ function CanvasViewportPage() {
                         <CanvasProjectWorldLayers
                             containerRef={containerRef}
                             connectionApproach={connectionApproach}
+                            connectingNodeId={connectingParams?.nodeId ?? null}
                             isConnecting={Boolean(connectingParams || batchConnectionPreview)}
                             projectId={projectId}
                             viewportScale={viewport.k}

@@ -40,6 +40,7 @@ type CanvasProjectWorldLayersProps = {
     batchScrollById?: Record<string, BatchScroll>;
     interactionChannel?: CanvasInteractionChannel;
     connectionTargetNodeId: string | null;
+    connectingNodeId: string | null;
     isConnecting: boolean;
     connectionApproach: CanvasConnectionApproach;
     nodeById: Map<string, CanvasNodeData>;
@@ -187,6 +188,33 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
             ),
         ];
     }, [props.nodeRank, props.nodeStackOrder, visibleNodes]);
+    const gestureFocus = useMemo(() => {
+        if (props.referencePickStates) return null;
+        if (props.isNodeDragging && props.dragPreview) {
+            const ids = new Set(props.dragPreview.nodeIds);
+            if (props.frameDropTargetId) ids.add(props.frameDropTargetId);
+            return ids;
+        }
+        if (props.batchConnectionPreview) {
+            const ids = new Set(props.batchConnectionPreview.sourceNodeIds);
+            if (props.batchConnectionPreview.targetNodeId) ids.add(props.batchConnectionPreview.targetNodeId);
+            return ids;
+        }
+        if (props.connectingNodeId) {
+            const ids = new Set([props.connectingNodeId]);
+            if (props.connectionTargetNodeId) ids.add(props.connectionTargetNodeId);
+            return ids;
+        }
+        return props.selectionBox ? props.selectedNodeIds : null;
+    }, [props.referencePickStates, props.isNodeDragging, props.dragPreview, props.frameDropTargetId, props.batchConnectionPreview, props.connectingNodeId, props.connectionTargetNodeId, props.selectionBox, props.selectedNodeIds]);
+    // 在画布上统一启用遮罩，只给操作对象传入标记，避免拖动开始时重渲染全部媒体节点。
+    const focusActive = gestureFocus !== null;
+    useLayoutEffect(() => {
+        const viewport = props.containerRef.current;
+        if (!viewport || !focusActive) return;
+        viewport.setAttribute("data-canvas-gesture-focus", "");
+        return () => viewport.removeAttribute("data-canvas-gesture-focus");
+    }, [props.containerRef, focusActive]);
     const batchPreviewsRef = useRef(new Map<string, CanvasNodeData[]>());
     const batchPreviews = useMemo(() => {
         const previous = batchPreviewsRef.current;
@@ -242,6 +270,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                         childNodes={framePreviewNodes(node)}
                         scale={viewportScale}
                         isSelected={props.selectedNodeIds.has(node.id)}
+                        inGestureFocus={gestureFocus?.has(node.id) ?? false}
                         isDropTarget={props.frameDropTargetId === node.id}
                         onMouseDown={props.onNodeMouseDown}
                         onResize={props.onNodeResize}
@@ -261,6 +290,7 @@ export const CanvasProjectWorldLayers = memo(function CanvasProjectWorldLayers(p
                         dragOffset={props.dragPreview?.nodeIds.has(node.id) ? props.dragPreview : undefined}
                         scale={viewportScale}
                         isSelected={props.selectedNodeIds.has(node.id)}
+                        inGestureFocus={gestureFocus?.has(node.id) ?? false}
                         mediaActive={activeMediaNodeId === node.id}
                         onMediaPlayRequest={setActiveMediaNodeId}
                         isRelated={props.relatedNodeIds.has(node.id)}
