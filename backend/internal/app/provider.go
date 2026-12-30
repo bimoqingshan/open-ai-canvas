@@ -624,7 +624,7 @@ func metadataString(metadata map[string]interface{}, key string) string {
 	return strings.TrimSpace(stringField(metadata, key))
 }
 
-// 持久化任务也要在执行前检查，避免读取时把格式错误的画风或首尾帧当作未设置。
+// 持久化任务也要在执行前检查，避免读取时把格式错误的画风、首尾帧或配音绑定当作未设置。
 func validateGenerationMediaMetadata(mode, taskType string, metadata map[string]any) error {
 	if mode == "" {
 		mode = capabilityFromTaskType(taskType)
@@ -635,6 +635,14 @@ func validateGenerationMediaMetadata(mode, taskType string, metadata map[string]
 		fields = []string{"styleProfileJson"}
 	case "video":
 		fields = []string{"videoEditOperation", "videoOperation", "videoStartFrameNodeId", "videoEndFrameNodeId"}
+	case "audio":
+		// 入口已按 JSON 归一化，画布的对象数组与 Agent 的字符串数组都保留原样。
+		if versions := metadata["resolvedCharacterVersions"]; versions != nil {
+			if _, ok := versions.([]any); !ok {
+				return BadAuthRequest("生成参数 metadata.resolvedCharacterVersions 必须是数组")
+			}
+		}
+		fields = []string{"resolvedCharacterVoiceKey"}
 	}
 	for _, key := range fields {
 		if _, err := optionalJSONString(metadata, key); err != nil {

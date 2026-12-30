@@ -67,6 +67,9 @@ func TestTaskGenerationModesRejectMalformedCreateAndRetry(t *testing.T) {
 		{"first frame object", "video", `{"metadata":{"videoStartFrameNodeId":{}}}`, "metadata.videoStartFrameNodeId"},
 		{"last frame array", "video", `{"metadata":{"videoEndFrameNodeId":[]}}`, "metadata.videoEndFrameNodeId"},
 		{"implicit video mode", "video", `{"mode":"","metadata":{"videoEndFrameNodeId":123}}`, "metadata.videoEndFrameNodeId"},
+		{"character versions string", "audio", `{"metadata":{"resolvedCharacterVersions":"asset:version"}}`, "metadata.resolvedCharacterVersions"},
+		{"character versions object", "audio", `{"metadata":{"resolvedCharacterVersions":{"assetId":"a","versionId":"v"}}}`, "metadata.resolvedCharacterVersions"},
+		{"character voice number", "audio", `{"metadata":{"resolvedCharacterVersions":["a:v"],"resolvedCharacterVoiceKey":1}}`, "metadata.resolvedCharacterVoiceKey"},
 		{"image template string", "image", `{"metadata":{"promptTemplateOperation":"storyboard_first_frame","promptTemplateVariables":"invalid"}}`, "metadata.promptTemplateVariables"},
 		{"text template array", "text", `{"metadata":{"promptTemplateOperation":"skill_draft","promptTemplateVariables":[]}}`, "metadata.promptTemplateVariables"},
 		{"layering string", "image", `{"layering":"enabled"}`, "layering"},
@@ -121,6 +124,8 @@ func TestTaskGenerationModesRejectMalformedStoredMediaMetadata(t *testing.T) {
 		{"canvas_video", `{"mode":"video","metadata":{"videoOperation":1}}`, "videoOperation"},
 		{"canvas_video", `{"mode":"video","metadata":{"videoStartFrameNodeId":[]}}`, "videoStartFrameNodeId"},
 		{"video_generate", `{"metadata":{"videoEndFrameNodeId":123}}`, "videoEndFrameNodeId"},
+		{"canvas_audio", `{"mode":"audio","metadata":{"resolvedCharacterVersions":"a:v"}}`, "resolvedCharacterVersions"},
+		{"canvas_audio", `{"mode":"audio","metadata":{"resolvedCharacterVoiceKey":{}}}`, "resolvedCharacterVoiceKey"},
 	} {
 		_, err := (&Service{}).processCanvasGenerationTask(t.Context(), "user", "", tc.taskType, "湖面", tc.raw)
 		var appErr *AppError
@@ -130,25 +135,40 @@ func TestTaskGenerationModesRejectMalformedStoredMediaMetadata(t *testing.T) {
 	}
 }
 
+func TestTaskGenerationModesPreserveAudioCharacterBindings(t *testing.T) {
+	assertTaskRetryInputPreserved(t, "canvas_audio", []string{
+		`{"mode":"audio","metadata":{"resolvedCharacterVersions":null,"resolvedCharacterVoiceKey":null}}`,
+		`{"mode":"audio","metadata":{"resolvedCharacterVersions":[]}}`,
+		`{"mode":"audio","config":{"channelId":"","audioVoice":"voice"},"metadata":{"resolvedCharacterVersions":[{"assetId":"a","versionId":"v"}],"resolvedCharacterVoiceKey":"voice"}}`,
+		`{"mode":"audio","config":{"channelId":"","audioVoice":"voice"},"metadata":{"resolvedCharacterVersions":["a:v"],"resolvedCharacterVoiceKey":"voice"}}`,
+		`{"mode":"audio","config":{"channelId":"","audioMode":"unified_edit"},"metadata":{"resolvedCharacterVersions":["a:v","b:w"],"audioVoiceBindings":[{"characterNodeId":"c","audioNodeId":"sound"}]}}`,
+	})
+}
+
 func TestTaskGenerationModesPreserveDraftRetryBinding(t *testing.T) {
-	svc, db, _, _ := creationTestService(t)
-	for _, raw := range []string{
+	assertTaskRetryInputPreserved(t, "canvas_video", []string{
 		`{"mode":"video","metadata":{"videoDraft":true}}`,
 		`{"mode":"video","metadata":{"videoDraft":false,"videoDraftSourceTaskId":"original","videoDraftProviderTaskId":"bound","videoDraftRouteId":"route"}}`,
 		`{"mode":"video","metadata":{"promptTemplateOperation":"storyboard_video","promptTemplateVariables":[]}}`,
 		`{"mode":"video","metadata":{"videoOperation":null,"videoEditOperation":null,"videoStartFrameNodeId":null,"videoEndFrameNodeId":null}}`,
 		`{"mode":"video","metadata":{"source":"drama_production","videoEditOperation":"image_to_video","videoStartFrameNodeId":"first-frame","videoEndFrameNodeId":""}}`,
-	} {
-		task := model.Task{ID: newID(), UserID: "user", Type: "canvas_video", Status: model.TaskStatusFailed, InputJSON: raw}
+	})
+}
+
+func assertTaskRetryInputPreserved(t *testing.T, taskType string, inputs []string) {
+	t.Helper()
+	svc, db, _, _ := creationTestService(t)
+	for _, raw := range inputs {
+		task := model.Task{ID: newID(), UserID: "user", Type: taskType, Status: model.TaskStatusFailed, InputJSON: raw}
 		if err := db.Create(&task).Error; err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.RetryTask(task.UserID, task.ID); err != nil {
-			t.Fatal(err)
+			t.Fatalf("retry rejected %s: %v", raw, err)
 		}
 		saved, err := svc.repo.Task(task.ID)
 		if err != nil || saved.Status != model.TaskStatusQueued || saved.InputJSON != raw {
-			t.Fatalf("draft retry lost the original mode or binding: %+v, %v", saved, err)
+			t.Fatalf("retry lost the original mode or binding: %+v, %v", saved, err)
 		}
 	}
 }
