@@ -667,20 +667,33 @@ func expectedOfficialAssetResourceKind(mediaType string) string {
 	return mediaType
 }
 
-// validateOfficialAssetResource 校验官方素材引用的 Resource 存在且
-// 其 Kind 与 mediaType 所需资源类型一致（角色卡 entity 对应的封面资源类型为 image）。
-func (s *Service) validateOfficialAssetResource(resourceID string, mediaType string) (*model.Resource, error) {
-	resource, err := s.repo.Resource(strings.TrimSpace(resourceID))
+func (s *Service) validateOfficialAssetResource(actor *model.User, current *model.OfficialAsset, resourceID, mediaType string) error {
+	if strings.TrimSpace(actor.ID) == "" {
+		return BadAuthRequest("无效的操作人")
+	}
+	resource, err := s.repo.Resource(resourceID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, BadAuthRequest("引用的资源不存在")
+			return BadAuthRequest("引用的资源不存在")
 		}
-		return nil, err
+		return err
 	}
 	if resource.Kind != expectedOfficialAssetResourceKind(mediaType) {
-		return nil, BadAuthRequest("资源类型与官方素材类型不一致")
+		return BadAuthRequest("资源类型与官方素材类型不一致")
 	}
-	return resource, nil
+	// 管理端编辑时也会回传原 ID，保留推荐审核等已有的授权关系。
+	if resource.UserID == actor.ID || (current != nil && current.ResourceID == resourceID) {
+		return nil
+	}
+	// 用户私有上传也可能由平台存储托管，跨用户引用须以官方发布记录为准。
+	published, err := s.repo.PublishedOfficialResource(resourceID)
+	if err != nil {
+		return err
+	}
+	if !published {
+		return BadAuthRequest("仅可引用当前管理员的资源或已发布的官方素材")
+	}
+	return nil
 }
 
 // CreateOfficialAsset 是管理员新建官方素材的入口（新建默认 draft）。
@@ -698,7 +711,9 @@ func (s *Service) CreateOfficialAsset(actor *model.User, req CreateOfficialAsset
 	if err != nil {
 		return OfficialAssetDetail{}, err
 	}
-	if _, err := s.validateOfficialAssetResource(req.ResourceID, strings.TrimSpace(req.MediaType)); err != nil {
+	resourceID := strings.TrimSpace(req.ResourceID)
+	mediaType := strings.TrimSpace(req.MediaType)
+	if err := s.validateOfficialAssetResource(actor, nil, resourceID, mediaType); err != nil {
 		return OfficialAssetDetail{}, err
 	}
 	tagsJSON, err := model.EncodeOfficialAssetTags(tags)
@@ -707,10 +722,10 @@ func (s *Service) CreateOfficialAsset(actor *model.User, req CreateOfficialAsset
 	}
 	now := time.Now().UTC()
 	asset := &model.OfficialAsset{
-		ID: newID(), ResourceID: strings.TrimSpace(req.ResourceID),
+		ID: newID(), ResourceID: resourceID,
 		Title: strings.TrimSpace(req.Title), Description: strings.TrimSpace(req.Description),
-		MediaType: strings.TrimSpace(req.MediaType),
-		Category:  validateOfficialAssetCategory(req.Category, strings.TrimSpace(req.MediaType)),
+		MediaType: mediaType,
+		Category:  validateOfficialAssetCategory(req.Category, mediaType),
 		TagsJSON:  tagsJSON, SourceName: strings.TrimSpace(req.SourceName),
 		SourceURL: strings.TrimSpace(req.SourceURL), LicenseNote: strings.TrimSpace(req.LicenseNote),
 		UsageNote: strings.TrimSpace(req.UsageNote), Status: model.OfficialAssetStatusDraft,
@@ -748,14 +763,16 @@ func (s *Service) UpdateOfficialAsset(actor *model.User, id string, req UpdateOf
 		mediaType = strings.TrimSpace(*req.MediaType)
 		fields["media_type"] = mediaType
 	}
-	if req.ResourceID != nil {
-		if _, err := s.validateOfficialAssetResource(*req.ResourceID, mediaType); err != nil {
+	if req.ResourceID != nil || req.MediaType != nil {
+		resourceID := asset.ResourceID
+		if req.ResourceID != nil {
+			resourceID = strings.TrimSpace(*req.ResourceID)
+		}
+		if err := s.validateOfficialAssetResource(actor, asset, resourceID, mediaType); err != nil {
 			return OfficialAssetDetail{}, err
 		}
-		fields["resource_id"] = strings.TrimSpace(*req.ResourceID)
-	} else if req.MediaType != nil {
-		if _, err := s.validateOfficialAssetResource(asset.ResourceID, mediaType); err != nil {
-			return OfficialAssetDetail{}, err
+		if resourceID != asset.ResourceID {
+			fields["resource_id"] = resourceID
 		}
 	}
 	if req.Title != nil {
