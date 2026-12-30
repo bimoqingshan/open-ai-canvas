@@ -609,7 +609,7 @@ function sectionSubtitle(section: SettingsSection) {
     return section === "profile"
         ? "用户、项目和画布的长期行为偏好"
         : section === "memories"
-          ? "只属于你；Agent 自动整理，可撤销"
+          ? "只属于你，Agent 改写或删除前会请你确认"
           : section === "skills"
             ? "已安装的技能 Agent 会按任务自动选用"
             : section === "mcp"

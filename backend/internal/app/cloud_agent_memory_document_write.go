@@ -65,10 +65,13 @@ func agentMemoryCapacityDetail(entries []model.AgentMemoryEntry, capErr *agentMe
 }
 
 // agentMemoryAgentWrite 执行 Agent 的一次记忆修改。模式以文件当前设置为准（用户可能在运行中改过）：
-// auto 直接生效并留可撤销修订，review 只生成待确认修订，off 拒绝。同一运行内重放 callID 时返回原结果。
+// auto 仅自动保存纯新增，review 每批都需确认，off 拒绝。同一运行内重放 callID 时沿用原修订。
 func (s *Service) agentMemoryAgentWrite(userID, runID, callID string, ops []agentMemoryOperation, reason string) (agentMemoryWriteOutcome, map[string]any, error) {
 	if strings.TrimSpace(callID) != "" {
 		if prior, err := s.repo.AgentMemoryDocumentRevisionByCall(userID, runID, callID); err == nil {
+			if prior.Status == model.AgentMemoryRevisionRejected {
+				return agentMemoryWriteOutcome{}, nil, BadAuthRequest("这次记忆修改已被拒绝，未生效")
+			}
 			return agentMemoryOutcomeFromRevision(prior, agentMemoryDefaultCapacity), nil, nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return agentMemoryWriteOutcome{}, nil, err
@@ -120,7 +123,7 @@ func (s *Service) agentMemoryAgentWrite(userID, runID, callID string, ops []agen
 			Summary: outcome.Summary, OpsJSON: string(opsJSON), BeforeJSON: before, AfterJSON: after, CreatedAt: now,
 		}
 		outcome.RevisionID = revision.ID
-		if mode == model.AgentMemoryDocumentModeReview {
+		if mode == model.AgentMemoryDocumentModeReview || !agentMemoryChangesOnlyAdd(edit.changes) {
 			pending, err := s.repo.CountAgentMemoryDocumentRevisions(userID, model.AgentMemoryRevisionPending)
 			if err != nil {
 				return agentMemoryWriteOutcome{}, nil, err
@@ -151,4 +154,13 @@ func (s *Service) agentMemoryAgentWrite(userID, runID, callID string, ops []agen
 		return outcome, nil, nil
 	}
 	return agentMemoryWriteOutcome{}, nil, creationConflict("记忆正被同时修改，请稍后再试")
+}
+
+func agentMemoryChangesOnlyAdd(changes []AgentMemoryDocChange) bool {
+	for _, change := range changes {
+		if change.Kind != "add" {
+			return false
+		}
+	}
+	return true
 }

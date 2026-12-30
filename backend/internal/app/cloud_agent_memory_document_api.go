@@ -95,7 +95,7 @@ func (s *Service) AgentMemoryDocument(userID string) (AgentMemoryDocumentView, e
 func (s *Service) UpdateAgentMemoryDocumentSettings(userID string, req AgentMemoryDocSettingsRequest) (AgentMemoryDocumentView, error) {
 	mode := strings.TrimSpace(req.Mode)
 	if mode != model.AgentMemoryDocumentModeAuto && mode != model.AgentMemoryDocumentModeReview && mode != model.AgentMemoryDocumentModeOff {
-		return AgentMemoryDocumentView{}, BadAuthRequest("记忆模式只能是 auto（自动生效）、review（需我确认）或 off（关闭）")
+		return AgentMemoryDocumentView{}, BadAuthRequest("记忆模式只能是 auto（自动新增）、review（需我确认）或 off（关闭）")
 	}
 	doc, err := s.ensureAgentMemoryDocument(userID)
 	if err != nil {
@@ -303,7 +303,22 @@ func (s *Service) UndoAgentMemoryRevision(userID, revisionID string) (AgentMemor
 	return s.AgentMemoryDocument(userID)
 }
 
-// DecideAgentMemoryRevision 采纳或拒绝需确认模式下的待定修改。采纳时在当前记忆上重放原操作并重新校验。
+// 确认期间允许用户编辑其他记忆，但不能把对旧内容的确认应用到已改写的条目。
+func agentMemoryTargetsUnchanged(ops []agentMemoryOperation, original, current []model.AgentMemoryEntry) bool {
+	for _, op := range ops {
+		if strings.TrimSpace(op.Action) == "add" {
+			continue
+		}
+		id := strings.TrimSpace(op.ID)
+		before, now := agentMemoryEntryIndex(original, id), agentMemoryEntryIndex(current, id)
+		if before < 0 || now < 0 || original[before].Text != current[now].Text || original[before].Section != current[now].Section {
+			return false
+		}
+	}
+	return true
+}
+
+// DecideAgentMemoryRevision 采纳或拒绝待定修改。采纳时在当前记忆上重放原操作并重新校验。
 func (s *Service) DecideAgentMemoryRevision(userID, revisionID string, req AgentMemoryDocDecisionRequest) (AgentMemoryDocumentView, error) {
 	revision, err := s.agentMemoryOwnedRevision(userID, revisionID)
 	if err != nil {
@@ -326,6 +341,10 @@ func (s *Service) DecideAgentMemoryRevision(userID, revisionID string, req Agent
 	if err := json.Unmarshal([]byte(revision.OpsJSON), &ops); err != nil || len(ops) == 0 {
 		return AgentMemoryDocumentView{}, BadAuthRequest("这条修改缺少可执行的操作，只能拒绝")
 	}
+	var original []model.AgentMemoryEntry
+	if err := json.Unmarshal([]byte(revision.BeforeJSON), &original); err != nil {
+		return AgentMemoryDocumentView{}, fmt.Errorf("读取记忆修改前的内容：%w", err)
+	}
 	for attempt := 0; attempt < agentMemoryWriteAttempts; attempt++ {
 		doc, err := s.ensureAgentMemoryDocument(userID)
 		if err != nil {
@@ -334,6 +353,9 @@ func (s *Service) DecideAgentMemoryRevision(userID, revisionID string, req Agent
 		entries, err := agentMemoryDocumentEntries(doc)
 		if err != nil {
 			return AgentMemoryDocumentView{}, err
+		}
+		if doc.Revision != revision.BaseRevision && !agentMemoryTargetsUnchanged(ops, original, entries) {
+			return AgentMemoryDocumentView{}, creationConflict("这条修改依赖的记忆已经变化，无法采纳；可以拒绝后让 Agent 重新整理")
 		}
 		now := time.Now()
 		edit, err := applyAgentMemoryOperations(entries, agentMemoryNextSeq(doc, entries), ops, agentMemoryCapacityOf(doc), now, model.AgentMemoryActorAgent, revision.RunID)

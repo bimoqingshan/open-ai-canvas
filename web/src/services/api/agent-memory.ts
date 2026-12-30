@@ -56,7 +56,7 @@ export const AGENT_MEMORY_SECTIONS: Array<{ key: AgentMemorySection; label: stri
 ];
 
 export const AGENT_MEMORY_MODES: Array<{ value: AgentMemoryMode; label: string; description: string }> = [
-    { value: "auto", label: "自动生效", description: "Agent 记下的内容立即生效，可随时撤销" },
+    { value: "auto", label: "自动新增", description: "仅新增时自动保存，可撤销。若包含改写或删除，整批等你确认" },
     { value: "review", label: "需我确认", description: "Agent 的修改先等你确认" },
     { value: "off", label: "关闭", description: "不使用也不修改记忆，已有内容保留" },
 ];

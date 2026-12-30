@@ -238,6 +238,92 @@ func TestMemoryWriteIdempotencyIsScopedToRun(t *testing.T) {
 	}
 }
 
+func TestMemoryAutoModeRequiresApprovalForChangesToExistingEntries(t *testing.T) {
+	s, _, _, _ := creationTestService(t)
+	added, _, err := s.agentMemoryAgentWrite("user", "run", "add", []agentMemoryOperation{
+		{Action: "add", Section: "user", Text: "偏好暖色调"},
+	}, "")
+	if err != nil || added.Status != agentMemoryOutcomeApplied {
+		t.Fatalf("new memories should apply immediately: %+v err=%v", added, err)
+	}
+	initial, err := s.AgentMemoryDocument("user")
+	if err != nil || initial.Mode != model.AgentMemoryDocumentModeAuto || len(initial.Entries) != 1 {
+		t.Fatalf("unexpected initial memory: %+v err=%v", initial, err)
+	}
+	id := initial.Entries[0].ID
+	replace := agentMemoryOperation{Action: "replace", ID: id, Text: "偏好冷色调"}
+	for _, tc := range []struct {
+		name, decision string
+		ops            []agentMemoryOperation
+	}{
+		{"replace", "reject", []agentMemoryOperation{replace}},
+		{"remove", "reject", []agentMemoryOperation{{Action: "remove", ID: id}}},
+		{"mixed", "approve", []agentMemoryOperation{{Action: "add", Section: "notes", Text: "竖屏构图"}, replace}},
+	} {
+		outcome, _, err := s.agentMemoryAgentWrite("user", "run", tc.name, tc.ops, "")
+		if err != nil || outcome.Status != agentMemoryOutcomePending {
+			t.Fatalf("%s must be pending: %+v err=%v", tc.name, outcome, err)
+		}
+		replay, _, err := s.agentMemoryAgentWrite("user", "run", tc.name, tc.ops, "")
+		if err != nil || replay.Status != agentMemoryOutcomePending || replay.RevisionID != outcome.RevisionID {
+			t.Fatalf("%s replay must reuse pending revision: %+v err=%v", tc.name, replay, err)
+		}
+		view, err := s.AgentMemoryDocument("user")
+		if err != nil || view.PendingCount != 1 || view.Revision != initial.Revision || len(view.Entries) != 1 || view.Entries[0].Text != "偏好暖色调" {
+			t.Fatalf("%s must not apply partially or before approval: %+v err=%v", tc.name, view, err)
+		}
+		view, err = s.DecideAgentMemoryRevision("user", outcome.RevisionID, AgentMemoryDocDecisionRequest{Decision: tc.decision})
+		if err != nil || view.PendingCount != 0 {
+			t.Fatalf("%s decision: %+v err=%v", tc.name, view, err)
+		}
+		if tc.decision == "approve" && (len(view.Entries) != 2 || view.Entries[0].Text != "偏好冷色调" || view.Entries[1].Text != "竖屏构图") {
+			t.Fatalf("approval must apply the whole batch: %+v", view)
+		}
+		if tc.decision == "reject" {
+			if _, _, err := s.agentMemoryAgentWrite("user", "run", tc.name, tc.ops, ""); err == nil || !strings.Contains(err.Error(), "已被拒绝") {
+				t.Fatalf("%s replay must not report rejected changes as applied: %v", tc.name, err)
+			}
+		}
+	}
+}
+
+func TestMemoryApprovalPreservesUserEditsSinceProposal(t *testing.T) {
+	s, _, _, _ := creationTestService(t)
+	original, _, err := s.agentMemoryAgentWrite("user", "run", "add", []agentMemoryOperation{
+		{Action: "add", Section: "user", Text: "暖色调"},
+		{Action: "add", Section: "notes", Text: "横屏构图"},
+	}, "")
+	if err != nil || len(original.Changes) != 2 {
+		t.Fatalf("setup: %+v, %v", original, err)
+	}
+	proposals := make([]string, 2)
+	for i, change := range original.Changes {
+		pending, _, err := s.agentMemoryAgentWrite("user", "run", "remove-"+change.ID, []agentMemoryOperation{{Action: "remove", ID: change.ID}}, "")
+		if err != nil || pending.Status != agentMemoryOutcomePending {
+			t.Fatalf("stage removal: %+v, %v", pending, err)
+		}
+		proposals[i] = pending.RevisionID
+	}
+	doc, err := s.AgentMemoryDocument("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateAgentMemoryDocument("user", AgentMemoryDocUpdateRequest{Revision: doc.Revision, Entries: []AgentMemoryEntryInput{
+		{ID: original.Changes[0].ID, Section: "user", Text: "冷色调"},
+		{ID: original.Changes[1].ID, Section: "notes", Text: "横屏构图"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	approve := AgentMemoryDocDecisionRequest{Decision: "approve"}
+	if _, err := s.DecideAgentMemoryRevision("user", proposals[0], approve); err == nil {
+		t.Fatal("stale proposal removed a newly edited preference")
+	}
+	updated, err := s.DecideAgentMemoryRevision("user", proposals[1], approve)
+	if err != nil || len(updated.Entries) != 1 || updated.Entries[0].Text != "冷色调" {
+		t.Fatalf("unrelated pending removal should still apply: %+v, %v", updated, err)
+	}
+}
+
 func TestMemoryReviewModeKeepsAgentChangesPendingUntilApproved(t *testing.T) {
 	s, db, _, _ := creationTestService(t)
 	if sqlDB, err := db.DB(); err == nil {

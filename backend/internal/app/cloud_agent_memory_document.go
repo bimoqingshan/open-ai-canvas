@@ -1,5 +1,5 @@
 // 用户长期记忆文件：每个用户一份、有容量上限的条目列表，分“关于用户”和“工作笔记”两节。
-// Agent 用 memory_update 自己增删改；默认直接生效、每次修改留修订可撤销，也可切到需确认或关闭。
+// Agent 用 memory_update 增删改。默认只自动保存新增，改写和删除需确认，也可切到全部需确认或关闭。
 // 每轮开始时冻结一份快照，作为有来源的数据消息放在当前用户消息前：不进入稳定 system 前缀，
 // 也不构成权限、审批或收费授权。
 
@@ -388,6 +388,8 @@ func agentMemorySnapshotText(mode string, capacity int, entries []model.AgentMem
 	}
 	if mode == model.AgentMemoryDocumentModeReview {
 		b.WriteString("。当前为需确认模式：你的修改会先交给用户确认")
+	} else if mode == model.AgentMemoryDocumentModeAuto {
+		b.WriteString("。仅新增时自动保存，包含改写或删除时整批等待用户确认")
 	}
 	b.WriteString("\n")
 	if len(entries) == 0 {
