@@ -56,6 +56,110 @@ func TestTaskInputUsesWorkflowProvider(t *testing.T) {
 	}
 }
 
+func TestTaskGenerationModesRejectMalformedCreateAndRetry(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	for _, tc := range []struct{ name, mode, raw, field string }{
+		{"draft string", "video", `{"metadata":{"videoDraft":"true"}}`, "metadata.videoDraft"},
+		{"draft number", "video", `{"metadata":{"videoDraft":0}}`, "metadata.videoDraft"},
+		{"layering string", "image", `{"layering":"enabled"}`, "layering"},
+		{"legacy layers string", "image", `{"metadata":{"layeredGeneration":"enabled"}}`, "metadata.layeredGeneration"},
+		{"legacy enabled missing", "image", `{"metadata":{"layeredGeneration":{"layerCount":3}}}`, "layeredGeneration.enabled"},
+		{"legacy enabled null", "image", `{"metadata":{"layeredGeneration":{"enabled":null}}}`, "layeredGeneration.enabled"},
+		{"legacy enabled string", "image", `{"metadata":{"layeredGeneration":{"enabled":"false"}}}`, "layeredGeneration.enabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := map[string]any{"mode": tc.mode}
+			if err := json.Unmarshal([]byte(tc.raw), &input); err != nil {
+				t.Fatal(err)
+			}
+			req := CreateTaskRequest{Type: "canvas_" + tc.mode, Prompt: "湖面", Input: input}
+			check := func(err error) {
+				t.Helper()
+				var appErr *AppError
+				if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, tc.field) {
+					t.Fatalf("expected a format error for %s, got %v", tc.field, err)
+				}
+			}
+			_, err := svc.CreateTask("user", req)
+			check(err)
+			raw, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := model.Task{ID: newID(), UserID: "user", Type: req.Type, Status: model.TaskStatusFailed, InputJSON: string(raw), RouteRun: 2}
+			if err := db.Create(&task).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, err = svc.RetryTask(task.UserID, task.ID)
+			check(err)
+			saved, err := svc.repo.Task(task.ID)
+			if err != nil || saved.Status != task.Status || saved.RouteRun != task.RouteRun || saved.InputJSON != task.InputJSON {
+				t.Fatalf("malformed retry changed the source task: %+v, %v", saved, err)
+			}
+		})
+	}
+	for _, table := range []any{&model.BillingOrder{}, &model.CreditLedgerEntry{}} {
+		var count int64
+		if err := db.Model(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("invalid modes left %d %T records: %v", count, table, err)
+		}
+	}
+}
+
+func TestTaskGenerationModesPreserveDraftRetryBinding(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	for _, raw := range []string{
+		`{"mode":"video","metadata":{"videoDraft":true}}`,
+		`{"mode":"video","metadata":{"videoDraft":false,"videoDraftSourceTaskId":"original","videoDraftProviderTaskId":"bound","videoDraftRouteId":"route"}}`,
+	} {
+		task := model.Task{ID: newID(), UserID: "user", Type: "canvas_video", Status: model.TaskStatusFailed, InputJSON: raw}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RetryTask(task.UserID, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := svc.repo.Task(task.ID)
+		if err != nil || saved.Status != model.TaskStatusQueued || saved.InputJSON != raw {
+			t.Fatalf("draft retry lost the original mode or binding: %+v, %v", saved, err)
+		}
+	}
+}
+
+func TestTaskGenerationModesPreserveLegacyWorkflows(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	for _, tc := range []struct {
+		raw     string
+		layered bool
+	}{
+		{`{}`, false},
+		{`{"layering":null,"metadata":{"videoDraft":null,"layeredGeneration":null}}`, false},
+		{`{"metadata":{"videoDraft":false,"layeredGeneration":{"enabled":false}}}`, false},
+		{`{"metadata":{"layeredGeneration":{"enabled":true,"layerCount":"3"}}}`, true},
+		{`{"layering":{"layerCount":3},"metadata":{"layeredGeneration":"ignored"}}`, true},
+	} {
+		input := map[string]any{"mode": "image", "config": map[string]any{"interfaceType": "runninghub-workflow-image", "channelId": ""}}
+		if err := json.Unmarshal([]byte(tc.raw), &input); err != nil {
+			t.Fatal(err)
+		}
+		if layered, err := taskInputRequestsLayeredGeneration(input); err != nil || layered != tc.layered {
+			t.Fatalf("unexpected layering mode for %s: %v, %v", tc.raw, layered, err)
+		}
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := model.Task{ID: newID(), UserID: "user", Type: "canvas_image", Status: model.TaskStatusFailed, InputJSON: string(raw)}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		retried, err := svc.RetryTask(task.UserID, task.ID)
+		if err != nil || retried.Status != model.TaskStatusQueued {
+			t.Fatalf("legacy workflow retry failed for %s: %v", tc.raw, err)
+		}
+	}
+}
+
 func TestResolveTaskModelSelectionAllowsExplicitSystemChannelWhenFrontendModelsEnabled(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:"+newID()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

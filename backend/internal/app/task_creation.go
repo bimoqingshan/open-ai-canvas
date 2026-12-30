@@ -63,6 +63,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if taskType == "text" && !replay {
 		return nil, BadAuthRequest(textGenerationTypeMessage)
 	}
+	if err := validateTaskGenerationModes(normalizedInput); err != nil {
+		return nil, err
+	}
 	layeredGeneration, err := taskInputRequestsLayeredGeneration(normalizedInput)
 	if err != nil {
 		return nil, err
@@ -691,6 +694,33 @@ func containsNonDataMediaDataURL(input map[string]any) bool {
 		}
 	}
 	return checkMedia(input["mask"])
+}
+
+// 新建和重试都在选价前检查显式模式，避免格式错误时静默按普通视频或单张图执行。
+func validateTaskGenerationModes(input map[string]any) error {
+	metadata, _ := input["metadata"].(map[string]any)
+	if draft := metadata["videoDraft"]; draft != nil {
+		if _, ok := draft.(bool); !ok {
+			return BadAuthRequest("视频样片开关 metadata.videoDraft 必须是布尔值")
+		}
+	}
+	// 新版 layering 优先于历史工作流附带的分层设置。
+	if layering := input["layering"]; layering != nil {
+		if _, ok := layering.(map[string]any); !ok {
+			return BadAuthRequest("分层生成配置 layering 必须是对象")
+		}
+		return nil
+	}
+	if legacy := metadata["layeredGeneration"]; legacy != nil {
+		settings, ok := legacy.(map[string]any)
+		if !ok {
+			return BadAuthRequest("分层生成配置 metadata.layeredGeneration 必须是对象")
+		}
+		if _, ok := settings["enabled"].(bool); !ok {
+			return BadAuthRequest("分层生成开关 metadata.layeredGeneration.enabled 必须是布尔值")
+		}
+	}
+	return nil
 }
 
 func taskInputRequestsLayeredGeneration(input map[string]any) (bool, error) {
