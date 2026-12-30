@@ -123,6 +123,39 @@ test("breakpoint changes update mounted UI and release old subscriptions", async
     expect(listeners.get("(max-width: 320px)")?.size).toBe(0);
 });
 
+test("floating Agent starts dragging at 4px and stays below the canvas top bar", async () => {
+    Object.defineProperty(dom, "innerWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(dom, "innerHeight", { configurable: true, value: 800 });
+    function Probe() {
+        const { style, pointerHandlers } = useAgentPanelLayout();
+        return <div data-agent-drag-handle style={style} {...pointerHandlers} />;
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+        await act(() => root.render(<Probe />));
+        const panel = host.firstElementChild as HTMLElement;
+        const point = async (type: string, x: number, y: number) => {
+            await act(() => {
+                panel.dispatchEvent(new dom.PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y }));
+            });
+        };
+        const left = parseInt(panel.style.left);
+        await point("pointerdown", 900, 80);
+        await point("pointermove", 897, 79);
+        expect(panel.style.left).toBe(`${left}px`);
+        await point("pointermove", 896, 80);
+        expect(panel.style.left).toBe(`${left - 4}px`);
+        await point("pointermove", 899, 80);
+        expect(panel.style.left).toBe(`${left - 1}px`);
+        await point("pointermove", 900, 10);
+        expect(panel.style.top).toBe("64px");
+        await point("pointerup", 900, 10);
+    } finally {
+        await act(() => root.unmount());
+    }
+});
+
 test("compact Agent follows keyboard-sized viewport and restores its full visible height", async () => {
     Object.defineProperty(dom, "innerWidth", { configurable: true, value: 375 });
     Object.defineProperty(dom, "innerHeight", { configurable: true, value: 812 });

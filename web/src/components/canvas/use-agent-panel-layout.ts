@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type KeyboardEvent } from "react";
-import { AGENT_PANEL_LAYOUT_KEY, changeAgentPanelLayout, clampAgentPanelLayout, defaultAgentPanelLayout, restoreAgentPanelLayout, type AgentPanelGesture, type AgentPanelLayout } from "@/lib/canvas/agent-panel-layout";
+import { AGENT_PANEL_COMPACT_WIDTH, AGENT_PANEL_LAYOUT_KEY, changeAgentPanelLayout, clampAgentPanelLayout, defaultAgentPanelLayout, restoreAgentPanelLayout, type AgentPanelGesture, type AgentPanelLayout } from "@/lib/canvas/agent-panel-layout";
 import { AGENT_DOCK_DEFAULT_WIDTH, clampAgentDockWidth } from "@/lib/canvas/agent-panel-dock";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 
 const viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
+const DRAG_THRESHOLD = 4;
 const visibleViewport = () => ({ top: window.visualViewport?.offsetTop ?? 0, height: window.visualViewport?.height ?? window.innerHeight });
 
 /** 停靠时只能拖左边缘调宽；浮动时可移动和从左上三个方向调整大小。 */
 type PanelGesture = AgentPanelGesture | "dock";
 
 export function useAgentPanelLayout(dock: { active: boolean; width: number } = { active: false, width: AGENT_DOCK_DEFAULT_WIDTH }) {
-    const [compact, setCompact] = useState(() => window.innerWidth < 640);
+    const [compact, setCompact] = useState(() => window.innerWidth < AGENT_PANEL_COMPACT_WIDTH);
     const [visible, setVisible] = useState(visibleViewport);
     const [layout, setLayout] = useState(() => {
         try {
@@ -21,13 +22,13 @@ export function useAgentPanelLayout(dock: { active: boolean; width: number } = {
         }
     });
     const setDockWidth = useGlobalAgentStore((state) => state.setDockWidth);
-    const gestureRef = useRef<{ pointerId: number; kind: PanelGesture; x: number; y: number; start: AgentPanelLayout; dockWidth: number } | null>(null);
+    const gestureRef = useRef<{ pointerId: number; kind: PanelGesture; x: number; y: number; start: AgentPanelLayout; dockWidth: number; moved: boolean } | null>(null);
 
     useEffect(() => {
         const resize = () => {
-            setCompact(window.innerWidth < 640);
+            setCompact(window.innerWidth < AGENT_PANEL_COMPACT_WIDTH);
             setVisible(visibleViewport());
-            if (window.innerWidth >= 640) setLayout((current) => clampAgentPanelLayout(current, viewport()));
+            if (window.innerWidth >= AGENT_PANEL_COMPACT_WIDTH) setLayout((current) => clampAgentPanelLayout(current, viewport()));
         };
         window.addEventListener("resize", resize);
         const visual = window.visualViewport;
@@ -66,7 +67,7 @@ export function useAgentPanelLayout(dock: { active: boolean; width: number } = {
         event.preventDefault();
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
-        gestureRef.current = { pointerId: event.pointerId, kind: kind || "move", x: event.clientX, y: event.clientY, start: layout, dockWidth: dock.width };
+        gestureRef.current = { pointerId: event.pointerId, kind: kind || "move", x: event.clientX, y: event.clientY, start: layout, dockWidth: dock.width, moved: false };
     };
     const onPointerMove = (event: PointerEvent<HTMLElement>) => {
         const gesture = gestureRef.current;
@@ -77,7 +78,11 @@ export function useAgentPanelLayout(dock: { active: boolean; width: number } = {
             setDockWidth(clampAgentDockWidth(gesture.dockWidth - (event.clientX - gesture.x), window.innerWidth));
             return;
         }
-        setLayout(changeAgentPanelLayout(gesture.start, gesture.kind, event.clientX - gesture.x, event.clientY - gesture.y, viewport()));
+        const dx = event.clientX - gesture.x;
+        const dy = event.clientY - gesture.y;
+        if (!gesture.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+        gesture.moved = true;
+        setLayout(changeAgentPanelLayout(gesture.start, gesture.kind, dx, dy, viewport()));
     };
     const onPointerUp = (event: PointerEvent<HTMLElement>) => {
         if (gestureRef.current?.pointerId !== event.pointerId) return;
