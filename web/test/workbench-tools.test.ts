@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { filterWorkbenchTools, workbenchTaskSnapshot } from "../src/pages/workbench/image-workbench-page";
+import { SceneGlyph } from "../src/pages/workbench/workbench-composer";
 import type { GenerationTask } from "@/services/api/task-center";
 import type { WorkbenchTool } from "@/services/api/workbench";
 
@@ -8,6 +11,16 @@ const tools: WorkbenchTool[] = [
     { id: "face", kind: "image", categoryId: "people", name: "脸部三视图", subtitle: "生成正脸、侧脸", description: "角色参考", sortOrder: 0, enabled: true, supportedModes: ["image"], presets: [] },
     { id: "product", kind: "image", categoryId: "product", name: "商品白底图", subtitle: "生成商品图", description: "电商产品", sortOrder: 1, enabled: true, supportedModes: ["image"], presets: [] },
 ];
+
+test("场景图优先使用封面和图标，缺少两者时展示首张成品示例", () => {
+    const render = (tool: WorkbenchTool | null) => renderToStaticMarkup(createElement(SceneGlyph, { tool, kind: "image" }));
+    const example = { ...tools[0], resultExample: { imageUrls: ["/first.jpg", "/second.jpg"] } };
+    expect(render({ ...example, coverUrl: "/cover.jpg", iconUrl: "/icon.jpg" })).toContain('src="/cover.jpg"');
+    expect(render({ ...example, iconUrl: "/icon.jpg" })).toContain('src="/icon.jpg"');
+    expect(render(example)).toContain('src="/first.jpg"');
+    expect(render(tools[0])).toContain("<svg");
+    expect(render(null)).toContain("<svg");
+});
 
 describe("workbenchTaskSnapshot", () => {
     test("restores video settings and reference identity from safe task details", () => {

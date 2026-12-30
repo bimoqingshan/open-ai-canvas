@@ -36,7 +36,7 @@ const TONE_ICONS: Record<SceneTone, typeof ShoppingBag> = {
 export function SceneGlyph({ tool, kind, size = "md" }: { tool: WorkbenchTool | null; kind: WorkbenchKind; size?: "sm" | "md" | "lg" }) {
     const tone = workbenchSceneTone(tool, kind);
     const Icon = tool ? TONE_ICONS[tone] : PenLine;
-    const image = tool?.coverUrl || tool?.iconUrl;
+    const image = tool?.coverUrl || tool?.iconUrl || tool?.resultExample?.imageUrls?.[0];
     return (
         <span className={cn("wb-scene-glyph", `is-${size}`)} data-tone={tool ? tone : "free"} aria-hidden>
             {image ? <img src={image} alt="" loading="lazy" /> : <Icon />}
