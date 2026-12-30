@@ -157,10 +157,12 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 	if input.Mode == "" && strings.HasPrefix(taskType, "video_") {
 		input.Mode = "video"
 	}
-	promptTemplateOperation := metadataString(input.Metadata, "promptTemplateOperation")
-	// 视频节点的最终 Prompt 只取输入框内容，不能被分镜模板替换；图片和文本仍沿用模板能力。
-	if input.Mode != "video" && promptTemplateOperation != "" {
-		values := metadataStringValues(input.Metadata["promptTemplateVariables"])
+	promptTemplateOperation, variables, err := generationPromptTemplate(input.Mode, input.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	if promptTemplateOperation != "" {
+		values := metadataStringValues(input.Mode, variables)
 		compiled, compileErr := s.compilePrompt(userID, promptTemplateOperation, values)
 		if compileErr != nil {
 			return nil, fmt.Errorf("编译用户提示词失败：%w", compileErr)
@@ -617,4 +619,21 @@ func withSystemPrompt(config providerConfig, prompt string) string {
 
 func metadataString(metadata map[string]interface{}, key string) string {
 	return strings.TrimSpace(stringField(metadata, key))
+}
+
+// 创建、重试与执行持久化任务都从 JSON 读取变量。视频始终使用输入框正文。
+func generationPromptTemplate(mode string, metadata map[string]any) (string, map[string]any, error) {
+	if mode == "video" {
+		return "", nil, nil
+	}
+	operation := metadataString(metadata, "promptTemplateOperation")
+	if operation == "" {
+		return "", nil, nil
+	}
+	raw := metadata["promptTemplateVariables"]
+	variables, ok := raw.(map[string]any)
+	if raw != nil && !ok && (mode == "image" || mode == "text") {
+		return "", nil, BadAuthRequest("提示词模板变量 metadata.promptTemplateVariables 必须是对象")
+	}
+	return operation, variables, nil
 }

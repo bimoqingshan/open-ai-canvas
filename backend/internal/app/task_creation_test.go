@@ -61,6 +61,8 @@ func TestTaskGenerationModesRejectMalformedCreateAndRetry(t *testing.T) {
 	for _, tc := range []struct{ name, mode, raw, field string }{
 		{"draft string", "video", `{"metadata":{"videoDraft":"true"}}`, "metadata.videoDraft"},
 		{"draft number", "video", `{"metadata":{"videoDraft":0}}`, "metadata.videoDraft"},
+		{"image template string", "image", `{"metadata":{"promptTemplateOperation":"storyboard_first_frame","promptTemplateVariables":"invalid"}}`, "metadata.promptTemplateVariables"},
+		{"text template array", "text", `{"metadata":{"promptTemplateOperation":"skill_draft","promptTemplateVariables":[]}}`, "metadata.promptTemplateVariables"},
 		{"layering string", "image", `{"layering":"enabled"}`, "layering"},
 		{"legacy layers string", "image", `{"metadata":{"layeredGeneration":"enabled"}}`, "metadata.layeredGeneration"},
 		{"legacy enabled missing", "image", `{"metadata":{"layeredGeneration":{"layerCount":3}}}`, "layeredGeneration.enabled"},
@@ -111,6 +113,7 @@ func TestTaskGenerationModesPreserveDraftRetryBinding(t *testing.T) {
 	for _, raw := range []string{
 		`{"mode":"video","metadata":{"videoDraft":true}}`,
 		`{"mode":"video","metadata":{"videoDraft":false,"videoDraftSourceTaskId":"original","videoDraftProviderTaskId":"bound","videoDraftRouteId":"route"}}`,
+		`{"mode":"video","metadata":{"promptTemplateOperation":"storyboard_video","promptTemplateVariables":[]}}`,
 	} {
 		task := model.Task{ID: newID(), UserID: "user", Type: "canvas_video", Status: model.TaskStatusFailed, InputJSON: raw}
 		if err := db.Create(&task).Error; err != nil {
@@ -127,17 +130,19 @@ func TestTaskGenerationModesPreserveDraftRetryBinding(t *testing.T) {
 }
 
 func TestTaskGenerationModesPreserveLegacyWorkflows(t *testing.T) {
-	svc, db, _, _ := creationTestService(t)
 	for _, tc := range []struct {
 		raw     string
 		layered bool
 	}{
 		{`{}`, false},
+		{`{"metadata":{"promptTemplateVariables":"unused"}}`, false},
+		{`{"metadata":{"promptTemplateOperation":"storyboard_first_frame","promptTemplateVariables":null}}`, false},
 		{`{"layering":null,"metadata":{"videoDraft":null,"layeredGeneration":null}}`, false},
 		{`{"metadata":{"videoDraft":false,"layeredGeneration":{"enabled":false}}}`, false},
 		{`{"metadata":{"layeredGeneration":{"enabled":true,"layerCount":"3"}}}`, true},
 		{`{"layering":{"layerCount":3},"metadata":{"layeredGeneration":"ignored"}}`, true},
 	} {
+		svc, db, _, _ := creationTestService(t)
 		input := map[string]any{"mode": "image", "config": map[string]any{"interfaceType": "runninghub-workflow-image", "channelId": ""}}
 		if err := json.Unmarshal([]byte(tc.raw), &input); err != nil {
 			t.Fatal(err)

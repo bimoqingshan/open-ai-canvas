@@ -216,13 +216,13 @@ func validateResolvedImageCapability(input *canvasGenerationInput) error {
 	return validateImageTask(input.ImageCapability, *input)
 }
 
-func metadataStringValues(value any) map[string]string {
-	values := map[string]string{}
-	raw, ok := value.(map[string]interface{})
-	if !ok {
-		return values
-	}
+func metadataStringValues(mode string, raw map[string]any) map[string]string {
+	values := make(map[string]string, len(raw))
 	for key, item := range raw {
+		if item == nil && (mode == "image" || mode == "text") {
+			values[key] = ""
+			continue
+		}
 		values[key] = strings.TrimSpace(fmt.Sprint(item))
 	}
 	return values

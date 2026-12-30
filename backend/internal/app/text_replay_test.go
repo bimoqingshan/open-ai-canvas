@@ -44,6 +44,9 @@ func TestTextTaskRequiresReplayBeforeQueueOrBilling(t *testing.T) {
 	for _, taskType := range []string{"text", "canvas_text"} {
 		req.Type = taskType
 		req.Input["replay"] = true
+		if taskType == "canvas_text" {
+			req.Input["metadata"] = map[string]any{"promptTemplateOperation": promptOperationSkillDraft, "promptTemplateVariables": "unused"}
+		}
 		task, err := s.CreateTask("user", req)
 		if err != nil || task.Type != taskType || task.Status != model.TaskStatusTextReplay || task.BillingOrderID != "" {
 			t.Fatalf("unexpected replay task for %s: %+v, %v", taskType, task, err)
@@ -58,6 +61,16 @@ func TestTextTaskRequiresReplayBeforeQueueOrBilling(t *testing.T) {
 	}
 	if _, err := s.RetryTask("user", legacy.ID); !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "canvas_text") {
 		t.Fatalf("invalid legacy task retry error = %v", err)
+	}
+	failed := model.Task{
+		ID: "failed-replay", UserID: "user", Type: "canvas_text", Status: model.TaskStatusFailed,
+		InputJSON: `{"mode":"text","replay":true,"metadata":{"promptTemplateOperation":"skill_draft","promptTemplateVariables":"unused"}}`,
+	}
+	if err := db.Create(&failed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RetryTask("user", failed.ID); !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "promptTemplateVariables") {
+		t.Fatalf("retry into generation queue must validate template variables: %v", err)
 	}
 	assertModelCount(t, db, &model.Task{}, "user_id = ? AND status = ?", 0, "user", model.TaskStatusQueued)
 	assertModelCount(t, db, &model.BillingOrder{}, "user_id = ?", 0, "user")

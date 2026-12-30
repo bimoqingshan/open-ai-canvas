@@ -3,8 +3,10 @@ package app
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -41,10 +43,16 @@ func TestStoryboardFirstFrameWorkerSendsContinuityWithPersonalTemplate(t *testin
 	const custom = "按我的构图表现拆信的近景。"
 	const ending = "人物用左手托住红信。\n窗边逆光。"
 	const expected = custom + "\n承接上镜：" + ending
-	for _, scenario := range []struct{ name, template, ending, want string }{
+	for _, scenario := range []struct {
+		name, template string
+		ending         any
+		want           string
+	}{
 		{"multiline", custom, "  " + ending + "\n", expected},
 		{"already-in-template", expected, ending, expected},
 		{"independent", custom, "", custom},
+		{"null", custom, nil, custom},
+		{"number", custom, 12, custom + "\n承接上镜：12"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			user := &model.User{ID: "user"}
@@ -54,7 +62,7 @@ func TestStoryboardFirstFrameWorkerSendsContinuityWithPersonalTemplate(t *testin
 			input := canvasGenerationInput{
 				Mode: "image", Prompt: "画布上的原始草稿",
 				Config:   providerConfig{BaseURL: upstream.URL, APIKey: "test", InterfaceType: "openai-image", Model: "gpt-image-2", Size: "auto", Quality: "auto"},
-				Metadata: map[string]any{"promptTemplateOperation": promptOperationStoryboardFirstFrame, "promptTemplateVariables": map[string]string{"continuityFromPreviousShot": scenario.ending}},
+				Metadata: map[string]any{"promptTemplateOperation": promptOperationStoryboardFirstFrame, "promptTemplateVariables": map[string]any{"continuityFromPreviousShot": scenario.ending}},
 			}
 			raw, err := json.Marshal(input)
 			if err != nil {
@@ -72,5 +80,14 @@ func TestStoryboardFirstFrameWorkerSendsContinuityWithPersonalTemplate(t *testin
 				t.Fatal("the image worker did not submit a request")
 			}
 		})
+	}
+}
+
+func TestWorkerRejectsInvalidPromptTemplateVariablesBeforeCompile(t *testing.T) {
+	const raw = `{"mode":"text","prompt":"原始提示词","metadata":{"promptTemplateOperation":"skill_draft","promptTemplateVariables":false}}`
+	_, err := (&Service{}).processCanvasGenerationTask(t.Context(), "user", "", "canvas_text", "", raw)
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "metadata.promptTemplateVariables") {
+		t.Fatalf("stored template variables error = %v", err)
 	}
 }
