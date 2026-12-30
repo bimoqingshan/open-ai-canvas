@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { canDeferMediaControls, canvasMediaDensity, canvasOverviewMode, resolveCanvasNodeLOD } from "../src/lib/canvas/canvas-node-lod";
+import { canDeferMediaControls, canvasBatchPreviewChildren, canvasMediaDensity, canvasOverviewMode, compactCanvasImage, resolveCanvasNodeLOD } from "../src/lib/canvas/canvas-node-lod";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
 describe("canvas overview rendering", () => {
@@ -32,11 +32,37 @@ describe("canvas overview rendering", () => {
         const node: CanvasNodeData = { id: "media", title: "镜头", type: CanvasNodeType.Image, width: 320, height: 180, position: { x: 0, y: 0 }, metadata: { storageKey: "resource:img" } };
         const video = { ...node, type: CanvasNodeType.Video };
         expect(canDeferMediaControls(node)).toBe(true);
+        expect(compactCanvasImage(node, 0.39)).toBe(true);
+        expect(compactCanvasImage(node, 0.4)).toBe(false);
+        expect(compactCanvasImage({ ...node, metadata: {} }, 0.39)).toBe(false);
+        expect(compactCanvasImage({ ...video, metadata: { ...video.metadata, previewContent: "/poster.webp" } }, 0.39)).toBe(false);
         expect(canDeferMediaControls(video)).toBe(false);
         expect(canDeferMediaControls({ ...video, metadata: { ...video.metadata, previewContent: "/poster.webp" } })).toBe(true);
         for (const state of [{ status: "loading" }, { status: "error" }, { locked: true }, { isBatchRoot: true }, { batchRootId: "root" }, { imageLayer: { groupId: "group", outputIndex: 0 } }, { fileUpload: "uploading" }] as const) {
             expect(canDeferMediaControls({ ...node, metadata: { ...node.metadata, ...state } })).toBe(false);
+            expect(compactCanvasImage({ ...node, metadata: { ...node.metadata, ...state } }, 0.39)).toBe(false);
         }
+    });
+    test("折叠批图跳过主图、缺失和移组的子图，取到五张就停止查找", () => {
+        const root: CanvasNodeData = {
+            id: "batch",
+            title: "批图",
+            type: CanvasNodeType.Image,
+            width: 320,
+            height: 180,
+            position: { x: 0, y: 0 },
+            metadata: { isBatchRoot: true, primaryImageId: "primary", batchChildIds: ["primary", "missing", "1", "moved", "2", "3", "4", "5", "6"] },
+        };
+        const visited: string[] = [];
+        const byId = new (class extends Map<string, CanvasNodeData> {
+            override get(id: string) {
+                visited.push(id);
+                return super.get(id);
+            }
+        })();
+        for (const id of ["primary", "moved", "1", "2", "3", "4", "5", "6"]) byId.set(id, { ...root, id, metadata: { batchRootId: id === "moved" ? "another" : root.id } });
+        expect(canvasBatchPreviewChildren(root, byId).map((child) => child.id)).toEqual(["1", "2", "3", "4", "5"]);
+        expect(visited).toEqual(["missing", "1", "moved", "2", "3", "4", "5"]);
     });
     test("uses hysteresis without retaining full editors at 5%", () => {
         expect(canvasOverviewMode(0.05, false)).toBe(true);

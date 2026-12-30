@@ -19,7 +19,7 @@ import { buildSkillMentionReferences } from "@/lib/canvas/canvas-skill-mentions"
 import { buildCanvasConnectionIndex, type CanvasIndexedConnection } from "@/lib/canvas/canvas-connection-index";
 import { retainCanvasLayoutNodes } from "@/lib/canvas/canvas-layout-snapshot";
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
-import { canvasMediaDensity, canvasOverviewMode, resolveCanvasNodeLOD, type CanvasMediaDensity, type CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
+import { canvasMediaDensity, canvasOverviewMode, compactCanvasImage, resolveCanvasNodeLOD, type CanvasMediaDensity, type CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { nodeGenerationPrompt } from "@/lib/canvas/generation-contract";
 import { intersectsCanvasBounds, selectCanvasVisibleNodes } from "@/lib/canvas/canvas-node-visibility";
 import type { Skill } from "@/services/api/skills";
@@ -305,11 +305,11 @@ export function useCanvasRenderModel({
             const editing = priorityIds.has(node.id);
             const inView = intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.view);
             const inEntry = intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.enter);
-            const lightweight = overview || (density.dense && density.small.has(node.id));
+            const lightweight = overview || (density.dense && density.small.has(node.id)) || compactCanvasImage(node, viewport.k);
             result.set(node.id, resolveCanvasNodeLOD(lightweight, inView, inEntry, editing));
         }
         return result;
-    }, [overview, density, priorityIds, renderBounds.enter, renderBounds.view, candidateNodes]);
+    }, [overview, density, viewport.k, priorityIds, renderBounds.enter, renderBounds.view, candidateNodes]);
     useEffect(() => {
         renderedNodeIdsRef.current = new Set(candidateNodes.map((node) => node.id));
     }, [candidateNodes]);

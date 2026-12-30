@@ -10,6 +10,7 @@ import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, use
 import { useCanvasNodeActions } from "./canvas-node-action-context";
 import { effectiveCanvasImageDpr } from "@/lib/canvas/canvas-device-profile";
 import { CANVAS_MEDIA_THUMBNAIL_EDGE, canvasImagePreviewVariant, canvasNodeVideoPreviewReference, canvasUsesBoundedImagePreview } from "@/lib/canvas/canvas-media-preview";
+import { CANVAS_BATCH_PREVIEW_LIMIT } from "@/lib/canvas/canvas-node-lod";
 import { canvasImageObserverRootMargin } from "@/lib/canvas/canvas-render-budget";
 import { createDefaultSubtitleStyle } from "@/types/timeline";
 import { CanvasVideoPreviewImage } from "./canvas-video-preview-image";
@@ -1080,7 +1081,7 @@ export function BatchFrame({
         >
             {isBatchRoot ? (
                 <div className="pointer-events-none absolute inset-0 overflow-visible">
-                    {Array.from({ length: Math.min(batchCount - 1, 5) }).map((_, index) => (
+                    {Array.from({ length: Math.min(batchCount - 1, CANVAS_BATCH_PREVIEW_LIMIT) }).map((_, index) => (
                         <div
                             key={index}
                             className="absolute rounded-[var(--r-lg)] transition-[transform,opacity] duration-200"

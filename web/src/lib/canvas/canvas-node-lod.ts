@@ -4,6 +4,7 @@ import { intersectsCanvasBounds } from "./canvas-node-visibility";
 import { canvasNodeBounds, type CanvasSpatialBounds } from "./canvas-spatial-index";
 
 export type CanvasNodeRenderLOD = "shell" | "preview" | "full";
+export const CANVAS_BATCH_PREVIEW_LIMIT = 5;
 
 // Hysteresis prevents mounting/unmounting editors around the overview boundary.
 export function canvasOverviewMode(scale: number, previous: boolean) {
@@ -22,6 +23,22 @@ export function canDeferMediaControls(node: CanvasNodeData) {
     if (meta.isBatchRoot || meta.batchRootId || meta.imageLayer || meta.imageLayerGroup || meta.layerExtraction || meta.workflowKind || meta.previsSceneId) return false;
     // 没有海报的视频仍要走原有的首帧提取流程。
     return node.type === CanvasNodeType.Image || (node.type === CanvasNodeType.Video && Boolean(canvasNodeVideoPreviewReference(node)));
+}
+
+export function compactCanvasImage(node: CanvasNodeData, scale: number) {
+    return node.type === CanvasNodeType.Image && node.width * scale < 128 && canDeferMediaControls(node);
+}
+
+export function canvasBatchPreviewChildren(root: CanvasNodeData, nodeById: ReadonlyMap<string, CanvasNodeData>) {
+    const children: CanvasNodeData[] = [];
+    for (const id of root.metadata?.batchChildIds || []) {
+        if (id === root.metadata?.primaryImageId) continue;
+        const child = nodeById.get(id);
+        if (child?.metadata?.batchRootId !== root.id) continue;
+        children.push(child);
+        if (children.length === CANVAS_BATCH_PREVIEW_LIMIT) break;
+    }
+    return children;
 }
 
 export type CanvasMediaDensity = { dense: boolean; small: ReadonlySet<string> };

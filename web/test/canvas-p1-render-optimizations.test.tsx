@@ -207,6 +207,44 @@ describe("P1 #15 canvas render optimizations", () => {
         host.remove();
     });
 
+    const renderDefaults = {
+        connections: [],
+        viewport: { x: 0, y: 0, k: 1 },
+        viewportSize: { width: 1200, height: 800 },
+        selectedNodeIds: new Set<string>(),
+        dragPreview: null,
+        collapsingBatchIds: new Set<string>(),
+        addedSkills: [],
+        infoNodeId: null,
+        cropNodeId: null,
+        regionEditNodeId: null,
+        imageEditNodeId: null,
+        annotationNodeId: null,
+        splitNodeId: null,
+        upscaleNodeId: null,
+        superResolveNodeId: null,
+        angleNodeId: null,
+        lightingNodeId: null,
+        emotionNodeId: null,
+        previewNodeId: null,
+        contextMenu: null,
+        previsNodeId: null,
+        scriptEditorNodeId: null,
+        dialogNodeId: null,
+    };
+
+    test("稀疏画布按投影宽度精简普通小图，单选、编辑或放大后恢复", () => {
+        const nodes = [makeNode("small", { width: 240, height: 640 }), makeNode("boundary", { width: 256 }), makeNode("batch", { metadata: { content: "/img/batch.png", isBatchRoot: true } })];
+        function Harness({ k, active, editing }: { k: number; active?: string; editing?: string }) {
+            const model = useCanvasRenderModel({ ...renderDefaults, nodes, viewport: { x: 0, y: 0, k }, selectedNodeIds: new Set(active ? [active] : []), imageEditNodeId: editing ?? null });
+            return nodes.map((node) => model.nodeRenderLODById.get(node.id)).join(",");
+        }
+        expect(renderToStaticMarkup(<Harness k={0.5} />)).toBe("preview,full,full");
+        expect(renderToStaticMarkup(<Harness k={0.5} active="small" />)).toBe("full,full,full");
+        expect(renderToStaticMarkup(<Harness k={0.5} editing="small" />)).toBe("full,full,full");
+        expect(renderToStaticMarkup(<Harness k={0.6} />)).toBe("full,full,full");
+    });
+
     test("15b: useCanvasRenderModel keeps frameChildrenById and layoutNodes stable across unrelated edits", async () => {
         const host = document.createElement("div");
         document.body.append(host);
@@ -214,37 +252,10 @@ describe("P1 #15 canvas render optimizations", () => {
         const frame = makeFrame("f1");
         const child = makeNode("c1", { parentId: "f1" });
         const outside = makeNode("o1", { position: { x: 800, y: 0 } });
-        const selected = new Set<string>();
-        const emptySet = new Set<string>();
         const results: Array<{ frameChildren?: CanvasNodeData[]; layoutNodes: CanvasNodeData[] }> = [];
 
         function Harness({ nodes }: { nodes: CanvasNodeData[] }) {
-            const model = useCanvasRenderModel({
-                nodes,
-                connections: [],
-                viewport: { x: 0, y: 0, k: 1 },
-                viewportSize: { width: 1200, height: 800 },
-                selectedNodeIds: selected,
-                dragPreview: null,
-                collapsingBatchIds: emptySet,
-                addedSkills: [],
-                infoNodeId: null,
-                cropNodeId: null,
-                regionEditNodeId: null,
-                imageEditNodeId: null,
-                annotationNodeId: null,
-                splitNodeId: null,
-                upscaleNodeId: null,
-                superResolveNodeId: null,
-                angleNodeId: null,
-                lightingNodeId: null,
-                emotionNodeId: null,
-                previewNodeId: null,
-                contextMenu: null,
-                previsNodeId: null,
-                scriptEditorNodeId: null,
-                dialogNodeId: null,
-            });
+            const model = useCanvasRenderModel({ ...renderDefaults, nodes });
             results.push({ frameChildren: model.frameChildrenById.get("f1"), layoutNodes: model.layoutNodes });
             return null;
         }
