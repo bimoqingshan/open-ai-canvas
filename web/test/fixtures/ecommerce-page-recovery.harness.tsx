@@ -467,6 +467,86 @@ afterAll(() => {
 });
 
 describe("真实电商页面生命周期", () => {
+    test("商品档案定位商品名称，保留当前项目和来源，刷新不会再次聚焦", async () => {
+        const saved = project(draft);
+        projects.set(saved.id, saved);
+        const original = `/ecommerce?project=${saved.id}&canvas=source`;
+        await render(original + "&scene=product");
+        await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(route).toBe(original);
+        expect(document.activeElement === productInput()).toBe(true);
+        expect(productInput()?.value).toBe(draft.productName);
+        expect(fetched).toEqual([saved.id]);
+        await act(async () => navigate("/other"));
+        await act(async () => navigate(original));
+        expect(document.activeElement === productInput()).toBe(false);
+        expect(saveBodies).toHaveLength(0);
+        expect(paidSubmissions).toHaveLength(0);
+    });
+    test("空白工作区直达详情图，保留会话，返回后不会覆盖手动修改", async () => {
+        const original = "/ecommerce?new=quick-entry";
+        await render(original + "&scene=detail");
+        expect(route).toBe(original);
+        expect(sessions.peekEcommerceWorkspace(scope)).toMatchObject({ sessionId: "quick-entry", draft: { imageType: "detail", count: 9 } });
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="增加一张"]')!.click());
+        await act(async () => navigate("/other"));
+        await act(async () => navigate(original));
+        expect(sessions.peekEcommerceWorkspace(scope)?.draft).toMatchObject({ imageType: "detail", count: 10 });
+        expect(host.querySelector(".ecs-note[role=status]")).toBeNull();
+        expect(paidSubmissions).toHaveLength(0);
+    });
+    test("营销物料直达配置，未提交的选择在切换入口时保留，手动选择后才改场景", async () => {
+        await render("/ecommerce?scene=marketing");
+        expect(route).toBe("/ecommerce");
+        const poster = document.querySelector<HTMLButtonElement>('[aria-label="选择海报"]')!;
+        expect(poster).not.toBeNull();
+        await act(async () => poster.click());
+        await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭物料配置"]')!.click());
+        const before = sessions.peekEcommerceWorkspace(scope)!.draft;
+        expect(before.typeOptions?.materialPlan).toContain("market-poster");
+        await act(async () => navigate("/ecommerce?scene=detail"));
+        expect(route).toBe("/ecommerce");
+        expect(host.querySelector(".ecs-note[role=status]")?.textContent).toContain("详情图");
+        expect(sessions.peekEcommerceWorkspace(scope)?.draft).toEqual(before);
+        const detail = Array.from(host.querySelectorAll<HTMLButtonElement>(".ecs-scene")).find((button) => button.textContent?.includes("详情图"))!;
+        await act(async () => detail.click());
+        expect(host.querySelector(".ecs-note[role=status]")).toBeNull();
+        expect(sessions.peekEcommerceWorkspace(scope)?.draft).toMatchObject({ imageType: "detail", count: 9 });
+        expect(paidSubmissions).toHaveLength(0);
+    });
+    test("快捷入口等待最近的服务端项目恢复，即使内容为空也不自动切换", async () => {
+        const saved = project(emptyEcommerceDraft());
+        projects.set(saved.id, saved);
+        await render("/ecommerce?scene=marketing");
+        expect(route).toBe("/ecommerce");
+        expect(sessions.peekEcommerceWorkspace(scope)).toMatchObject({ project: { id: saved.id }, draft: { imageType: "set", count: 1 } });
+        expect(host.querySelector(".ecs-note[role=status]")?.textContent).toContain("营销物料");
+        expect(document.querySelector(".commerce-material-picker")).toBeNull();
+        expect(saveBodies).toHaveLength(0);
+        expect(paidSubmissions).toHaveLength(0);
+    });
+    test("只有本地张数改动也应保留草稿，不能套用详情图默认张数", async () => {
+        await render();
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="增加一张"]')!.click());
+        const composer = host.querySelector<HTMLElement>(".ecs-composer-scroll")!;
+        composer.scrollTop = 420;
+        await act(async () => navigate("/ecommerce?scene=detail"));
+        await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(composer.scrollTop).toBe(0);
+        expect(sessions.peekEcommerceWorkspace(scope)?.draft).toMatchObject({ imageType: "set", count: 2 });
+        expect(host.querySelector(".ecs-note[role=status]")?.textContent).toContain("详情图");
+    });
+    test("重新进入旧营销物料时不按新模型强制改写比例", async () => {
+        const materialPlan = JSON.stringify([{ id: "market-poster", count: 3, ratio: "3:4" }]);
+        const previous = { ...draft, imageType: "marketing", count: 3, typeOptions: { materialPlan } };
+        await sessions.writeEcommerceWorkspace(scope, { sessionId: crypto.randomUUID(), draft: previous, plan: null, project: null, creationMode: "ai", autoGenerate: false });
+        await render("/ecommerce?scene=marketing");
+        await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(document.activeElement?.textContent).toContain("物料配置");
+        expect(sessions.peekEcommerceWorkspace(scope)?.draft).toMatchObject({ count: 3, typeOptions: { materialPlan } });
+        expect(document.querySelector(".commerce-material-picker")).toBeNull();
+    });
+
     test("草稿损坏时停止历史迁移与保存，保留同版本本机草稿并可新建", async () => {
         roundsServer = true;
         const saved = project(draft);

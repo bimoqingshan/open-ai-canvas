@@ -135,6 +135,7 @@ export const zhCN = {
             balance: "{{balance}} 积分",
         },
         palette: {
+            ecommerce: { product: "商品档案", detail: "详情图", marketing: "营销物料" },
             home: "首页",
             agent: "打开 Agent（⌘/Ctrl+J）",
             placeholder: "搜索页面或操作…",

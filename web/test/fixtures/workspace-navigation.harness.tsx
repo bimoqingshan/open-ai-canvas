@@ -84,6 +84,7 @@ async function render(initialEntries: string[]) {
     router = createMemoryRouter(
         [
             { path: "/create", element: <Search /> },
+            { path: "/ecommerce", element: <Search /> },
             { path: "/teams/:id/create", element: <Search /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <p>编辑器</p> },
@@ -119,7 +120,7 @@ async function openSearch(path = "/create") {
     trigger.focus();
     await act(async () => trigger.click());
     await frame();
-    return { trigger, input: host.querySelector("input")! };
+    return { trigger, input: document.querySelector<HTMLInputElement>('[role="dialog"] [role="combobox"]')! };
 }
 
 const searchUser = { id: "search-user", username: "search-user", displayName: "Search", role: "user", status: "active" } as const;
@@ -151,7 +152,48 @@ async function searchFor(input: HTMLInputElement, value: string) {
     });
     await act(async () => Bun.sleep(20));
 }
-const resultTitles = () => Array.from(host.querySelectorAll('[role="option"]'), (node) => node.textContent);
+const resultTitles = () => Array.from(document.querySelectorAll('[role="dialog"] [role="option"]'), (node) => node.textContent);
+
+const commerceOnly = { ...initialFeatures, ecommerceEnabled: true, imageWorkbenchEnabled: false, videoWorkbenchEnabled: false };
+test.each([
+    ["商品档案", "product"],
+    ["详情图", "detail"],
+    ["营销物料", "marketing"],
+])("搜索 %s 可直达电商创作且不会携带其他页面的参数", async (title, scene) => {
+    useUserStore.setState({ user: searchUser, features: commerceOnly });
+    const calls = serveDirectory();
+    const { input } = await openSearch("/create?project=foreign");
+    await searchFor(input, "电商");
+    expect(resultTitles()).toEqual(["商品档案电商 Agent", "详情图电商 Agent", "营销物料电商 Agent"]);
+    await searchFor(input, title);
+    expect(resultTitles()).toEqual([title + "电商 Agent"]);
+    await key(input, "Enter");
+    expect(router.state.location.pathname).toBe("/ecommerce");
+    expect(router.state.location.search).toBe("?scene=" + scene);
+    expect(calls).toEqual([]);
+});
+
+test("电商页内快捷入口保留当前项目和来源，不新增历史记录", async () => {
+    useUserStore.setState({ user: searchUser, features: commerceOnly });
+    const { input } = await openSearch("/ecommerce?project=work&canvas=source&reference=primary%3Ar1");
+    await searchFor(input, "商品档案");
+    await key(input, "Enter");
+    expect(router.state.location.search).toBe("?project=work&canvas=source&reference=primary%3Ar1&scene=product");
+    expect(router.state.historyAction).toBe("REPLACE");
+});
+
+test("功能关闭、用户未恢复或退出时不展示电商快捷入口", async () => {
+    useUserStore.setState({ user: searchUser, hydrated: false, features: commerceOnly });
+    const { input } = await openSearch();
+    await searchFor(input, "电商");
+    expect(resultTitles()).toEqual([]);
+    await act(async () => useUserStore.setState({ hydrated: true, features: { ...commerceOnly, ecommerceEnabled: false } }));
+    expect(resultTitles()).toEqual([]);
+    await act(async () => useUserStore.setState({ features: commerceOnly }));
+    expect(resultTitles()).toHaveLength(3);
+    await act(async () => useUserStore.setState({ user: null }));
+    expect(resultTitles()).toEqual([]);
+});
 
 test("工作台搜索优先匹配可用场景的内置别名，不请求封面，回车直达改名后的图片场景", async () => {
     useUserStore.setState({ user: searchUser, features: allWorkbenches });
@@ -190,7 +232,7 @@ test("工作台目录部分失败会提示，仍能打开可用的结果", async
     serveDirectory("image");
     const { input } = await openSearch();
     await searchFor(input, "分镜九宫格");
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("部分工作台场景暂时无法加载");
+    expect(document.querySelector('[role="dialog"] [role="status"]')?.textContent).toContain("部分工作台场景暂时无法加载");
     expect(resultTitles()).toEqual(["视频镜头视频工作台"]);
     await key(input, "Enter");
     expect(router.state.location.pathname).toBe("/toolbox/video");
@@ -198,12 +240,43 @@ test("工作台目录部分失败会提示，仍能打开可用的结果", async
 });
 
 test("团队空间不显示或请求个人工作台目录", async () => {
-    useUserStore.setState({ user: searchUser, features: allWorkbenches });
+    useUserStore.setState({ user: searchUser, features: { ...allWorkbenches, ecommerceEnabled: true } });
     const calls = serveDirectory();
     const { input } = await openSearch("/teams/team-1/create");
     await searchFor(input, "工作台");
+    expect(resultTitles()).toEqual([]);
+    await searchFor(input, "电商");
     expect(calls).toEqual([]);
     expect(resultTitles()).toEqual([]);
+});
+
+test.each([
+    ["MacIntel", "⌘K"],
+    ["Win32", "Ctrl K"],
+])("全局搜索在 %s 显示对应快捷键，Tab 与 Shift+Tab 只能在弹窗内循环", async (platform, shortcut) => {
+    const previousPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
+    Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+    try {
+        const { input, trigger } = await openSearch();
+        const dialog = input.closest('[role="dialog"]')!;
+        expect(dialog.getAttribute("aria-modal")).toBe("true");
+        expect(dialog.querySelector("kbd")?.textContent).toBe(shortcut);
+        const close = dialog.querySelector<HTMLButtonElement>('button[aria-label="关闭搜索"]')!;
+        // happy-dom 不做布局和浏览器默认的 Tab 移焦。提供可见尺寸，然后尝试把焦点移出真实弹窗。
+        for (const element of [input, close]) Object.defineProperty(element, "offsetParent", { configurable: true, value: dialog });
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+        trigger.focus();
+        expect(document.activeElement === close).toBe(true);
+        await key(close, "Tab");
+        trigger.focus();
+        expect(document.activeElement === input).toBe(true);
+        await key(input, "Escape");
+        await frame();
+        expect(document.activeElement === trigger).toBe(true);
+    } finally {
+        if (previousPlatform) Object.defineProperty(navigator, "platform", previousPlatform);
+        else Reflect.deleteProperty(navigator, "platform");
+    }
 });
 
 test("全局搜索只响应输入框的选项操作，输入法确认或取消不跳转，方向键滚动并在关闭后还焦", async () => {
@@ -217,7 +290,7 @@ test("全局搜索只响应输入框的选项操作，输入法确认或取消�
     expect(await key(window, "Enter")).toBe(false);
     expect(router.state.location.pathname).toBe("/create");
     let scrolled = "";
-    for (const option of host.querySelectorAll<HTMLElement>('[role="option"]'))
+    for (const option of document.querySelectorAll<HTMLElement>('[role="dialog"] [role="option"]'))
         option.scrollIntoView = () => {
             scrolled = option.id;
         };

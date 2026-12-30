@@ -133,6 +133,7 @@ export const enUS: Messages = {
             balance: "{{balance}} credits",
         },
         palette: {
+            ecommerce: { product: "Product profile", detail: "Product detail images", marketing: "Marketing materials" },
             home: "Home",
             agent: "Open Agent (⌘/Ctrl+J)",
             placeholder: "Search pages or actions…",

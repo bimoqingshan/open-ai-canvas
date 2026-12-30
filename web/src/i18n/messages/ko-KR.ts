@@ -134,6 +134,7 @@ export const koKR: Messages = {
             balance: "{{balance}} 크레딧",
         },
         palette: {
+            ecommerce: { product: "상품 정보", detail: "상품 상세 이미지", marketing: "마케팅 소재" },
             home: "홈",
             agent: "에이전트 열기 (⌘/Ctrl+J)",
             placeholder: "페이지나 작업 검색…",

@@ -134,6 +134,7 @@ export const jaJP: Messages = {
             balance: "{{balance}} クレジット",
         },
         palette: {
+            ecommerce: { product: "商品情報", detail: "商品詳細画像", marketing: "販促素材" },
             home: "ホーム",
             agent: "エージェントを開く（⌘/Ctrl+J）",
             placeholder: "ページや操作を検索…",

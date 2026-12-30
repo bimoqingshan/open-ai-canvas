@@ -134,6 +134,7 @@ export const deDE: Messages = {
             balance: "{{balance}} Credits",
         },
         palette: {
+            ecommerce: { product: "Produktprofil", detail: "Produktdetailbilder", marketing: "Marketingmaterialien" },
             home: "Startseite",
             agent: "Agent öffnen (⌘/Strg+J)",
             placeholder: "Seiten oder Aktionen suchen…",

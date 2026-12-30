@@ -1,4 +1,4 @@
-import { Bot, Command, Home, Image as ImageIcon, Search, Video, X } from "lucide-react";
+import { Bot, Command, Home, Image as ImageIcon, Search, ShoppingBag, Video, X } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router";
 
 import { navigationTools } from "@/constant/navigation-tools";
 import { Kbd } from "@/components/ui/base/kbd";
+import { AppModal } from "@/components/ui/product/app-modal";
 import { cn } from "@/lib/utils";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { useUserStore } from "@/stores/use-user-store";
@@ -13,6 +14,7 @@ import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { useTranslation } from "react-i18next";
 import { teamIdFromPath } from "@/lib/team-query-keys";
 import { listWorkbenchDirectory, type WorkbenchKind } from "@/services/api/workbench";
+import { trackSiteTrafficAction } from "@/services/site-traffic";
 
 // 内置场景可以改名。别名仅用于匹配，跳转以当前账号可见的目录为准。
 const workbenchAliases = new Map([
@@ -38,19 +40,22 @@ type PaletteEntry = {
 /** 顶栏搜索 / ⌘K 命令面板：按功能开关过滤当前可用页面入口。 */
 export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
     const navigate = useNavigate();
-    const { pathname } = useLocation();
+    const { pathname, search } = useLocation();
     const userId = useUserStore((state) => (state.hydrated ? state.user?.id : undefined));
     const features = useUserStore((state) => state.features);
     const canUseSkills = useSkillLibraryAccess();
     const [query, setQuery] = useState("");
     const [highlight, setHighlight] = useState(0);
+    const [trigger] = useState(() => document.activeElement);
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
     const listRef = useRef<HTMLUListElement>(null);
     const { t, i18n } = useTranslation();
     const keyword = query.trim().toLocaleLowerCase();
+    const shortcut = /Mac|iPhone|iPad|iPod/u.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
+    const personalWorkspace = open && userId && !teamIdFromPath(pathname);
     const workbenches: Array<{ kind: WorkbenchKind; title: string; icon: typeof Video; keywords: string }> = [];
-    if (open && userId && !teamIdFromPath(pathname)) {
+    if (personalWorkspace) {
         if (features.imageWorkbenchEnabled) workbenches.push({ kind: "image", title: t("create.workbenchSearch.image"), icon: ImageIcon, keywords: t("nav.sidebar.toolboxImage") });
         if (features.videoWorkbenchEnabled) workbenches.push({ kind: "video", title: t("create.workbenchSearch.video"), icon: Video, keywords: t("nav.sidebar.toolboxVideo") });
     }
@@ -98,6 +103,27 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
             (direct ? filtered : secondary).push({ id: target, title: tool.name, icon, hint: title, to: target });
         }
     });
+    if (personalWorkspace && features.ecommerceEnabled) {
+        const hint = t("nav.sidebar.ecommerce");
+        for (const scene of ["product", "detail", "marketing"] as const) {
+            const title = t(`shell.palette.ecommerce.${scene}`);
+            if (!`${title} ${hint}`.toLocaleLowerCase().includes(keyword)) continue;
+            filtered.push({
+                id: `ecommerce-${scene}`,
+                icon: ShoppingBag,
+                title,
+                hint,
+                run: () => {
+                    // 站内切换只更新场景，保留项目、画布来源和未保存草稿的会话。
+                    const inWorkspace = pathname === "/ecommerce";
+                    const params = new URLSearchParams(inWorkspace ? search : "");
+                    params.set("scene", scene);
+                    trackSiteTrafficAction("open_ecommerce");
+                    navigate(`/ecommerce?${params}`, { replace: inWorkspace });
+                },
+            });
+        }
+    }
     filtered.push(...secondary);
     const loading = Boolean(keyword) && directories.some((directory) => directory.isFetching);
     const failed = Boolean(keyword) && directories.some((directory) => directory.isError);
@@ -117,7 +143,6 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
     useLayoutEffect(() => {
         if (!open) return;
         setQuery("");
-        const trigger = document.activeElement;
         const frame = window.requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         return () => {
             window.cancelAnimationFrame(frame);
@@ -126,7 +151,7 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
                 if (document.activeElement === document.body && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
             });
         };
-    }, [open]);
+    }, [open, trigger]);
 
     useEffect(() => {
         setHighlight(0);
@@ -159,10 +184,23 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
 
     if (!open) return null;
 
+    // 搜索打开时才挂载。直接使用已连接的容器，确保弹窗首次测量定位时即可启用焦点锁。
     return (
-        <div role="dialog" aria-label={t("shell.palette.placeholder")} onKeyDown={handleKeyDown} className="absolute inset-0 z-50 flex items-start justify-center bg-background/40 px-4 pt-28 backdrop-blur-sm lg:pt-32">
-            <div className="absolute inset-0" onClick={onClose} />
-            <div className="relative w-full max-w-xl overflow-hidden rounded-xl border border-[var(--workspace-border)] bg-[var(--workspace-surface-strong)] shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+        <AppModal
+            flush
+            open={open}
+            getContainer={document.body}
+            onCancel={onClose}
+            keyboard={false}
+            wrapProps={{ onKeyDown: handleKeyDown }}
+            title={t("shell.palette.placeholder")}
+            classNames={{ header: "sr-only" }}
+            closable={false}
+            footer={null}
+            width={576}
+            style={{ top: "min(12dvh, 128px)" }}
+        >
+            <div className="bg-[var(--workspace-surface-strong)]">
                 <div className="p-3 pb-2">
                     <div className="flex h-10 items-center gap-2 rounded-[var(--r-md)] border border-[var(--workspace-border)] bg-foreground/5 px-3 transition-colors hover:border-[var(--workspace-border-strong)] focus-within:border-[var(--workspace-border-strong)] focus-within:bg-foreground/[.06]">
                         <Search className="size-4 shrink-0 text-foreground/45" strokeWidth={1.6} />
@@ -180,7 +218,7 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
                             placeholder={t("shell.palette.placeholder")}
                         />
                         <Kbd onClick={onClose} className="hidden shrink-0 cursor-pointer transition-colors hover:bg-surface-hover hover:text-foreground sm:inline-flex">
-                            ⌘K
+                            {shortcut}
                         </Kbd>
                         <button type="button" onClick={onClose} className="ml-0.5 shrink-0 rounded-md p-1 text-foreground/50 transition-colors hover:bg-surface-hover hover:text-foreground" aria-label={t("shell.palette.close")}>
                             <X className="size-4" strokeWidth={1.6} />
@@ -188,7 +226,7 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
                     </div>
                 </div>
 
-                <div className="max-h-80 overflow-y-auto p-2">
+                <div className="max-h-[min(20rem,55dvh)] overflow-y-auto p-2">
                     {filtered.length ? (
                         <ul id={listId} ref={listRef} role="listbox" aria-label={t("shell.palette.placeholder")} className="flex flex-col gap-0.5">
                             {filtered.map((entry, index) => {
@@ -234,6 +272,6 @@ export function WorkspaceCommandPalette({ open, onClose }: { open: boolean; onCl
                     )}
                 </div>
             </div>
-        </div>
+        </AppModal>
     );
 }
