@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
 import { belongsToCanvas, hasVisibleCanvasOverlay, isCanvasControlTarget, isCanvasEditorTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import type { CanvasNodeData, ContextMenuState } from "@/types/canvas";
@@ -10,6 +10,7 @@ type UseCanvasKeyboardOptions = {
     autoArrangeCanvasNodes: () => void;
     onFinishAutoArrange?: (restore: boolean) => void;
     cancelActiveGesture: () => boolean;
+    isNodeInteractionActive: () => boolean;
     nodesRef: { current: CanvasNodeData[] };
     selectedNodeIdsRef: { current: Set<string> };
     selectedConnectionIds: Set<string>;
@@ -63,6 +64,7 @@ export function useCanvasKeyboard({
     autoArrangeCanvasNodes,
     onFinishAutoArrange,
     cancelActiveGesture,
+    isNodeInteractionActive,
     nodesRef,
     selectedNodeIdsRef,
     selectedConnectionIds,
@@ -98,21 +100,27 @@ export function useCanvasKeyboard({
     onOpenSearch,
     beginBatchConnection,
 }: UseCanvasKeyboardOptions) {
+    const pasteHandledRef = useRef(false);
     useEffect(() => {
-        if (!enabled) return;
+        const resetPaste = () => {
+            pasteHandledRef.current = false;
+        };
+        if (!enabled) return resetPaste();
         const canHandle = (target: Element | null) => belongsToCanvas(target, containerRef.current) && !isCanvasEditorTarget(target) && !hasVisibleCanvasOverlay(document);
         const handleKeyDown = (event: KeyboardEvent) => {
+            resetPaste();
             if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
             const target = event.target instanceof Element ? event.target : null;
             if (!canHandle(target) || target?.closest(".canvas-node-toolbar, .canvas-node-toolbar-menu")) return;
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
-            if (key === "escape" && !isModifierShortcut && !event.shiftKey && !event.altKey) {
+            if (key === "escape") {
+                if (event.repeat || isModifierShortcut || event.shiftKey || event.altKey) return;
                 const cancelled = cancelActiveGesture();
                 if (cancelled || onFinishAutoArrange) {
                     event.preventDefault();
                     event.stopPropagation();
-                    if (!cancelled && !event.repeat) onFinishAutoArrange?.(false);
+                    if (!cancelled) onFinishAutoArrange?.(false);
                     return;
                 }
             }
@@ -125,7 +133,7 @@ export function useCanvasKeyboard({
             }
             // macOS 上 Option 组合可能改变 event.key，按物理键位识别 F。
             if (event.altKey && event.shiftKey && !isModifierShortcut && (event.code === "KeyF" || key === "f")) {
-                if (control || onExitReferencePick || onFinishAutoArrange) return;
+                if (control || onExitReferencePick || onFinishAutoArrange || isNodeInteractionActive()) return;
                 event.preventDefault();
                 if (!event.repeat) autoArrangeCanvasNodes();
                 return;
@@ -184,13 +192,14 @@ export function useCanvasKeyboard({
             }
             if (isModifierShortcut && !event.altKey && key === "z") {
                 event.preventDefault();
+                if (event.repeat) return;
                 if (event.shiftKey) redoCanvas();
                 else undoCanvas();
                 return;
             }
             if (isModifierShortcut && !event.altKey && key === "y") {
                 event.preventDefault();
-                redoCanvas();
+                if (!event.repeat) redoCanvas();
                 return;
             }
             if (isModifierShortcut && !event.altKey && key === "a") {
@@ -208,25 +217,26 @@ export function useCanvasKeyboard({
                 return;
             }
             if (isModifierShortcut && !event.altKey && key === "v") {
-                // 有些浏览器/焦点状态不会继续派发 paste 事件；内部节点复制必须有 keydown 兜底。
-                if (shouldPreferCopiedNodes()) {
-                    event.preventDefault();
-                    if (pasteCopiedNodes()) return;
-                    void navigator.clipboard
-                        ?.readText?.()
-                        .then((text) => {
-                            if (restoreCopiedNodesFromText(text)) pasteCopiedNodes();
-                        })
-                        .catch(() => undefined);
-                }
+                // 系统粘贴交给 paste 事件。已由按键处理的节点粘贴和长按重复键不能再走一次 paste。
+                if (!event.repeat && !shouldPreferCopiedNodes()) return;
+                event.preventDefault();
+                pasteHandledRef.current = true;
+                if (event.repeat || pasteCopiedNodes()) return;
+                void navigator.clipboard
+                    ?.readText?.()
+                    .then((text) => {
+                        if (restoreCopiedNodesFromText(text)) pasteCopiedNodes();
+                    })
+                    .catch(() => undefined);
                 return;
             }
             if (event.key === "Delete" || event.key === "Backspace") {
+                if (isModifierShortcut || event.altKey || event.shiftKey || event.repeat || isNodeInteractionActive()) return;
+                if (!selectedNodeIdsRef.current.size && !selectedConnectionIds.size) return;
+                event.preventDefault();
                 if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
-                else if (selectedConnectionIds.size) {
-                    event.preventDefault();
-                    if (!event.repeat) deleteConnections(selectedConnectionIds);
-                }
+                else deleteConnections(selectedConnectionIds);
+                return;
             }
             if (event.key === "Escape") {
                 if (onExitReferencePick) {
@@ -235,7 +245,7 @@ export function useCanvasKeyboard({
                     onExitReferencePick();
                     return;
                 }
-                if (focusMode && !selectedNodeIdsRef.current.size) {
+                if (focusMode && !selectedNodeIdsRef.current.size && !selectedConnectionIds.size) {
                     event.stopPropagation();
                     exitFocusMode();
                     return;
@@ -253,6 +263,7 @@ export function useCanvasKeyboard({
             if (event.defaultPrevented || !canHandle(target)) return;
             // 节点标记写入失败或仍在写入时避开旧系统图片，其余情况保持系统内容优先。
             event.preventDefault();
+            if (pasteHandledRef.current) return;
             if (shouldPreferCopiedNodes() && pasteCopiedNodes()) return;
             void (async () => {
                 const handled = await pasteSystemClipboard(undefined, event);
@@ -261,9 +272,15 @@ export function useCanvasKeyboard({
         };
 
         window.addEventListener("keydown", handleKeyDown, true);
+        window.addEventListener("keyup", resetPaste, true);
+        window.addEventListener("pointerdown", resetPaste, true);
+        window.addEventListener("blur", resetPaste);
         window.addEventListener("paste", handlePaste, true);
         return () => {
             window.removeEventListener("keydown", handleKeyDown, true);
+            window.removeEventListener("keyup", resetPaste, true);
+            window.removeEventListener("pointerdown", resetPaste, true);
+            window.removeEventListener("blur", resetPaste);
             window.removeEventListener("paste", handlePaste, true);
         };
     }, [
@@ -273,6 +290,7 @@ export function useCanvasKeyboard({
         autoArrangeCanvasNodes,
         onFinishAutoArrange,
         cancelActiveGesture,
+        isNodeInteractionActive,
         beginBatchConnection,
         cancelSelectionBox,
         copySelectedNodes,

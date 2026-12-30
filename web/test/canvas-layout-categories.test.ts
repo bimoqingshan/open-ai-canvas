@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { canvasLayoutLane, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, layoutCanvasNodesByMediaType, spreadCanvasNodes } from "@/lib/canvas/canvas-layout";
+import { canvasLayoutLane, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, layoutCanvasNodesByMediaType, planCanvasAutoArrange, spreadCanvasNodes } from "@/lib/canvas/canvas-layout";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position } from "@/types/canvas";
 
 function node(id: string, type: CanvasNodeType, width = 320, height = 180, locked = false): CanvasNodeData {
@@ -22,6 +22,31 @@ function expectNoOverlap(nodes: CanvasNodeData[], positions: Map<string, Positio
 }
 
 describe("canvas media-aware layout", () => {
+    test("自动整理让批次整组跟随子图的外连线，展开后避让整组边界，锁定成员不参与", () => {
+        const root = { ...node("root", CanvasNodeType.Image), metadata: { isBatchRoot: true, imageBatchExpanded: true } };
+        const child = { ...node("child", CanvasNodeType.Image), position: { x: -380, y: 120 }, metadata: { batchRootId: root.id } };
+        const source = node("source", CanvasNodeType.Text);
+        const target = node("target", CanvasNodeType.Video);
+        const edges = [
+            { id: "incoming", fromNodeId: source.id, toNodeId: child.id },
+            { id: "outgoing", fromNodeId: child.id, toNodeId: target.id },
+        ];
+        const nodes = [source, child, root, target];
+        const arranged = planCanvasAutoArrange(nodes, edges, new Set());
+        expect(arranged.get("source")!.x).toBeLessThan(arranged.get("child")!.x);
+        expect(arranged.get("target")!.x).toBeGreaterThan(arranged.get("root")!.x);
+        expect(arranged.get("root")!.x - arranged.get("child")!.x).toBe(480);
+        expect(arranged.get("root")!.y - arranged.get("child")!.y).toBe(-20);
+        expectNoOverlap(nodes, arranged);
+        expect(planCanvasAutoArrange(nodes, edges, new Set(["root", "child"])).size).toBe(0);
+        const selected = planCanvasAutoArrange(nodes, edges, new Set(["child", "target"]));
+        expect([...selected.keys()].sort()).toEqual(["child", "root", "target"]);
+        const locked = [source, { ...child, metadata: { ...child.metadata, locked: true } }, root, target];
+        const remaining = planCanvasAutoArrange(locked, edges, new Set());
+        expect([...remaining.keys()].sort()).toEqual(["source", "target"]);
+        expectNoOverlap(locked, remaining);
+    });
+
     for (const mode of ["fan", "ring", "pack"] as const) {
         test(`${mode} 兼容不同尺寸的节点并保留选区中心`, () => {
             const nodes = Array.from({ length: 42 }, (_, i) => node(String(i), CanvasNodeType.Image, 200 + (i % 7) * 30, 120 + (i % 5) * 55));

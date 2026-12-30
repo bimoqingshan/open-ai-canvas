@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
-import { isDiscreteCanvasWheel } from "@/lib/canvas/canvas-wheel";
+import { canvasWheelZoomFactor, isDiscreteCanvasWheel } from "@/lib/canvas/canvas-wheel";
 import { CANVAS_WHEEL_GESTURE_IDLE_MS, CANVAS_WHEEL_HOVER_MS, createCanvasWheelIntent } from "@/lib/canvas/canvas-wheel-intent";
+test("自动档保留鼠标和捏合手感，手动档按相同像素量缩放", () => {
+    expect(canvasWheelZoomFactor(-72, "auto", false)).toBeCloseTo(1.1);
+    expect(canvasWheelZoomFactor(-24, "auto", true)).toBeCloseTo(1.1);
+    expect(canvasWheelZoomFactor(72, "standard", true)).toBeCloseTo(1 / 1.1);
+    expect(canvasWheelZoomFactor(-72, "sensitive", false)).toBeCloseTo(1.1 ** 3);
+});
+
 test("recognizes ordinary wheel events under native Windows scaling and line mode", () => {
     for (const delta of [100, -100, 120, -120, 124.999998, 125, 250, -250, 300]) expect(isDiscreteCanvasWheel(delta, 0)).toBe(true);
     expect(isDiscreteCanvasWheel(3, 1)).toBe(true);

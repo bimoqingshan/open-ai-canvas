@@ -1,16 +1,28 @@
-import { memo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Clock3, FileText, Image, Layers, Pencil, Search, X } from "lucide-react";
 
 import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-preview-image";
 import { WorkspaceState } from "@/components/layout/workspace-state";
+import { Select } from "@/components/ui/base/select";
 import { canvasNodeMaterialSummary, canvasNodeSearchTimes } from "@/lib/canvas/canvas-node-search";
+import { canvasNodeCreatedAt, canvasNodeUpdatedAt } from "@/lib/canvas/canvas-node-timestamps";
 import type { AiConfig } from "@/stores/use-config-store";
 import { getNodeListLabel } from "@/lib/canvas/node-registry";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { currentLocale, translate } from "@/i18n";
 import { Video as CanvasVideoIcon } from "lucide-react";
+
+type NodeOrder = "updated" | "created" | "name" | "canvasOrder";
+
+function nodeKind(node: CanvasNodeData) {
+    return node.metadata?.workflowKind === "character" || node.metadata?.characterAssetId || node.metadata?.characterDefinition ? "character" : node.type;
+}
+
+function kindLabel(kind: ReturnType<typeof nodeKind>) {
+    return kind === "character" ? translate("canvasC.workspaceAssets.character") : getNodeListLabel(kind);
+}
 
 export function CanvasWorkspaceNodeListPanel({
     nodes,
@@ -32,13 +44,40 @@ export function CanvasWorkspaceNodeListPanel({
     onFocus: (nodeId: string) => void;
 }) {
     const { t } = useTranslation();
+    const [kind, setKind] = useState<ReturnType<typeof nodeKind> | "all">("all");
+    const [order, setOrder] = useState<NodeOrder>("updated");
+    const kinds = useMemo(() => Array.from(new Set(nodes.map(nodeKind))), [nodes]);
+    const filter = kind !== "all" && kinds.includes(kind) ? kind : "all";
+    const keyword = deferredQuery.trim();
+    const locale = currentLocale();
+    const visible = useMemo(() => {
+        let items = results;
+        if (order === "canvasOrder" && keyword) {
+            const matches = new Set(results.map((node) => node.id));
+            items = nodes.filter((node) => matches.has(node.id));
+        }
+        if (filter !== "all") items = items.filter((node) => nodeKind(node) === filter);
+        if (order === "canvasOrder" || (order === "updated" && keyword)) return items;
+        if (order === "name") {
+            const collator = new Intl.Collator(locale, { numeric: true });
+            return items.toSorted((a, b) => collator.compare(a.title || kindLabel(nodeKind(a)), b.title || kindLabel(nodeKind(b))));
+        }
+        const time = order === "created" ? canvasNodeCreatedAt : canvasNodeUpdatedAt;
+        return items
+            .map((node) => ({ node, time: Date.parse(time(node) || "") || 0 }))
+            .sort((a, b) => b.time - a.time)
+            .map(({ node }) => node);
+    }, [nodes, results, filter, order, keyword, locale]);
     const listContainerRef = useRef<HTMLDivElement>(null);
     const virtualizer = useVirtualizer({
-        count: results.length,
+        count: visible.length,
         getScrollElement: () => listContainerRef.current,
         estimateSize: () => 56,
         overscan: 8,
     });
+    useLayoutEffect(() => {
+        virtualizer.scrollToOffset(0);
+    }, [virtualizer, filter, order, keyword]);
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2">
@@ -62,13 +101,27 @@ export function CanvasWorkspaceNodeListPanel({
                         </button>
                     ) : null}
                 </label>
-                {deferredQuery ? <div className="mt-1 px-0.5 text-[var(--fs-micro)] tabular-nums text-foreground/35">{t("canvasC.nodeList.found", { count: results.length.toLocaleString(currentLocale()) })}</div> : null}
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                    <Select
+                        size="small"
+                        ariaLabel={t("canvasC.nodeList.filterType")}
+                        value={filter}
+                        onChange={setKind}
+                        options={[{ value: "all", label: t("canvasC.nodeList.allTypes") }, ...kinds.map((type) => ({ value: type, label: kindLabel(type) }))]}
+                    />
+                    <Select size="small" ariaLabel={t("canvasC.nodeList.sortLabel")} value={order} onChange={setOrder} options={(["updated", "created", "name", "canvasOrder"] as const).map((value) => ({ value, label: t(`canvasC.nodeList.${value}`) }))} />
+                </div>
+                {keyword || filter !== "all" ? (
+                    <div role="status" className="mt-1 px-0.5 text-[var(--fs-micro)] tabular-nums text-foreground/35">
+                        {t("canvasC.nodeList.found", { count: visible.length.toLocaleString(locale) })}
+                    </div>
+                ) : null}
             </div>
             <div ref={listContainerRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain py-1" role="listbox" aria-label={t("canvasC.nodeList.listLabel")}>
-                {results.length ? (
+                {visible.length ? (
                     <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
                         {virtualizer.getVirtualItems().map((virtualRow) => {
-                            const node = results[virtualRow.index];
+                            const node = visible[virtualRow.index];
                             if (!node) return null;
                             return (
                                 <div key={node.id} data-index={virtualRow.index} ref={virtualizer.measureElement} className="absolute left-0 top-0 w-full" style={{ transform: `translateY(${virtualRow.start}px)` }}>
@@ -104,7 +157,7 @@ const CanvasNodeListItem = memo(function CanvasNodeListItem({ node, config, acti
             <span className="min-w-0 self-center">
                 <span className="flex min-w-0 items-center gap-2">
                     <span className="min-w-0 truncate text-xs font-medium leading-4 text-foreground" title={node.title}>
-                        {node.title || getNodeListLabel(node.type)}
+                        {node.title || kindLabel(nodeKind(node))}
                     </span>
                 </span>
                 <span className="mt-0.5 block truncate text-[var(--fs-label)] leading-3 text-foreground/45" title={materialSummary}>

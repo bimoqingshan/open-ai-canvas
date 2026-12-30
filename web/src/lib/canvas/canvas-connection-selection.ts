@@ -1,15 +1,11 @@
-import { applyCanvasSelectionStrategy } from "./canvas-selection";
-import type { CanvasSpatialBounds } from "./canvas-spatial-index";
-import type { CanvasSelectionStrategy, Position } from "@/types/canvas";
+import type { CanvasDisplayConnection, CanvasNodeData, Position } from "@/types/canvas";
+import type { BatchScroll } from "./canvas-batch-references";
+import { canvasConnectionCurve, MIN_CONNECTION_CONTROL_OFFSET } from "./canvas-connection-geometry";
+import type { CanvasIndexedConnection } from "./canvas-connection-index";
+import type { CanvasInteractionChannel } from "./canvas-interaction-channel";
+import type { CanvasSpatialBounds, CanvasSpatialIndex } from "./canvas-spatial-index";
 
-type Curve = { startX: number; startY: number; endX: number; endY: number; controlOffset: number };
-
-// 复用实际显示路径的控制点，避开已隐藏连线，也包含表格滚动、折叠和端口偏移。
-const curves = new WeakMap<SVGPathElement, Curve>();
-
-export function registerCanvasConnectionCurve(path: SVGPathElement, curve: Curve) {
-    curves.set(path, curve);
-}
+type Curve = NonNullable<ReturnType<typeof canvasConnectionCurve>>;
 
 export function canvasCurvePoint({ startX, startY, endX, endY, controlOffset }: Curve, t: number): Position {
     const u = 1 - t;
@@ -68,41 +64,90 @@ export function canvasCurveHitsSelection(curve: Curve, rect: CanvasSpatialBounds
     return false;
 }
 
-export function createCanvasEdgeSelection(host: HTMLElement, initial: Set<string>, strategy: CanvasSelectionStrategy) {
-    const paths = new Map<string, SVGPathElement>();
-    host.querySelectorAll<SVGPathElement>("path[data-connection-id]").forEach((path) => {
-        if (curves.has(path)) paths.set(path.dataset.connectionId!, path);
-    });
-    let preview = new Set<string>();
-    const paint = (next: Set<string>) => {
-        for (const id of preview) {
-            if (next.has(id)) continue;
-            const path = paths.get(id);
-            if (!path) continue;
-            path.style.removeProperty("stroke");
-            path.style.removeProperty("stroke-width");
-        }
+type ConnectionScene = {
+    index: CanvasSpatialIndex<CanvasIndexedConnection>;
+    nodeById: ReadonlyMap<string, CanvasNodeData>;
+    interactionChannel: CanvasInteractionChannel;
+    filterConnections: (entries: CanvasDisplayConnection[], hoveredNodeId: string | null, batchScrollById: Record<string, BatchScroll>) => CanvasDisplayConnection[];
+};
+
+export function queryCanvasConnectionHits(bounds: CanvasSpatialBounds, { index, nodeById, interactionChannel, filterConnections }: ConnectionScene) {
+    // 复用渲染索引的折叠端点，但不受视口和挂载预算限制。短线控制点可能超出端点范围。
+    const candidates = index.query({ ...bounds, left: bounds.left - MIN_CONNECTION_CONTROL_OFFSET, right: bounds.right + MIN_CONNECTION_CONTROL_OFFSET });
+    const entries: CanvasDisplayConnection[] = [];
+    for (const { connection, fromId, toId } of candidates) {
+        const from = nodeById.get(fromId);
+        const to = nodeById.get(toId);
+        if (from && to) entries.push({ connection, from, to });
+    }
+    const script = interactionChannel.getScriptScrollTopById();
+    const batch = interactionChannel.getBatchScrollById();
+    const hits = new Set<string>();
+    for (const { connection, from, to } of filterConnections(entries, interactionChannel.getHoveredNodeId(), batch)) {
+        const curve = canvasConnectionCurve(connection, from, to, script[from.id], script[to.id], batch[from.id], batch[to.id]);
+        if (curve && canvasCurveHitsSelection(curve, bounds)) hits.add(connection.id);
+    }
+    return hits;
+}
+
+type EdgePreview = { paths: Map<string, SVGPathElement>; tails: Map<string, (selected: boolean) => void>; ids: ReadonlySet<string> };
+const previews = new WeakMap<HTMLElement, EdgePreview>();
+
+function edgePreview(host: HTMLElement) {
+    let state = previews.get(host);
+    if (!state) {
+        state = { paths: new Map(), tails: new Map(), ids: new Set() };
+        previews.set(host, state);
+    }
+    return state;
+}
+
+function paintSelection(path: SVGPathElement, selected: boolean) {
+    path.style.stroke = selected ? "var(--workspace-accent)" : "";
+    path.style.strokeWidth = selected ? "2" : "";
+}
+
+// 边缘平移会让 SVG 路径在框选中途挂载或卸载。路径只负责显示当前视口的预览。
+export function registerCanvasConnectionPath(path: SVGPathElement | null) {
+    const host = path?.closest<HTMLElement>("[data-canvas-viewport]");
+    if (!host || !path) return;
+    const id = path.dataset.connectionId!;
+    const state = edgePreview(host);
+    state.paths.set(id, path);
+    if (state.ids.has(id)) paintSelection(path, true);
+    return () => {
+        if (state.paths.get(id) === path) state.paths.delete(id);
+        if (state.ids.has(id)) paintSelection(path, false);
+    };
+}
+
+// 表内终段单独绘制在节点上层。只通知命中变化的终段，平移中新挂载的终段立即同步。
+export function observeBatchConnectionTail(host: HTMLElement, id: string, notify: (selected: boolean) => void) {
+    const state = edgePreview(host);
+    state.tails.set(id, notify);
+    notify(state.ids.has(id));
+    return () => {
+        if (state.tails.get(id) === notify) state.tails.delete(id);
+    };
+}
+
+export function applyCanvasEdgeSelectionPreview(host: HTMLElement | null, next: ReadonlySet<string> | null) {
+    if (!host) return;
+    const state = next ? edgePreview(host) : previews.get(host);
+    if (!state) return;
+    for (const id of state.ids) {
+        if (next?.has(id)) continue;
+        const path = state.paths.get(id);
+        if (path) paintSelection(path, false);
+        state.tails.get(id)?.(false);
+    }
+    if (next) {
         for (const id of next) {
-            if (preview.has(id)) continue;
-            const path = paths.get(id);
-            if (!path) continue;
-            path.style.stroke = "var(--workspace-accent)";
-            path.style.strokeWidth = "2";
+            if (state.ids.has(id)) continue;
+            const path = state.paths.get(id);
+            if (path) paintSelection(path, true);
+            state.tails.get(id)?.(true);
         }
-        preview = next;
-    };
-    return {
-        update(rect: CanvasSpatialBounds | null) {
-            const hits = new Set<string>();
-            if (rect) {
-                for (const [id, path] of paths) {
-                    if (path.isConnected && canvasCurveHitsSelection(curves.get(path)!, rect)) hits.add(id);
-                }
-            }
-            const next = rect ? applyCanvasSelectionStrategy(initial, hits, strategy) : hits;
-            paint(next);
-            return next;
-        },
-        clear: () => paint(new Set()),
-    };
+    }
+    state.ids = next ?? new Set();
 }

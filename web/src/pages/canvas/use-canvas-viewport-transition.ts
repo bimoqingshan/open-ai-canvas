@@ -6,6 +6,8 @@ import type { ViewportTransform } from "@/types/canvas";
 export type CanvasViewportTransitionOptions = {
     /** 默认 220ms，供快捷键、双击等即时导航使用。 */
     duration?: number;
+    /** 自动取景允许用户在首帧前或动画途中直接接手。 */
+    interruptOnInput?: boolean;
     /** 自定义插值；缺省为位置与缩放同步的 ease-out。 */
     interpolate?: (from: ViewportTransform, to: ViewportTransform, progress: number) => ViewportTransform;
     /** 动画结束（未被打断）后回调。 */
@@ -13,12 +15,13 @@ export type CanvasViewportTransitionOptions = {
 };
 
 export function useCanvasViewportTransition(viewportRef: MutableRefObject<ViewportTransform>, onPreview: (viewport: ViewportTransform) => void, onCommit: (viewport: ViewportTransform) => void) {
-    const frameRef = useRef<number | null>(null);
+    const animationRef = useRef<{ frame: number; removeListeners?: () => void } | null>(null);
 
     const cancel = useCallback(() => {
-        if (frameRef.current === null) return;
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
+        if (animationRef.current === null) return;
+        cancelAnimationFrame(animationRef.current.frame);
+        animationRef.current.removeListeners?.();
+        animationRef.current = null;
     }, []);
 
     useEffect(() => cancel, [cancel]);
@@ -39,22 +42,42 @@ export function useCanvasViewportTransition(viewportRef: MutableRefObject<Viewpo
             const startedAt = performance.now();
             const duration = options.duration ?? 220;
             const interpolate = options.interpolate ?? interpolateViewport;
+            const animation: NonNullable<typeof animationRef.current> = { frame: 0 };
+            const stop = () => {
+                if (animationRef.current !== animation) return;
+                cancel();
+                onCommit(viewportRef.current);
+            };
+            if (options.interruptOnInput) {
+                window.addEventListener("pointerdown", stop, true);
+                window.addEventListener("keydown", stop, true);
+                window.addEventListener("wheel", stop, { capture: true, passive: true });
+                animation.removeListeners = () => {
+                    window.removeEventListener("pointerdown", stop, true);
+                    window.removeEventListener("keydown", stop, true);
+                    window.removeEventListener("wheel", stop, true);
+                };
+            }
             // 新导航指令会取消上一段动画，避免快捷键、滚轮和双击争夺视口。
             const step = (now: number) => {
                 const next = interpolate(from, target, (now - startedAt) / duration);
                 viewportRef.current = next;
                 onPreview(next);
                 if (now - startedAt >= duration) {
-                    frameRef.current = null;
+                    animation.removeListeners?.();
+                    animationRef.current = null;
                     viewportRef.current = target;
                     onPreview(target);
                     onCommit(target);
                     options.onComplete?.();
                     return;
                 }
-                frameRef.current = requestAnimationFrame(step);
+                animation.frame = requestAnimationFrame(step);
             };
-            frameRef.current = requestAnimationFrame(step);
+            animationRef.current = animation;
+            animation.frame = requestAnimationFrame(step);
+            // 关闭小地图或进入编辑时停在当前帧，不能中断随后由其他入口发起的导航。
+            return stop;
         },
         [cancel, onCommit, onPreview, viewportRef],
     );

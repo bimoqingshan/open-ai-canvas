@@ -11,6 +11,37 @@ import { modeLabels } from "./creation-types";
 import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 import { translate } from "@/i18n";
+import { AppModal } from "@/components/ui/product/app-modal";
+
+export type CreationInputChange = { mode: CreationMode; prompt?: string; openLibrary?: boolean };
+
+export function CreationInputChoice({ change, warnReferences, canAppend, onCancel, onApply }: { change: CreationInputChange; warnReferences: boolean; canAppend: boolean; onCancel: () => void; onApply: (choice: "append" | "replace") => void }) {
+    const { t } = useTranslation();
+    const mode = modeLabels[change.mode];
+    return (
+        <AppModal
+            open
+            centered
+            title={canAppend ? t("create.inputChange.usePrompt", { mode }) : t("create.inputChange.switchMode", { mode })}
+            onCancel={onCancel}
+            width={480}
+            footer={
+                <div className="flex flex-wrap justify-end gap-2">
+                    <Button type="text" onClick={onCancel}>
+                        {t("common.cancel")}
+                    </Button>
+                    {canAppend && <Button onClick={() => onApply("replace")}>{t("create.inputChange.replace")}</Button>}
+                    <Button type="primary" onClick={() => onApply(canAppend ? "append" : "replace")}>
+                        {canAppend ? t("create.inputChange.append") : t("common.confirm")}
+                    </Button>
+                </div>
+            }
+        >
+            {change.prompt && <p className="max-h-[36dvh] overflow-y-auto rounded-lg bg-foreground/5 p-3 text-sm leading-relaxed whitespace-pre-wrap break-words">{change.prompt}</p>}
+            {warnReferences && <p className="mt-3 text-sm text-foreground/75">{t("create.inputChange.referenceWarning", { mode })}</p>}
+        </AppModal>
+    );
+}
 
 export const creationEmptyBannerFrames = [
     {

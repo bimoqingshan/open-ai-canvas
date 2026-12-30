@@ -6,7 +6,7 @@ import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
-import { CANVAS_MIN_SCALE, CANVAS_MAX_SCALE } from "@/lib/canvas/canvas-viewport";
+import { CANVAS_MIN_SCALE, CANVAS_MAX_SCALE, clampCanvasScale } from "@/lib/canvas/canvas-viewport";
 import { canvasBottomRowLayout } from "@/lib/canvas/canvas-overlay-layout";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import "./canvas-bottom-toolbar.css";
@@ -171,7 +171,7 @@ export function CanvasZoomControls({
     }, [precisionOpen]);
 
     function commitScale(nextScale: number) {
-        const clampedScale = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, nextScale));
+        const clampedScale = clampCanvasScale(nextScale);
         updateScaleDisplay(clampedScale);
         onScaleChange(clampedScale);
     }

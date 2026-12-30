@@ -32,12 +32,6 @@ const PROMPT_FLOW_PATHS = [
     "M -80 520 H 220 L 262 478 H 410 L 454 520 H 620 L 662 560 H 820 L 866 520 H 1020 L 1068 478 H 1280",
 ] as const;
 
-function IsolatedHomeCreationComposer({ onStart }: { onStart: (draft: HomeCreationDraft) => void }) {
-    const [prompt, setPrompt] = useState("");
-    const promptRef = useRef<HTMLTextAreaElement>(null);
-    return <HomeCreationComposer prompt={prompt} onPromptChange={setPrompt} promptRef={promptRef} onStart={onStart} />;
-}
-
 export default function StudioHomePage() {
     const navigate = useNavigate();
     const { openAuth } = useAuthEntry();
@@ -120,13 +114,20 @@ export default function StudioHomePage() {
         return () => observer.disconnect();
     }, [communityWorksQuery.fetchNextPage, communityWorksQuery.hasNextPage, communityWorksQuery.isFetchNextPageError, communityWorksQuery.isFetchingNextPage]);
 
+    const startingCreation = useRef(false);
     const startCreation = useCallback(
-        (draft: HomeCreationDraft) => {
+        async (draft: HomeCreationDraft) => {
+            if (startingCreation.current) return;
             if (!useUserStore.getState().user) {
                 openAuth({ preferDialog: true });
                 return;
             }
-            navigate("/create", { state: queueHomeCreation(getActiveUserScope(), draft) });
+            startingCreation.current = true;
+            try {
+                await navigate("/create", { state: queueHomeCreation(getActiveUserScope(), draft) });
+            } finally {
+                startingCreation.current = false;
+            }
         },
         [navigate, openAuth],
     );
@@ -256,7 +257,7 @@ export default function StudioHomePage() {
                     </svg>
                     <p className="home-prompt-section__eyebrow">{t("create.home.capabilityLine")}</p>
                     <h2 id="home-prompt-title">{t("create.home.promptTitle")}</h2>
-                    <IsolatedHomeCreationComposer onStart={startCreation} />
+                    <HomeCreationComposer onStart={startCreation} />
                     <StudioFeaturedSkills />
                     {userId ? (
                         <Suspense fallback={null}>

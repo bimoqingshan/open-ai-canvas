@@ -105,6 +105,7 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
     const router = createMemoryRouter([
         { path: "/", element: <StudioHomePage /> },
         { path: "/create", element: <CreatePage /> },
+        { path: "/other", element: <div /> },
     ]);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const host = document.createElement("div");
@@ -142,10 +143,13 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
                 </StrictMode>,
             ),
         );
+        expect(host.querySelector<HTMLButtonElement>(".creation-submit")!.disabled).toBe(true);
+        await enterPrompt("画一个月球基地");
+        await act(async () => router.navigate("/other"));
+        await act(async () => router.navigate(-1));
         const editor = host.querySelector<HTMLTextAreaElement>(".creation-chat-mention-editor")!;
         const send = host.querySelector<HTMLButtonElement>(".creation-submit")!;
-        expect(send.disabled).toBe(true);
-        await enterPrompt("画一个月球基地");
+        expect(editor.value).toBe("画一个月球基地");
         expect(host.querySelector<HTMLButtonElement>(".creation-submit")?.disabled, `${editor.outerHTML}\n${send.outerHTML}`).toBe(false);
         await act(async () => send.click());
         expect(useAuthDialogStore.getState()).toMatchObject({ open: true, view: "login" });
@@ -173,8 +177,18 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
         await flushTraffic();
         expect(submissionActions()).toEqual(["creation_submit_text"]);
 
+        const composer = () => host.querySelector<HTMLTextAreaElement>(".creation-chat-mention-editor")!;
         await act(async () => router.navigate(-1));
+        expect(router.state.location.pathname).toBe("/");
+        expect(composer().value).toBe("");
+        await enterPrompt("首页未发送草稿");
         await act(async () => router.navigate(1));
+        await enterPrompt("当前会话未发送草稿");
+        await act(async () => router.navigate(-1));
+        expect(composer().value).toBe("首页未发送草稿");
+        await act(async () => router.navigate(1));
+        await waitFor(() => host.textContent?.includes("测试回复") === true);
+        expect(composer().value).toBe("当前会话未发送草稿");
         expect(router.state.location.pathname).toBe("/create");
         expect(requests).toHaveLength(1);
 

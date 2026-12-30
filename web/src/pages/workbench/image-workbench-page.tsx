@@ -27,7 +27,7 @@ import { prepareBackendGenerationTask } from "@/services/api/generation-task";
 import { quoteModel } from "@/services/api/logical-models";
 import { resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { cancelGenerationTask, createGenerationTask, queryGenerationTask, retryGenerationTask, type GenerationTask } from "@/services/api/task-center";
-import { capabilitySupportedModes, createWorkbenchTask, listWorkbenchTasks, listWorkbenchTools, resolveWorkbenchResourceURL, type WorkbenchKind, type WorkbenchPromptPreset, type WorkbenchReferenceSlot, type WorkbenchTool } from "@/services/api/workbench";
+import { createWorkbenchTask, listWorkbenchTasks, listWorkbenchTools, resolveWorkbenchResourceURL, type WorkbenchKind, type WorkbenchPromptPreset, type WorkbenchReferenceSlot, type WorkbenchTool } from "@/services/api/workbench";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelChannel, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -276,7 +276,7 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
             listWorkbenchTools(kind, signal, false)
                 .then((directory) => {
                     if (signal?.aborted) return;
-                    setTools(directory.tools.filter((item) => item.kind === kind && item.enabled !== false && (!capabilitySupportedModes(item).length || capabilitySupportedModes(item).includes(kind))).sort((a, b) => a.sortOrder - b.sortOrder));
+                    setTools(directory.tools);
                 })
                 .catch((error) => {
                     if (!signal?.aborted) setDirectoryError(errorMessage(error, "场景目录加载失败"));
@@ -841,6 +841,9 @@ export function WorkbenchPage({ kind }: { kind: WorkbenchKind }) {
         // 页内选择和任务恢复会先更新 tool 再改地址，这里只处理从外部链接切换过来的场景。
         if (!next || next.id === tool?.id) return;
         reassignReferences(next);
+        setUploadSlotKey(undefined);
+        setLibraryOpen(false);
+        setMobileTab("compose");
         setTool(next);
         switchToolPrompt(next, searchParams.get("preset"));
         // 只随地址和目录变化触发；tool 变化不能触发，否则任务恢复在改地址前会被旧地址拉回。

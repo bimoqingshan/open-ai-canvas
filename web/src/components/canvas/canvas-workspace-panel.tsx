@@ -62,7 +62,11 @@ export function CanvasWorkspacePanel({
     const history = activeTab === "history";
     const deferredQuery = useDeferredValue(query);
     const config = useEffectiveConfig();
-    const results = useMemo(() => (open && activeTab === "nodes" ? searchCanvasNodes(nodes, deferredQuery, nodes.length, config) : []), [open, activeTab, nodes, deferredQuery, config]);
+    const results = useMemo(() => {
+        if (!open || activeTab !== "nodes") return [];
+        // 通用搜索空关键词时只取最近 40 条，侧栏需要在全画布上筛选。
+        return deferredQuery.trim() ? searchCanvasNodes(nodes, deferredQuery, nodes.length, config) : nodes;
+    }, [open, activeTab, nodes, deferredQuery, config]);
     const toggleRef = useRef<HTMLButtonElement>(null);
     const closePanel = () => {
         onClose();

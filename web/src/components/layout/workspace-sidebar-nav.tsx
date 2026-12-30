@@ -28,7 +28,7 @@ import {
     FileText,
 } from "lucide-react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -203,7 +203,7 @@ function applyPublicNavigationMenu(groups: WorkspaceNavGroup[], configured: Navi
     };
 }
 
-function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onExpand: () => void; onCollapse: () => void }) {
+function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onExpand: (trigger: HTMLElement) => void; onCollapse: () => void }) {
     const appearance = useAppearanceStore((state) => state.appearance);
     const { t } = useTranslation();
     const user = useUserStore((state) => state.user);
@@ -247,7 +247,7 @@ function WorkspaceSwitcher({ collapsed, mobile, onNavigate, onExpand, onCollapse
                 aria-expanded={!collapsed}
                 aria-label={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
                 title={t(collapsed ? "shell.expandSidebarMenu" : "shell.collapseSidebar")}
-                onClick={collapsed ? onExpand : onCollapse}
+                onClick={collapsed ? (event) => onExpand(event.currentTarget) : onCollapse}
             >
                 <span className="app-workspace-brand-toggle-glyph" aria-hidden="true">
                     {collapsed ? <ChevronRight strokeWidth={1.8} /> : <ChevronLeft strokeWidth={1.8} />}
@@ -278,7 +278,7 @@ function NavItem({
     onLogout: () => void;
     onContact: () => void;
     onOpenCliMcp?: () => void;
-    onExpandSidebar?: () => void;
+    onExpandSidebar?: (trigger: HTMLElement) => void;
     mobile: boolean;
     level?: number;
     collapsed?: boolean;
@@ -357,7 +357,7 @@ function NavItem({
     );
     const activePill = isDirectActive ? <motion.span layoutId="workspace-nav-active-pill" className="app-workspace-nav-active-pill" aria-hidden transition={reducedMotion ? { duration: 0 } : aceternityMotion.spring.dock} /> : null;
 
-    const handleClick = () => {
+    const handleClick = (event: MouseEvent<HTMLElement>) => {
         if (item.action === "search") {
             onOpenSearch();
             return;
@@ -376,7 +376,7 @@ function NavItem({
         }
         if (hasChildren) {
             if (mobile) {
-                if (collapsed) onExpandSidebar?.();
+                if (collapsed) onExpandSidebar?.(event.currentTarget);
                 setIsOpen((open) => collapsed || !open);
             }
             return;
@@ -445,7 +445,7 @@ function NavItem({
                         aria-label={collapsed ? item.title : undefined}
                         onClick={handleClick}
                         aria-haspopup={!mobile && hasChildren ? "true" : undefined}
-                        aria-expanded={hasChildren ? isOpen : undefined}
+                        aria-expanded={hasChildren ? isOpen && !(mobile && collapsed) : undefined}
                     >
                         {activePill}
                         {rowContent}
@@ -474,7 +474,7 @@ function NavGroup({
     onOpenSearch: () => void;
     onLogout: () => void;
     onContact: () => void;
-    onExpandSidebar: () => void;
+    onExpandSidebar: (trigger: HTMLElement) => void;
     collapsed: boolean;
     mobile: boolean;
 }) {
@@ -486,30 +486,28 @@ function NavGroup({
         if (hasActive) setIsOpen(true);
     }, [hasActive]);
 
-    const content = (
-        <div className="flex flex-col gap-1">
-            {group.items.map((item) => (
-                <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} onExpandSidebar={onExpandSidebar} collapsed={collapsed} mobile={mobile} />
-            ))}
-        </div>
-    );
+    const showHeading = Boolean(group.heading && !collapsed);
+    const expandFromItem = (trigger: HTMLElement) => {
+        setIsOpen(true);
+        onExpandSidebar(trigger);
+    };
 
-    // 无标题分组（核心导航入口）常驻展示，不做折叠。
-    if (!group.heading || collapsed) {
-        return (
-            <div className="app-workspace-nav-group flex shrink-0 flex-col" data-nav-group-heading={group.heading || ""}>
-                {content}
-            </div>
-        );
-    }
-
+    // 展开侧栏时保持入口节点和子菜单状态，关闭后焦点可以回到同一个按钮。
     return (
-        <div className="app-workspace-nav-group flex shrink-0 flex-col" data-nav-group-heading={group.heading}>
-            <button type="button" onClick={() => setIsOpen((open) => !open)} aria-expanded={isOpen} className="app-workspace-nav-group-toggle select-none">
-                <span className="app-workspace-nav-group-label">{group.heading}</span>
-                <ChevronRight className={cn("size-3.5 shrink-0 text-foreground/35 transition-transform duration-200", isOpen && "rotate-90")} strokeWidth={2} />
-            </button>
-            {isOpen ? <div className="min-h-0">{content}</div> : null}
+        <div className="app-workspace-nav-group flex shrink-0 flex-col" data-nav-group-heading={group.heading || ""}>
+            {showHeading ? (
+                <button type="button" onClick={() => setIsOpen((open) => !open)} aria-expanded={isOpen} className="app-workspace-nav-group-toggle select-none">
+                    <span className="app-workspace-nav-group-label">{group.heading}</span>
+                    <ChevronRight className={cn("size-3.5 shrink-0 text-foreground/35 transition-transform duration-200", isOpen && "rotate-90")} strokeWidth={2} />
+                </button>
+            ) : null}
+            <div className="min-h-0" hidden={showHeading && !isOpen}>
+                <div className="flex flex-col gap-1">
+                    {group.items.map((item) => (
+                        <NavItem key={item.id} item={item} activeId={activeId} onSelect={onNavigate} onOpenSearch={onOpenSearch} onLogout={onLogout} onContact={onContact} onExpandSidebar={expandFromItem} collapsed={collapsed} mobile={mobile} />
+                    ))}
+                </div>
+            </div>
         </div>
     );
 }
@@ -530,7 +528,21 @@ function configuredNavigationActiveID(groups: WorkspaceNavGroup[], pathname: str
     return matches.sort((left, right) => (right.to?.length || 0) - (left.to?.length || 0))[0]?.id;
 }
 
-export function WorkspaceSidebarNav({ collapsed, mobile, onNavigate, onOpenSearch, onExpand, onCollapse }: { collapsed: boolean; mobile: boolean; onNavigate: () => void; onOpenSearch: () => void; onExpand: () => void; onCollapse: () => void }) {
+export function WorkspaceSidebarNav({
+    collapsed,
+    mobile,
+    onNavigate,
+    onOpenSearch,
+    onExpand,
+    onCollapse,
+}: {
+    collapsed: boolean;
+    mobile: boolean;
+    onNavigate: () => void;
+    onOpenSearch: () => void;
+    onExpand: (trigger: HTMLElement) => void;
+    onCollapse: () => void;
+}) {
     const { pathname } = useLocation();
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();

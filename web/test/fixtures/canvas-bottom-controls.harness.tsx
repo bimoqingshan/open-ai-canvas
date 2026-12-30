@@ -42,6 +42,10 @@ const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { CanvasZoomControls } = await import("../../src/components/canvas/canvas-zoom-controls");
 const { CanvasToolbar } = await import("../../src/components/canvas/canvas-toolbar");
+const { CanvasAppearanceControls } = await import("../../src/components/canvas/canvas-appearance-controls");
+const { useCanvasInteractionPreferences } = await import("../../src/components/canvas/use-canvas-interaction-preferences");
+const { getActiveUserScope, setActiveUserScope } = await import("../../src/lib/user-scope");
+const { canvasThemes } = await import("../../src/lib/canvas-theme");
 const { clearToolbarPrefs, defaultToolbarPrefs, persistToolbarPrefs } = await import("../../src/lib/canvas/tool-registry");
 afterAll(() => dom.happyDOM.abort());
 
@@ -133,6 +137,7 @@ function MainToolbarHarness({ onCommand = noop, selectedCount = 2, isProjectLink
         canRedo: true,
         appearance: { mode: "light" },
         backgroundMode: "dots",
+        interaction: useCanvasInteractionPreferences(getActiveUserScope()),
         showImageInfo: true,
         onAddImage: noop,
         onAddVideo: noop,
@@ -145,7 +150,7 @@ function MainToolbarHarness({ onCommand = noop, selectedCount = 2, isProjectLink
         onAddDrawing: noop,
         onAddExtensionNode: noop,
         onAddWorkflow: noop,
-        onOpenPrevis: noop,
+        onOpenPrevis: () => onCommand("previs"),
         onUndo: () => onCommand("undo"),
         onRedo: () => onCommand("redo"),
         onUpload: noop,
@@ -163,6 +168,72 @@ function MainToolbarHarness({ onCommand = noop, selectedCount = 2, isProjectLink
     };
     return <CanvasToolbar {...props} dockPlacement="bottom" />;
 }
+
+test("滚轮、点距与吸附跨画布记忆，切换账号时隔离", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const previousScope = getActiveUserScope();
+    function Controls() {
+        const interaction = useCanvasInteractionPreferences(getActiveUserScope());
+        return (
+            <>
+                <CanvasAppearanceControls
+                    appearance={{ mode: "light" }}
+                    backgroundMode="dots"
+                    colorTheme="light"
+                    theme={canvasThemes.light}
+                    interaction={interaction}
+                    onAppearanceChange={noop}
+                    onSaveAppearanceDefault={noop}
+                    onBackgroundModeChange={noop}
+                />
+                <CanvasZoomControls
+                    scale={1}
+                    onScaleChange={noop}
+                    onFitContent={noop}
+                    isMiniMapOpen={false}
+                    onToggleMiniMap={noop}
+                    onOpenShortcuts={noop}
+                    snapToGrid={interaction.snapToGrid}
+                    onSnapToGridChange={(snapToGrid) => interaction.update({ snapToGrid })}
+                />
+            </>
+        );
+    }
+    const option = (label: string) =>
+        Array.from(host.querySelectorAll("label"))
+            .find((element) => element.textContent === label)!
+            .querySelector("input")!;
+    const expectDefaults = () => {
+        expect(option("自动").checked).toBe(true);
+        expect(option("自适应").checked).toBe(true);
+        expect(host.querySelector('[aria-label="开启网格吸附"]')).not.toBeNull();
+    };
+    try {
+        setActiveUserScope("canvas-interaction-a");
+        await act(async () => root.render(<Controls key="one" />));
+        expectDefaults();
+        await act(async () => option("灵敏").click());
+        await act(async () => option("疏点").click());
+        await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="开启网格吸附"]')!.click());
+        await act(async () => root.render(<Controls key="two" />));
+        expect(option("灵敏").checked).toBe(true);
+        expect(option("疏点").checked).toBe(true);
+        expect(host.querySelector('[aria-label="关闭网格吸附"]')).not.toBeNull();
+        setActiveUserScope("canvas-interaction-b");
+        await act(async () => root.render(<Controls key="two" />));
+        expectDefaults();
+        await act(async () => option("标准").click());
+        setActiveUserScope("canvas-interaction-a");
+        await act(async () => root.render(<Controls key="two" />));
+        expect(option("灵敏").checked).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        setActiveUserScope(previousScope);
+    }
+});
 
 test("真实主工具条保留命令与模式切换", async () => {
     clearToolbarPrefs("main");
@@ -200,6 +271,58 @@ test("真实主工具条保留命令与模式切换", async () => {
         await act(async () => root.unmount());
         host.remove();
         clearToolbarPrefs("main");
+    }
+});
+
+test("添加菜单按名称或徽标搜索，支持键盘选取、中文输入与逐级退出", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const calls: string[] = [];
+    const key = (value: string, isComposing = false) =>
+        act(async () => {
+            document.activeElement!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, isComposing }));
+        });
+    try {
+        await act(async () => root.render(<MainToolbarHarness onCommand={(command) => calls.push(command)} />));
+        const add = host.querySelector<HTMLButtonElement>('[aria-label="添加节点"]')!;
+        await act(async () => add.click());
+        const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="搜索节点"]')!;
+        await act(async () => toggle.click());
+        const input = () => host.querySelector<HTMLInputElement>('input[type="search"]')!;
+        const type = (value: string) =>
+            act(async () => {
+                Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+                input().dispatchEvent(new dom.Event("input", { bubbles: true }));
+            });
+        expect(document.activeElement).toBe(input());
+        await type("不存在的节点");
+        expect(host.textContent).toContain("没有匹配的节点");
+        await key("Enter");
+        await type("引擎");
+        await key("Enter", true);
+        expect(calls).toEqual([]);
+        await key("ArrowDown");
+        expect(document.activeElement?.textContent).toContain("世界引擎");
+        await key("ArrowUp");
+        expect(document.activeElement).toBe(input());
+        await key("Escape");
+        expect(input().value).toBe("");
+        await key("Escape");
+        expect(document.activeElement).toBe(toggle);
+        expect(add.getAttribute("aria-expanded")).toBe("true");
+        await key("Escape");
+        expect(add.getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(add);
+        await act(async () => add.click());
+        await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="搜索节点"]')!.click());
+        await type(" 3d ");
+        await key("Enter");
+        expect(calls).toEqual(["previs"]);
+        expect(add.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
     }
 });
 
@@ -359,8 +482,15 @@ test("真实视图控制保留缩放、快速比例、连线、小地图及快�
         expect(scales.at(-1)).toBe(0.83);
         await typeZoom("300");
         await act(async () => field.blur());
-        expect(scales.at(-1)).toBe(2);
-        expect(field.value).toBe("200");
+        expect(scales.at(-1)).toBe(3);
+        expect(field.value).toBe("300");
+        await typeZoom("999");
+        await act(async () => field.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+        expect(scales.at(-1)).toBe(8);
+        expect(field.value).toBe("800");
+        const slider = host.querySelector<HTMLInputElement>('[aria-label="精确缩放画布"]')!;
+        expect(slider.max).toBe("800");
+        expect(slider.value).toBe("800");
         await typeZoom("0");
         await act(async () => field.blur());
         expect(scales.at(-1)).toBe(0.05);
@@ -369,7 +499,7 @@ test("真实视图控制保留缩放、快速比例、连线、小地图及快�
         expect(field.value).toBe("5");
         await typeZoom("74");
         await act(async () => document.body.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true })));
-        expect(scales).toEqual([0.5, 0.83, 2, 0.05, 0.74]);
+        expect(scales).toEqual([0.5, 0.83, 3, 8, 0.05, 0.74]);
         expect(precision.getAttribute("aria-expanded")).toBe("false");
         await click("精确缩放");
         await click("适应画布");

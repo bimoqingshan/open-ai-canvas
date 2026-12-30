@@ -60,7 +60,7 @@ const income: WalletHistoryEntry = {
     createdAt,
 };
 
-async function renderWallet(initialTab: "income" | "history" | "topup" = "history", loadProducts?: () => unknown[]) {
+async function renderWallet(initialTab: "income" | "history" | "topup" = "history", loadProducts?: () => unknown[], creditsEnabled = true) {
     const requests: WalletRequest[] = [];
     apiClient.defaults.adapter = async (request) => {
         const response = (data: unknown) => ({ status: 200, statusText: "OK", headers: {}, config: request, data: { code: 0, data } });
@@ -89,6 +89,8 @@ async function renderWallet(initialTab: "income" | "history" | "topup" = "histor
                 return response({ products: loadProducts?.() ?? [] });
             case "/payments/providers":
                 return response({ providers: [] });
+            case "/payments/orders":
+                return response({ orders: [], total: 0 });
             case "/payments/settings":
                 return response({ settings: { defaultCurrency: "CNY", usdCnyRate: "" } });
             case "/resources/storage-grants":
@@ -108,7 +110,7 @@ async function renderWallet(initialTab: "income" | "history" | "topup" = "histor
             <MemoryRouter>
                 <QueryClientProvider client={queryClient}>
                     <App>
-                        <WorkspaceWalletModal open initialTab={initialTab} onClose={() => {}} />
+                        <WorkspaceWalletModal open initialTab={initialTab} creditsEnabled={creditsEnabled} onClose={() => {}} />
                     </App>
                 </QueryClientProvider>
             </MemoryRouter>,
@@ -130,6 +132,47 @@ async function clickButton(label: string) {
     expect(button!.disabled).toBe(false);
     await act(async () => button!.click());
 }
+
+async function navigate(group: string, key: string, expectedIndex: number) {
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>(group + ' [role="tab"]')];
+    const current = tabs.find((tab) => tab.getAttribute("aria-selected") === "true")!;
+    await act(async () => {
+        current.focus();
+        current.dispatchEvent(new dom.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(tabs[expectedIndex]);
+    expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[expectedIndex]!]);
+    expect(tabs[expectedIndex]!.getAttribute("aria-selected")).toBe("true");
+}
+
+test("wallet keyboard navigation wraps within each tab list and skips the redeem dialog", async () => {
+    const modal = await renderWallet("topup", () => [{ id: "basic", name: "基础积分包", kind: "credits", enabled: true, canPurchase: true, creditsMicrocredits: 100_000_000, currency: "CNY", amountFen: 1000, saleStrategy: "unlimited" }]);
+    try {
+        await act(async () => modal.requests[0]!.reply([]));
+        await navigate(".wallet-topup-category-nav", "ArrowLeft", 1);
+        await navigate(".wallet-topup-category-nav", "ArrowRight", 0);
+        await navigate(".wallet-topup-nav", "ArrowRight", 1);
+        await navigate(".wallet-topup-nav", "ArrowRight", 2);
+        expect(document.querySelector('.wallet-topup-nav [aria-haspopup="dialog"]')?.getAttribute("aria-expanded")).toBe("false");
+        await navigate(".wallet-topup-nav", "End", 3);
+        await navigate(".wallet-topup-nav", "ArrowRight", 0);
+        await navigate(".wallet-topup-nav", "ArrowLeft", 3);
+        await navigate(".wallet-topup-nav", "Home", 0);
+    } finally {
+        await modal.close();
+    }
+});
+
+test("wallet only navigates visible tabs when credits are disabled", async () => {
+    const modal = await renderWallet("topup", undefined, false);
+    try {
+        await navigate(".wallet-topup-nav", "End", 1);
+        await navigate(".wallet-topup-nav", "ArrowRight", 0);
+        expect(modal.requests).toHaveLength(0);
+    } finally {
+        await modal.close();
+    }
+});
 
 test("topup configuration failure can be retried without reloading the wallet or ordering", async () => {
     let calls = 0;

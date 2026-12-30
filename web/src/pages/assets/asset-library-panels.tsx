@@ -51,7 +51,7 @@ export function AssetsBatchBar({
 }) {
     return (
         <div className="assets-batch-bar" role="toolbar" aria-label="批量操作">
-            <span className="assets-batch-count">
+            <span className="assets-batch-count" role="status">
                 已选择 <strong>{count}</strong> 个素材 · 点击卡片多选，Shift 连选
             </span>
             <div className="assets-batch-actions">

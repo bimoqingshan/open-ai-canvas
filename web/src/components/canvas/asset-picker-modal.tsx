@@ -46,6 +46,7 @@ export function AssetPickerModal({ open, multiple = true, onInsert, onClose }: P
         <AssetLibraryPickerModal
             remoteLibrary
             allowCharacters
+            allowOfficial
             acceptRemoteItems
             open={open}
             mediaKinds={["image", "video", "audio", "text"]}

@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import localforage from "localforage";
 import { Window } from "happy-dom";
 
@@ -71,7 +71,7 @@ afterAll(async () => {
     await dom.happyDOM.abort();
 });
 
-test("personal workspace honors inspirationMode after preferences hydrate", async () => {
+test.each(["站内恢复未发送的图文，换号清除草稿", "上传中拒绝覆盖，确认后才切换模式或改写草稿"])("灵感模式优先于迟到的偏好，%s", async (scenario) => {
     disk.clear();
     dom.localStorage.clear();
     setActiveUserScope("p0-11-mode-user");
@@ -100,9 +100,15 @@ test("personal workspace honors inspirationMode after preferences hydrate", asyn
         data: { code: 0, data: config.url === "/creation-conversations" ? { items: [], next: "" } : {}, msg: "" },
     });
 
-    const router = createMemoryRouter([{ path: "/create", element: <CreatePage /> }], {
-        initialEntries: [{ pathname: "/create", state: { inspirationMode: "image", inspirationPrompt: "赛博城市" } }],
-    });
+    const router = createMemoryRouter(
+        [
+            { path: "/create", element: <CreatePage /> },
+            { path: "/other", element: <div /> },
+        ],
+        {
+            initialEntries: [{ pathname: "/create", state: { inspirationMode: "image", inspirationPrompt: "赛博城市" } }],
+        },
+    );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const host = document.createElement("div");
     document.body.append(host);
@@ -130,6 +136,96 @@ test("personal workspace honors inspirationMode after preferences hydrate", asyn
         // Mode dropdown should still show image mode, not text mode.
         expect(host.textContent).toContain("图片");
         expect(host.querySelector("[data-mode='image'], .creation-mode-trigger")?.textContent || host.textContent).not.toContain("demo::text-model");
+        const pending = Promise.withResolvers<void>();
+        const upload = spyOn(await import("@/services/image-storage"), "uploadImage").mockImplementation(async () => {
+            await pending.promise;
+            return { url: "/draft.png", storageKey: "resource:draft", mimeType: "image/png", width: 20, height: 20, bytes: 3 };
+        });
+        const pick = async (index: number) => act(async () => host.querySelectorAll<HTMLButtonElement>(".creation-empty-suggest .suggest-card")[index].click());
+        const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+        const choose = async (label: string) => {
+            const button = Array.from(dialog()!.querySelectorAll("button")).find((item) => item.textContent?.replace(/\s/g, "") === label);
+            expect(button).toBeDefined();
+            await act(async () => button!.click());
+        };
+        const preview = () => host.querySelector(".creation-reference-card-preview")?.getAttribute("title");
+        try {
+            const file = new File(["png"], "draft.png", { type: "image/png" });
+            const drop = new dom.Event("drop", { bubbles: true, cancelable: true });
+            Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [file], items: [{ kind: "file", type: file.type, getAsFile: () => file }], getData: () => "" } });
+            await act(async () => textarea!.dispatchEvent(drop as unknown as Event));
+            if (scenario.startsWith("上传中")) {
+                expect(upload).toHaveBeenCalledTimes(1);
+                await pick(2);
+                expect(dialog()).toBeNull();
+                expect(textarea!.value).toBe("赛博城市");
+                expect(document.body.textContent).toContain("上传完成后");
+            }
+            await act(async () => pending.resolve());
+            for (let attempt = 0; !preview() && attempt < 30; attempt++) await act(async () => Bun.sleep(10));
+            expect(preview()).toBe("draft.png");
+        } finally {
+            pending.resolve();
+            upload.mockRestore();
+        }
+        const prompt = () => {
+            const editor = host.querySelector<HTMLElement>(".creation-chat-mention-editor");
+            return editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
+        };
+        if (scenario.startsWith("上传中")) {
+            const mode = () => host.querySelector(".creation-mode-dropdown-trigger")?.textContent;
+            await pick(2);
+            expect(dialog()?.textContent).toContain("帮我续写");
+            expect(dialog()?.textContent).toContain("不兼容");
+            await choose("取消");
+            expect(mode()).toContain("图片");
+            expect(prompt()).toBe("赛博城市");
+            expect(preview()).toBe("draft.png");
+            await pick(2);
+            await choose("追加");
+            expect(mode()).toContain("文本");
+            expect(prompt()).toContain("赛博城市\n\n帮我续写");
+            expect(preview()).toBe("draft.png");
+            await pick(1);
+            expect(dialog()?.textContent).toContain("切换到图片");
+            expect(dialog()?.textContent).not.toContain("追加");
+            await choose("取消");
+            expect(mode()).toContain("文本");
+            await pick(0);
+            await choose("替换");
+            expect(mode()).toContain("视频");
+            expect(prompt()).toStartWith("雨夜天台");
+            expect(preview()).toBeUndefined();
+            await pick(0);
+            expect(dialog()).toBeNull();
+            return;
+        }
+        await act(async () => router.navigate("/other"));
+        await act(async () => router.navigate("/create"));
+        await act(async () => Bun.sleep(30));
+        expect(prompt()).toBe("赛博城市");
+        expect(preview()).toBe("draft.png");
+        await act(async () => router.navigate("/other"));
+        await act(async () => router.navigate("/create", { state: { inspirationMode: "video", inspirationPrompt: "来自灵感大厅的新镜头" } }));
+        await act(async () => Bun.sleep(30));
+        expect(dialog()?.textContent).toContain("来自灵感大厅的新镜头");
+        expect(prompt()).toBe("赛博城市");
+        expect(preview()).toBe("draft.png");
+        await choose("取消");
+        expect(prompt()).toBe("赛博城市");
+        expect(preview()).toBe("draft.png");
+        await pick(2);
+        expect(dialog()).not.toBeNull();
+        for (const id of ["other-user", "p0-11-mode-user"]) {
+            await act(async () => {
+                setActiveUserScope(id);
+                useUserStore.setState({ user: { id, username: id, displayName: id, role: "user", status: "active" } });
+            });
+            await act(async () => Bun.sleep(20));
+            expect(prompt()).toBe("");
+            expect(preview()).toBeUndefined();
+            expect(dialog()).toBeNull();
+        }
     } finally {
         await act(async () => root.unmount());
         host.remove();

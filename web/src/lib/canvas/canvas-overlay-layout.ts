@@ -42,35 +42,52 @@ type SharedOverlayBoundsEntry = {
 
 const sharedOverlayBoundsObservers = new WeakMap<HTMLElement, SharedOverlayBoundsEntry>();
 
+function canvasChrome(container: HTMLElement) {
+    const root = container.closest("main") || container;
+    return {
+        root,
+        left: [...root.querySelectorAll<HTMLElement>(".canvas-workspace-shell, .canvas-project-sidebar")],
+        top: [...root.querySelectorAll<HTMLElement>(".canvas-topbar, [data-canvas-focus-bar]")],
+        bottom: [...root.querySelectorAll<HTMLElement>(".canvas-workspace-zoom-controls")],
+        toolbar: [...root.querySelectorAll<HTMLElement>(".canvas-main-toolbar .canvas-floating-dock")],
+    };
+}
+
+export function measureCanvasOverlayBounds(container: HTMLElement, chrome = canvasChrome(container)) {
+    const rect = container.getBoundingClientRect();
+    const visibleRects = (elements: HTMLElement[]) =>
+        elements.map((element) => element.getBoundingClientRect()).filter((item) => item.width > 0 && item.height > 0 && item.right > rect.left && item.left < rect.right && item.bottom > rect.top && item.top < rect.bottom);
+    const left = visibleRects(chrome.left);
+    const bottom = visibleRects(chrome.bottom);
+    // 左侧工具栏在窄屏下会改为底部横排，按实际布局预留空间。
+    for (const dock of visibleRects(chrome.toolbar)) {
+        if (dock.height > dock.width) left.push(dock);
+        else bottom.push(dock);
+    }
+    return canvasOverlayBounds(rect, {
+        left: Math.max(12, ...left.map((item) => item.right - rect.left + 12)),
+        top: Math.max(12, ...visibleRects(chrome.top).map((item) => item.bottom - rect.top + 12)),
+        bottom: Math.min(rect.height - 12, ...bottom.map((item) => item.top - rect.top - 12)),
+    });
+}
+
 /** Measure screen-space chrome only when its size changes, never on canvas pan frames. */
 export function observeCanvasOverlayBounds(container: HTMLElement, onChange: (bounds: CanvasOverlayBounds) => void) {
     let entry = sharedOverlayBoundsObservers.get(container);
     if (!entry) {
-        const root = container.closest("main") || container;
-        const left = [...root.querySelectorAll<HTMLElement>(".canvas-workspace-shell, .canvas-project-sidebar")];
-        const top = [...root.querySelectorAll<HTMLElement>(".canvas-topbar")];
-        const bottom = [...root.querySelectorAll<HTMLElement>(".canvas-floating-dock, .canvas-workspace-zoom-controls")];
+        const chrome = canvasChrome(container);
+        const { root, left, top, bottom, toolbar } = chrome;
         const listeners = new Set<(bounds: CanvasOverlayBounds) => void>();
-        const compute = (): CanvasOverlayBounds => {
-            const rect = container.getBoundingClientRect();
-            const visibleRects = (elements: HTMLElement[]) =>
-                elements.map((element) => element.getBoundingClientRect()).filter((item) => item.width > 0 && item.height > 0 && item.right > rect.left && item.left < rect.right && item.bottom > rect.top && item.top < rect.bottom);
-            return canvasOverlayBounds(rect, {
-                left: Math.max(12, ...visibleRects(left).map((item) => item.right - rect.left + 12)),
-                top: Math.max(12, ...visibleRects(top).map((item) => item.bottom - rect.top + 12)),
-                bottom: Math.min(rect.height - 12, ...visibleRects(bottom).map((item) => item.top - rect.top - 12)),
-            });
-        };
-        let latest = compute();
+        let latest = measureCanvasOverlayBounds(container, chrome);
         const notify = () => {
-            const next = compute();
+            const next = measureCanvasOverlayBounds(container, chrome);
             if (next.left === latest.left && next.top === latest.top && next.right === latest.right && next.bottom === latest.bottom) return;
             latest = next;
             entry!.latest = next;
             for (const listener of listeners) listener(next);
         };
         const resizeObserver = new ResizeObserver(notify);
-        for (const element of new Set([container, root, ...left, ...top, ...bottom])) resizeObserver.observe(element);
+        for (const element of new Set([container, root, ...left, ...top, ...bottom, ...toolbar])) resizeObserver.observe(element);
         const stateObserver = new MutationObserver(notify);
         stateObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
         window.addEventListener("resize", notify);
@@ -122,6 +139,8 @@ export function canvasToolbarLayoutLevel(availableWidth: number, measuredWidths:
     return measuredWidths[current] > availableWidth ? Math.min(2, current + 1) : current;
 }
 
+export const CANVAS_NODE_TOOLBAR_OFFSET = 30;
+
 export function canvasNodeToolbarAnchor(node: CanvasNodeData, viewport: ViewportTransform, bounds: CanvasOverlayBounds, toolbarWidth: number, dragOffset?: Position | null) {
     const scale = Math.max(viewport.k, 0.05);
     const nodeLeft = viewport.x + (node.position.x + (dragOffset?.x || 0)) * scale;
@@ -131,7 +150,7 @@ export function canvasNodeToolbarAnchor(node: CanvasNodeData, viewport: Viewport
     const center = nodeLeft + nodeWidth / 2;
     return {
         left: Math.min(Math.max(center, bounds.left + halfToolbar), Math.max(bounds.left + halfToolbar, bounds.right - halfToolbar)),
-        top: nodeTop - 30,
+        top: nodeTop - CANVAS_NODE_TOOLBAR_OFFSET,
     };
 }
 

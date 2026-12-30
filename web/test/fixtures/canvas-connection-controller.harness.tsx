@@ -58,8 +58,9 @@ async function mount() {
     let edges: CanvasConnection[] = [];
     let hit: Element | null = null;
     const commits: number[] = [];
+    const replacements: string[] = [];
     const originalHit = document.elementFromPoint;
-    document.elementFromPoint = () => hit;
+    document.elementFromPoint = (x, y) => (x === 900 && y === 500 ? null : hit);
     function Harness() {
         const [items, setNodes] = useState(nodes);
         const [connections, setConnections] = useState<CanvasConnection[]>([]);
@@ -72,6 +73,7 @@ async function mount() {
         edges = connections;
         controller = useCanvasConnectionController({
             projectId: "test",
+            containerRef,
             config: defaultConfig,
             defaultDrawingEngine: "excalidraw",
             nodesRef,
@@ -94,14 +96,26 @@ async function mount() {
             setContextMenu: noop,
             setDialogNodeId: noop,
             setDrawingNodeId: noop,
+            onReplaceReference: (target, old, source) => replacements.push([target, old.nodeId, source].join("/")),
         });
         return (
-            <div ref={containerRef}>
+            <div ref={containerRef} data-canvas-viewport>
                 <button onPointerDown={(event) => controller.handleConnectStart(event, "source", "source")}>start</button>
                 <button onPointerDown={(event) => controller.startBatchConnection(event, ["source"])}>batch</button>
+                <div data-canvas-world-layer />
+                <div data-canvas-no-zoom />
                 {items.map((node) => (
                     <div key={node.id} className="node-element" data-node-id={node.id}>
                         <span onPointerUp={(event) => controller.handleConnectDrop(event, node.id)}>{node.title}</span>
+                        <div className="ant-popover">
+                            <div data-reference-chip data-target-node-id={node.id} data-reference-node-id="other" />
+                        </div>
+                        <div role="menu" />
+                        <div className="ant-select-dropdown" />
+                        <div data-connection-create-menu />
+                        <div className="canvas-node-composer-references">
+                            <div data-reference-chip data-target-node-id={node.id} data-reference-node-id="other" />
+                        </div>
                     </div>
                 ))}
                 <CanvasConnectionDrafts
@@ -125,7 +139,8 @@ async function mount() {
             </App>,
         ),
     );
-    const event = (type: string, x: number, y: number) => new dom.PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y, button: 0 });
+    const event = (type: string, x: number, y: number, buttons = type === "pointerdown" || type === "pointermove" ? 1 : 0, pointerId = 1) =>
+        new dom.PointerEvent(type, { bubbles: true, pointerType: "mouse", pointerId, clientX: x, clientY: y, button: type === "pointermove" ? -1 : 0, buttons });
     const flush = (now: number) => {
         const pending = [...frames.values()];
         frames.clear();
@@ -134,17 +149,28 @@ async function mount() {
     return {
         host,
         commits,
+        replacements,
         tick: (now: number) => act(() => flush(now)),
         controller: () => controller,
         edges: () => edges,
         hit: (id: string | null) => {
             hit = id ? host.querySelector(`[data-node-id="${id}"] span`) : null;
         },
-        start: async (batch = false) => {
-            await act(async () => host.querySelectorAll("button")[batch ? 1 : 0].dispatchEvent(event("pointerdown", 100, 50)));
+        surface: (selector: string) => {
+            hit = host.querySelector(selector);
+            expect(hit, selector).not.toBeNull();
         },
-        drop: async (id: string) => {
-            await act(async () => host.querySelector(`[data-node-id="${id}"] span`)!.dispatchEvent(event("pointerup", 100, 50)));
+        lost: async (type = "lostpointercapture", outside = false, pointerId = 1, buttons = 0) => {
+            const target = outside ? document.body : host.querySelector("[data-canvas-viewport]")!;
+            await act(async () => target.dispatchEvent(event(type, buttons ? 400 : 900, buttons ? 100 : 500, buttons, pointerId)));
+        },
+        start: async (batch = false, button = 0) => {
+            await act(async () =>
+                host.querySelectorAll("button")[batch ? 1 : 0].dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, clientX: 100, clientY: 50, button, buttons: [1, 4, 2][button] })),
+            );
+        },
+        drop: async (id: string, button = 0) => {
+            await act(async () => host.querySelector(`[data-node-id="${id}"] span`)!.dispatchEvent(new dom.PointerEvent("pointerup", { bubbles: true, pointerId: 1, button, clientX: 100, clientY: 50 })));
         },
         pointer: async (type: string, x = 400, y = 100) => {
             await act(async () => {
@@ -162,6 +188,131 @@ async function mount() {
 }
 
 for (const batch of [false, true]) {
+    const mode = batch ? "批量" : "普通";
+    test(`${mode}连接点忽略中键和右键，松手不会快速新建或连线`, async () => {
+        const h = await mount();
+        try {
+            for (const button of [1, 2]) {
+                await h.start(batch, button);
+                expect(h.controller().connectingParams).toBeNull();
+                expect(h.controller().batchConnectionPreview).toBeNull();
+                await h.drop("front", button);
+                expect(h.controller().pendingConnectionCreate).toBeNull();
+                expect(h.edges()).toHaveLength(0);
+
+                // 主键启动后叠按其他键，最后抬起的是非主键时也不能误提交。
+                h.hit("front");
+                await h.start(batch);
+                expect(h.controller().isConnectionGestureActive()).toBe(true);
+                await h.drop("front", button);
+                expect(h.controller().isConnectionGestureActive()).toBe(false);
+                expect(h.controller().connectingParams).toBeNull();
+                expect(h.controller().batchConnectionPreview).toBeNull();
+                expect(h.controller().pendingConnectionCreate).toBeNull();
+                expect(h.edges()).toHaveLength(0);
+            }
+        } finally {
+            await h.dispose();
+        }
+    });
+    test(`${mode}拖线在画布底面吸到端口，线头预览贴住锚点，抬起按最终位置结算`, async () => {
+        const h = await mount();
+        try {
+            h.surface("[data-canvas-world-layer]");
+            await h.start(batch);
+            await h.pointer("pointermove", 255, 102);
+            expect(h.controller().getMouseWorld()).toEqual({ x: 300, y: 100 });
+            expect(h.host.querySelector("[data-canvas-connection-drafts] path")?.getAttribute("d")).toEndWith("300 100");
+            await h.pointer("pointerup", 240, 100);
+            expect(h.edges()).toHaveLength(0);
+            expect(h.controller().pendingConnectionCreate).not.toBeNull();
+            await act(async () => h.controller().cancelPendingConnectionCreate());
+            await h.start(batch);
+            await h.pointer("pointerup", 255, 102);
+            expect(h.edges().map((edge) => edge.toNodeId)).toEqual(["back"]);
+        } finally {
+            await h.dispose();
+        }
+    });
+
+    test(`${mode}拖线松在菜单、弹层与悬浮面板上不穿透，不替换参考，不开新建`, async () => {
+        const h = await mount();
+        try {
+            for (const selector of ["[role=menu]", ".ant-select-dropdown", "[data-connection-create-menu]", ".ant-popover [data-reference-chip]", "[data-canvas-no-zoom]"]) {
+                await h.start(batch);
+                h.surface(selector === "[data-canvas-no-zoom]" ? selector : `[data-node-id="front"] ${selector}`);
+                await h.pointer("pointermove", 265, 100);
+                expect(batch ? h.controller().batchConnectionPreview?.targetNodeId : h.controller().connectionTargetNodeId).toBeNull();
+                expect(h.controller().connectionReplaceHover).toBeNull();
+                await h.pointer("pointerup", 265, 100);
+                expect(h.edges()).toHaveLength(0);
+                expect(h.replacements).toEqual([]);
+                expect(h.controller().pendingConnectionCreate).toBeNull();
+                expect(h.controller().connectingParams).toBeNull();
+                expect(h.controller().batchConnectionPreview).toBeNull();
+            }
+        } finally {
+            await h.dispose();
+        }
+    });
+
+    for (const type of ["lostpointercapture", "pointermove"]) {
+        test(`${mode}拖线 ${type} 发现按键已松开时只提交最后一次有效位置，忽略其他指针和迟到的抬起`, async () => {
+            const h = await mount();
+            try {
+                await h.start(batch);
+                h.hit("front");
+                await h.pointer("pointermove");
+                await h.lost(type, false, 2);
+                await h.lost(type, false, 1, 1);
+                expect(h.edges()).toHaveLength(0);
+                await h.lost(type);
+                expect(h.edges().map((edge) => edge.toNodeId)).toEqual(["front"]);
+                expect(Boolean(h.host.querySelector("[data-canvas-connection-drafts]"))).toBe(false);
+                expect(frames.size).toBe(0);
+                h.hit("back");
+                await h.pointer("pointerup");
+                expect(h.edges()).toHaveLength(1);
+            } finally {
+                await h.dispose();
+            }
+        });
+    }
+
+    test(`${mode}拖线在画布外丢失捕获时清空草稿并停止边缘平移`, async () => {
+        const h = await mount();
+        try {
+            await h.start(batch);
+            h.hit("front");
+            await h.pointer("pointermove", 990, 100);
+            await h.lost("lostpointercapture", true);
+            expect(h.edges()).toHaveLength(0);
+            expect(Boolean(h.host.querySelector("[data-canvas-connection-drafts]"))).toBe(false);
+            expect(frames.size).toBe(0);
+        } finally {
+            await h.dispose();
+        }
+    });
+
+    test(`${mode}在按下点附近松在菜单上不触发快速新建，尚未移动就丢捕获时取消`, async () => {
+        const h = await mount();
+        try {
+            await h.start(batch);
+            h.surface("[role=menu]");
+            await h.pointer("pointerup", 102, 50);
+            expect(h.controller().pendingConnectionCreate).toBeNull();
+            await h.start(batch);
+            h.hit("front");
+            await h.lost();
+            expect(h.edges()).toHaveLength(0);
+            expect(h.controller().pendingConnectionCreate).toBeNull();
+            expect(h.controller().connectingParams).toBeNull();
+            expect(h.controller().batchConnectionPreview).toBeNull();
+        } finally {
+            await h.dispose();
+        }
+    });
+
     test(`${batch ? "批量" : "普通"}连线在边缘持续跟随，取消停下且不连线`, async () => {
         const h = await mount();
         try {
@@ -204,6 +355,39 @@ for (const batch of [false, true]) {
         }
     });
 }
+
+test("批量悬停模式中右键松在输入端不提交，主键仍能连接", async () => {
+    const h = await mount();
+    try {
+        await act(async () => h.controller().beginBatchConnectionMode(["source"]));
+        expect(h.controller().isConnectionGestureActive()).toBe(true);
+        await h.drop("front", 2);
+        expect(h.edges()).toHaveLength(0);
+        expect(h.controller().batchConnectionPreview?.sourceNodeIds).toEqual(["source"]);
+        await h.drop("front");
+        expect(h.controller().isConnectionGestureActive()).toBe(false);
+        expect(h.edges().map((edge) => edge.toNodeId)).toEqual(["front"]);
+    } finally {
+        await h.dispose();
+    }
+});
+
+test("提示词参考架仍支持直接替换，松开清除悬停标记", async () => {
+    const h = await mount();
+    try {
+        h.surface('[data-node-id="front"] .canvas-node-composer-references [data-reference-chip]');
+        await h.start();
+        await h.pointer("pointermove");
+        expect(h.controller().connectionReplaceHover?.targetNodeId).toBe("front");
+        await h.pointer("pointerup");
+        expect(h.replacements).toEqual(["front/other/source"]);
+        expect(h.edges()).toHaveLength(0);
+        expect(h.controller().connectionReplaceHover).toBeNull();
+        expect(h.host.querySelector("[data-connection-hover-replace]")).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
 
 test("端口接管释放事件时拖回自身清除草稿，下次仍可正常连线", async () => {
     const h = await mount();

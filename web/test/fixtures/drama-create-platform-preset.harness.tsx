@@ -80,6 +80,8 @@ const draft: DramaDraft = {
         models: { ...models, text: { logicalModelId: "saved-text" } },
         concurrency: 2,
         referenceLimit: 4,
+        strictCastReferences: true,
+        keyframeFirst: true,
     },
 };
 const recommendedPath = "/dramas/settings-presets/recommended";
@@ -204,6 +206,36 @@ test("新建显示推荐来源，报价后允许改审阅方式，后台重新�
     await click("开始制作第 1 集样片");
     expect(submitted).toHaveLength(1);
     expect(submitted[0]).toMatchObject({ settings: { ...recommended.settings, scriptSkill: null, mediaMode: "auto", reviewMode: "sample", models }, budgetMicrocredits: 10_000_000 });
+});
+
+test("首轮开工前可独立开启主角等待和关键帧先行，首帧费用单独提示", async () => {
+    await openPage();
+    const strict = host.querySelector<HTMLButtonElement>('button[aria-label="主角参考图失败时等待"]');
+    const keyframe = host.querySelector<HTMLButtonElement>('button[aria-label="关键帧先行"]');
+    expect(strict?.getAttribute("aria-checked")).toBe("false");
+    expect(keyframe?.getAttribute("aria-checked")).toBe("false");
+    const launch = host.querySelector(".drama-compose-launch")!;
+    expect(launch.textContent).not.toContain("首帧图费用");
+    await act(async () => strict!.click());
+    expect(keyframe?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => keyframe!.click());
+    expect(launch.textContent).toContain("预计积分未包含首帧图费用");
+    await click("先看样片");
+    await click("开始制作第 1 集样片");
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({ start: true, settings: { strictCastReferences: true, keyframeFirst: true }, budgetMicrocredits: 10_000_000 });
+});
+
+test("草稿恢复生成策略，关闭关键帧后保留主角等待并更新费用提示", async () => {
+    await openPage(true);
+    const strict = host.querySelector<HTMLButtonElement>('button[aria-label="主角参考图失败时等待"]');
+    const keyframe = host.querySelector<HTMLButtonElement>('button[aria-label="关键帧先行"]');
+    expect(strict?.getAttribute("aria-checked")).toBe("true");
+    expect(keyframe?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => keyframe!.click());
+    expect(host.querySelector(".drama-compose-launch")!.textContent).not.toContain("首帧图费用");
+    await click("保存为草稿");
+    expect(submitted[0]).toMatchObject({ start: false, settings: { strictCastReferences: true, keyframeFirst: false }, budgetMicrocredits: draft.budgetMicrocredits });
 });
 
 test("旧草稿的分镜、预算、单独模型和显式留空技能随提交保留", async () => {

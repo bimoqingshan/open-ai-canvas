@@ -40,8 +40,9 @@ import {
     type CanvasAppearance,
 } from "@/lib/canvas/canvas-appearance";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
-import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
+import { canvasGridSnapSize, observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { createCanvasInteractionChannel } from "@/lib/canvas/canvas-interaction-channel";
+import { queryCanvasConnectionHits } from "@/lib/canvas/canvas-connection-selection";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections, readCanvasHideNodeConnections } from "@/lib/canvas/canvas-connection-visibility";
 import { summarizeCanvasContext } from "@/lib/canvas/canvas-context-summary";
 import { refreshCanvasCharacterReferenceNodes } from "@/lib/canvas/canvas-character-reference";
@@ -68,6 +69,7 @@ import { CanvasNodeToolbar, CanvasNodeInfoModal } from "@/components/canvas/canv
 import { listVideoProcessingModels } from "@/lib/canvas/canvas-video-processing";
 import { CanvasFileDropOverlay } from "@/components/canvas/canvas-file-drop-overlay";
 import { CanvasViewport } from "@/components/canvas/canvas-viewport";
+import { useCanvasInteractionPreferences } from "@/components/canvas/use-canvas-interaction-preferences";
 import { CanvasCollaborationLayer } from "@/components/canvas/canvas-collaboration-layer";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
@@ -354,7 +356,8 @@ function CanvasViewportPage() {
     useEffect(() => {
         if (!hideNodeConnections) setHoveredNodeId(null);
     }, [hideNodeConnections, setHoveredNodeId]);
-    const [snapToGrid, setSnapToGrid] = useState(false);
+    const interaction = useCanvasInteractionPreferences(canvasStorageScope);
+    const { snapToGrid, dotSpacing, zoomProfile } = interaction;
     const [agentFollowCamera] = useState(readCanvasAgentCameraFollow);
     const [projectLoaded, setProjectLoaded] = useState(false);
     const hasBatchTablesOrHandles = useMemo(() => nodes.some((node) => Boolean(node.metadata?.batchTable)) || connections.some((connection) => Boolean(parseBatchCellHandle(connection.toHandleId))), [nodes, connections]);
@@ -823,6 +826,7 @@ function CanvasViewportPage() {
         dismissFitRegions,
         showRegion,
         fitCanvasSelection,
+        focusArrangedNodes,
         focusCanvasImageNode,
         focusCanvasNode,
         getCanvasCenter,
@@ -834,7 +838,8 @@ function CanvasViewportPage() {
         pulsePastedNodes,
         handleViewportChange,
         handleViewportPreviewChange,
-        previewViewport,
+        navigateFromMinimap,
+        cancelMinimapPreview,
         screenToCanvas,
         setZoomScale,
         zoomCanvasIn,
@@ -1212,6 +1217,8 @@ function CanvasViewportPage() {
         extractNodeMediaVersion,
     } = useCanvasNodeOperations({
         projectId,
+        canAutoArrange,
+        focusArrangedNodes,
         commitHistoryNow,
         defaultDrawingEngine,
         nodesRef,
@@ -1318,6 +1325,7 @@ function CanvasViewportPage() {
     const {
         cancelPendingConnectionCreate,
         closeConnectionCreateMenu,
+        isConnectionGestureActive,
         connectionTargetNodeId,
         connectionApproach,
         connectionReplaceHover,
@@ -1336,6 +1344,7 @@ function CanvasViewportPage() {
         pendingConnectionCreate,
     } = useCanvasConnectionController({
         projectId,
+        containerRef,
         config: effectiveConfig,
         defaultDrawingEngine,
         nodesRef,
@@ -1459,31 +1468,36 @@ function CanvasViewportPage() {
         syncPendingEdits();
     }, [resumeHistory, syncPendingEdits]);
 
-    const { cancelActiveGesture, cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } = useCanvasSelectionController({
-        containerRef,
-        edgePanViewport,
-        selectedConnectionIds,
-        setSelectedConnectionIds,
-        nodesRef,
-        viewportRef,
-        selectedNodeIdsRef,
-        historyPausedRef,
-        screenToCanvas,
-        setNodes,
-        setSelectedNodeIds,
-        setSelectedConnectionId,
-        cancelPendingConnectionCreate,
-        onCanvasSelectionStart: handleCanvasSelectionStart,
-        onNodeInteractionStart: handleNodeInteractionStart,
-        onNodeBringToFront: handleNodeBringToFront,
-        onNodeClick: handleSelectedNodeClick,
-        onNodeDragEnd: handleNodeDragEnd,
-        onDragGestureEnd: handleDragGestureEnd,
-        onBatchConnectionTarget: handleBatchConnectionTargetClick,
-        onLinkedFolderDrop: archiveNodesToLinkedFolder,
-        onDeselect: handleCanvasDeselect,
-        snapToGrid,
-    });
+    const { cancelActiveGesture, isSelectionGestureActive, cancelSelectionBox, deselectCanvas, dragPreview, frameDropTargetId, handleCanvasMouseDown, handleNodeMouseDown, isNodeDragging, nodeDraggingRef, selectionBoundsElementRef, selectionBox } =
+        useCanvasSelectionController({
+            containerRef,
+            edgePanViewport,
+            edgeSelection: {
+                selectedIds: selectedConnectionIds,
+                query: (bounds) => queryCanvasConnectionHits(bounds, { index: connectionIndex, nodeById, interactionChannel, filterConnections: filterSceneConnections }),
+                commit: setSelectedConnectionIds,
+            },
+            nodesRef,
+            viewportRef,
+            selectedNodeIdsRef,
+            historyPausedRef,
+            screenToCanvas,
+            setNodes,
+            setSelectedNodeIds,
+            setSelectedConnectionId,
+            cancelPendingConnectionCreate,
+            onCanvasSelectionStart: handleCanvasSelectionStart,
+            onNodeInteractionStart: handleNodeInteractionStart,
+            onNodeBringToFront: handleNodeBringToFront,
+            onNodeClick: handleSelectedNodeClick,
+            onNodeDragEnd: handleNodeDragEnd,
+            onDragGestureEnd: handleDragGestureEnd,
+            onBatchConnectionTarget: handleBatchConnectionTargetClick,
+            onLinkedFolderDrop: archiveNodesToLinkedFolder,
+            onDeselect: handleCanvasDeselect,
+            snapToGrid,
+            gridSize: canvasGridSnapSize(backgroundMode, dotSpacing),
+        });
 
     const {
         collapsingBatchIds,
@@ -1652,6 +1666,7 @@ function CanvasViewportPage() {
         contextMenuNode,
         cropNode,
         displayConnections,
+        connectionIndex,
         queryGesturePreview,
         frameChildrenById,
         layoutNodes,
@@ -1661,6 +1676,8 @@ function CanvasViewportPage() {
         allCanvasResourceReferences,
         mentionReferencesByNodeId,
         nodeById,
+        nodeRank,
+        priorityIds,
         nodeRenderLODById,
         nodeSpatialIndex,
         previewNode,
@@ -2086,8 +2103,11 @@ function CanvasViewportPage() {
         clearCanvasFiles();
     }, [clearCanvasFiles, deselectCanvas, message, nodesRef, projectId, setEmotionNodeId]);
 
-    // 资产视图和在线剪辑覆盖画布时，快捷键不能作用到看不见的节点上。
-    const canvasActive = projectLoaded && canvasView === "canvas" && !cutNode;
+    const fullscreenOpen = Boolean((previsNodeId && activePrevisScene) || cutNode);
+    const canvasActive = projectLoaded && canvasView === "canvas" && !fullscreenOpen;
+    function canAutoArrange() {
+        return canvasActive && !clearConfirmOpen && !cutNodeId && !previsNodeId && !annotationNodeId && !annotationEditNodeId && !cropNodeId && !regionEditNodeId && !referencePickSession && !isSelectionGestureActive() && !isConnectionGestureActive();
+    }
     const navigableNodes = useMemo(() => (renderHiddenNodeIds.size ? layoutNodes.filter((node) => !renderHiddenNodeIds.has(node.id)) : layoutNodes), [layoutNodes, renderHiddenNodeIds]);
     // 取景结束后，刚进入视口的图片会异步回写尺寸。保留分区入口，点击时再按当前布局取景。
     useEffect(dismissFitRegions, [projectId, nodes.length, size.width, size.height, canvasActive, isCanvasNodeMoving, dismissFitRegions]);
@@ -2100,6 +2120,7 @@ function CanvasViewportPage() {
         autoArrangeCanvasNodes,
         onFinishAutoArrange,
         cancelActiveGesture,
+        isNodeInteractionActive: () => isSelectionGestureActive() || isConnectionGestureActive(),
         nodesRef,
         selectedNodeIdsRef,
         selectedConnectionIds,
@@ -3300,11 +3321,13 @@ function CanvasViewportPage() {
     const renderViewport = useCallback<Parameters<typeof CanvasGestureRenderWindow>[0]["children"]>(
         (gestureNodes, visibleDisplayConnections) => (
             <CanvasViewport
-                interactive
+                interactive={!fullscreenOpen}
                 containerRef={containerRef}
                 viewport={viewport}
                 appearance={canvasAppearance}
                 backgroundMode={backgroundMode}
+                dotSpacing={dotSpacing}
+                zoomProfile={zoomProfile}
                 referencePicking={Boolean(referencePickTargetId)}
                 graphicsLayer={
                     <CanvasLeaferGraphicsLayer
@@ -3354,6 +3377,8 @@ function CanvasViewportPage() {
                             gestureNodes={gestureNodes}
                             immediateRenderNodeIds={immediateRenderNodeIds}
                             renderViewBounds={renderViewBounds}
+                            nodeRank={nodeRank}
+                            priorityIds={priorityIds}
                             nodeRenderLODById={nodeRenderLODById}
                             nodeStackOrder={nodeStackOrder}
                             frameChildrenById={frameChildrenById}
@@ -3418,6 +3443,9 @@ function CanvasViewportPage() {
             viewport,
             canvasAppearance,
             backgroundMode,
+            dotSpacing,
+            zoomProfile,
+            fullscreenOpen,
             referencePickTargetId,
             theme,
             interactionChannel,
@@ -3451,6 +3479,8 @@ function CanvasViewportPage() {
             candidateNodes,
             immediateRenderNodeIds,
             renderViewBounds,
+            nodeRank,
+            priorityIds,
             nodeRenderLODById,
             nodeStackOrder,
             frameChildrenById,
@@ -3692,14 +3722,14 @@ function CanvasViewportPage() {
     return (
         <CanvasNodeResizeMotionProvider key={projectId} nodes={candidateNodes}>
             <a
-                inert={Boolean(cutNode)}
+                inert={fullscreenOpen}
                 href="#canvas-main"
                 className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[var(--z-toast)] focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:shadow-lg"
             >
                 跳转到画布主内容
             </a>
             <main
-                inert={Boolean(cutNode)}
+                inert={fullscreenOpen}
                 id="canvas-main"
                 data-project-sidebar={!focusMode && drama.summary ? "" : undefined}
                 tabIndex={-1}
@@ -3753,7 +3783,7 @@ function CanvasViewportPage() {
                     </Suspense>
                 ) : null}
                 <CanvasOverlayLayerProvider>
-                    <div className="canvas-editor-shell relative flex min-w-0 flex-1" data-previs-open={previsNodeId && activePrevisScene ? "" : undefined}>
+                    <div className="canvas-editor-shell relative flex min-w-0 flex-1">
                         <section data-canvas-editor className="relative min-w-0 flex-1 flex flex-col min-h-0 overflow-clip">
                             {!focusMode ? (
                                 <CanvasTopBar
@@ -3892,6 +3922,7 @@ function CanvasViewportPage() {
                                             canRedo={historyState.canRedo}
                                             appearance={canvasAppearance}
                                             backgroundMode={backgroundMode}
+                                            interaction={interaction}
                                             showImageInfo={showImageInfo}
                                             onAddImage={stableToolbarHandlers.addImage}
                                             onAddVideo={stableToolbarHandlers.addVideo}
@@ -4138,7 +4169,19 @@ function CanvasViewportPage() {
                                 onDelete={stableToolbarHandlers.deleteNode}
                             />
 
-                            {isMiniMapOpen && !focusMode ? <Minimap nodes={layoutNodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} /> : null}
+                            {isMiniMapOpen && !focusMode && canvasActive ? (
+                                <Minimap
+                                    nodes={navigableNodes}
+                                    viewport={viewport}
+                                    viewportSize={size}
+                                    canvasContainerRef={containerRef}
+                                    locked={Boolean(annotationNodeId || annotationEditNodeId || cropNodeId || regionEditNodeId)}
+                                    onNavigate={navigateFromMinimap}
+                                    onCancelPreview={cancelMinimapPreview}
+                                    onViewportPreviewChange={edgePanViewport.preview}
+                                    onViewportChange={handleViewportChange}
+                                />
+                            ) : null}
 
                             {!focusMode ? (
                                 <CanvasOverlayLayerContainer
@@ -4158,7 +4201,7 @@ function CanvasViewportPage() {
                                         onAutoArrange={autoArrangeCanvasNodes}
                                         onFinishAutoArrange={onFinishAutoArrange}
                                         snapToGrid={snapToGrid}
-                                        onSnapToGridChange={setSnapToGrid}
+                                        onSnapToGridChange={(enabled) => interaction.update({ snapToGrid: enabled })}
                                         hideNodeConnections={hideNodeConnections}
                                         onHideNodeConnectionsChange={setHideNodeConnections}
                                         isMiniMapOpen={isMiniMapOpen}
@@ -4187,6 +4230,8 @@ function CanvasViewportPage() {
                             ) : null}
 
                             <CanvasProjectContextMenu
+                                containerRef={containerRef}
+                                viewportRef={viewportRef}
                                 menu={contextMenu}
                                 node={contextMenuNode}
                                 workspaceMode={workspaceMode}
@@ -4547,34 +4592,6 @@ function CanvasViewportPage() {
                                 </Suspense>
                             ) : null}
 
-                            {previsNodeId && activePrevisScene ? (
-                                <Suspense
-                                    fallback={
-                                        <div className="fixed inset-0 z-[var(--z-toast)] grid place-items-center px-5" style={{ background: theme.canvas.background, color: theme.node.text }}>
-                                            <WorkspaceState icon="loading" title="正在加载世界引擎" description="准备场景、镜头与空间控制。" />
-                                        </div>
-                                    }
-                                >
-                                    <CanvasPrevisWorkbench
-                                        open
-                                        canvasId={projectId}
-                                        scene={activePrevisScene}
-                                        imageNodes={nodes.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content || node.metadata?.storageKey))}
-                                        initialMode={dramaPrevisEntry?.nodeId === previsNodeId ? dramaPrevisEntry.mode : undefined}
-                                        onClose={() => {
-                                            setPrevisNodeId(null);
-                                            setDramaPrevisEntry(null);
-                                        }}
-                                        onChange={savePrevisScene}
-                                        onApply={applyPrevisOutput}
-                                        onAddToCanvas={addPrevisToCanvas}
-                                        onDeleteImageNode={(nodeId) => deleteNodes(new Set([nodeId]))}
-                                        onFlush={() => flushCanvasStorePersistence()}
-                                        onboardingScope={previsOnboardingScope}
-                                    />
-                                </Suspense>
-                            ) : null}
-
                             <CanvasProjectMediaDialogs
                                 cropNode={cropNode}
                                 annotationNode={annotationNode}
@@ -4702,7 +4719,27 @@ function CanvasViewportPage() {
                     </div>
                 </CanvasOverlayLayerProvider>
             </main>
-            {cutNode && (
+            {previsNodeId && activePrevisScene ? (
+                <CanvasFullscreenLayer title="世界引擎" description="准备场景、镜头与空间控制。">
+                    <CanvasPrevisWorkbench
+                        open
+                        canvasId={projectId}
+                        scene={activePrevisScene}
+                        imageNodes={nodes.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content || node.metadata?.storageKey))}
+                        initialMode={dramaPrevisEntry?.nodeId === previsNodeId ? dramaPrevisEntry.mode : undefined}
+                        onClose={() => {
+                            setPrevisNodeId(null);
+                            setDramaPrevisEntry(null);
+                        }}
+                        onChange={savePrevisScene}
+                        onApply={applyPrevisOutput}
+                        onAddToCanvas={addPrevisToCanvas}
+                        onDeleteImageNode={(nodeId) => deleteNodes(new Set([nodeId]))}
+                        onFlush={() => flushCanvasStorePersistence()}
+                        onboardingScope={previsOnboardingScope}
+                    />
+                </CanvasFullscreenLayer>
+            ) : cutNode ? (
                 <CanvasFullscreenLayer title="在线剪辑" description="正在读取画布素材和本机剪辑稿。">
                     <CanvasCutEditor
                         key={canvasCutKey(canvasStorageScope, projectId, cutNode.id)}
@@ -4722,7 +4759,7 @@ function CanvasViewportPage() {
                         }}
                     />
                 </CanvasFullscreenLayer>
-            )}
+            ) : null}
         </CanvasNodeResizeMotionProvider>
     );
 }

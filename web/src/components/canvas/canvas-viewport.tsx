@@ -2,11 +2,14 @@ import "@/styles/features/canvas-editor.css";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { resolveCanvasAppearance, resolveCanvasGridColor, type CanvasAppearance } from "@/lib/canvas/canvas-appearance";
+import { belongsToCanvas, hasVisibleCanvasOverlay, isCanvasControlTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import { resolveCanvasPointerIntent } from "@/lib/canvas/canvas-selection";
-import { isDiscreteCanvasWheel } from "@/lib/canvas/canvas-wheel";
-import { canvasWheelBelongsToViewport, canvasWheelIntentTarget, createCanvasWheelIntent, isCanvasPopupTarget } from "@/lib/canvas/canvas-wheel-intent";
+import { clampCanvasScale } from "@/lib/canvas/canvas-viewport";
+import { createCanvasViewportIdle } from "@/lib/canvas/canvas-viewport-idle";
+import { canvasWheelZoomFactor, isDiscreteCanvasWheel, type CanvasZoomProfile } from "@/lib/canvas/canvas-wheel";
+import { canvasMenuWheelBoundary, canvasWheelBelongsToViewport, canvasWheelIntentTarget, createCanvasWheelIntent, isCanvasPopupTarget, scrollCanvasMenuWheel } from "@/lib/canvas/canvas-wheel-intent";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
-import { applyCanvasLiveViewport, CANVAS_GRID_BLEED, canvasGridMetrics, setCanvasGestureActive, subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
+import { applyCanvasLiveViewport, CANVAS_GRID_BLEED, CANVAS_NAVIGATION_START_EVENT, canvasGridMetrics, canvasGridSnapSize, setCanvasGestureActive, subscribeCanvasViewportPreview, type CanvasDotSpacing } from "@/lib/canvas/canvas-live-viewport";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { ViewportTransform } from "@/types/canvas";
 
@@ -16,6 +19,8 @@ type CanvasViewportProps = {
     viewport: ViewportTransform;
     appearance?: CanvasAppearance;
     backgroundMode?: CanvasBackgroundMode;
+    dotSpacing?: CanvasDotSpacing;
+    zoomProfile?: CanvasZoomProfile;
     onViewportChange: (viewport: ViewportTransform) => void;
     onViewportPreviewChange?: (viewport: ViewportTransform) => void;
     onCanvasMouseDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -36,8 +41,6 @@ type CanvasViewportProps = {
 const CANVAS_WHEEL_IGNORE_SELECTOR = "input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-no-zoom],[data-canvas-wheel-scroll]";
 const CANVAS_POINTER_IGNORE_SELECTOR = "[data-canvas-no-zoom],[data-connection-create-menu]";
 const CANVAS_INTERNAL_DRAG_SELECTOR = "[data-canvas-batch-table]";
-const WHEEL_ZOOM_DELTA = 72;
-const TRACKPAD_PINCH_ZOOM_DELTA = 24;
 
 type TouchPoint = { x: number; y: number };
 
@@ -56,6 +59,8 @@ export const CanvasViewport = React.memo(function CanvasViewport({
     viewport,
     appearance,
     backgroundMode = "dots",
+    dotSpacing = "adaptive",
+    zoomProfile = "auto",
     onViewportChange,
     onViewportPreviewChange,
     onCanvasMouseDown,
@@ -90,7 +95,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
     const containerRectRef = useRef<DOMRect | null>(null);
     const frameRef = useRef<number | null>(null);
     const nextViewportRef = useRef<ViewportTransform | null>(null);
-    const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [idle] = useState(createCanvasViewportIdle);
     const lastPreviewNotifyRef = useRef(0);
     const interactingRef = useRef(false);
     const touchPointsRef = useRef(new Map<number, TouchPoint>());
@@ -112,9 +117,28 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         };
     }, [cancelLongPress]);
 
+    const cancelPending = useCallback(() => {
+        idle.cancel();
+        if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+        nextViewportRef.current = null;
+    }, [idle]);
+
+    const commitRef = useRef(onViewportChange);
+    useLayoutEffect(() => {
+        commitRef.current = onViewportChange;
+    }, [onViewportChange]);
+
     const syncViewport = useCallback(() => {
-        if (interactive) onViewportChange(viewportRef.current);
-    }, [interactive, onViewportChange]);
+        // 按下节点或触发快捷键可能早于最后一次绘制。先同步画面，再把视口交给下一次操作。
+        const next = viewportRef.current;
+        cancelPending();
+        interactingRef.current = false;
+        setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
+        if (!interactive) return;
+        applyCanvasLiveViewport(containerRef.current, next);
+        commitRef.current(next);
+    }, [cancelPending, containerRef, interactive]);
 
     const cancelActiveGestures = useCallback(() => {
         cancelLongPress();
@@ -122,23 +146,15 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         for (const id of [panState.current.pointerId, ...touchPointsRef.current.keys()]) {
             if (container?.hasPointerCapture(id)) container.releasePointerCapture(id);
         }
-        const needsSync = interactingRef.current || Boolean(syncTimerRef.current) || Boolean(nextViewportRef.current);
         panState.current.isPanning = false;
         panState.current.pointerId = -1;
         panState.current.button = -1;
         suppressNextContextMenuRef.current = false;
         pinchStateRef.current.active = false;
         touchPointsRef.current.clear();
-        interactingRef.current = false;
-        if (frameRef.current) cancelAnimationFrame(frameRef.current);
-        if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-        frameRef.current = null;
-        syncTimerRef.current = null;
-        nextViewportRef.current = null;
-        setCanvasGestureActive(container, "canvasViewportInteracting", false);
         setIsPanning(false);
         setIsSpacePressed(false);
-        if (needsSync) syncViewport();
+        if (interactingRef.current) syncViewport();
     }, [cancelLongPress, containerRef, syncViewport]);
 
     useLayoutEffect(() => {
@@ -156,21 +172,28 @@ export const CanvasViewport = React.memo(function CanvasViewport({
     useEffect(() => {
         const container = containerRef.current;
         if (!container) return;
-        return subscribeCanvasViewportPreview(container, (next) => {
+        const unsubscribe = subscribeCanvasViewportPreview(container, (next) => {
             viewportRef.current = next;
             scaleRef.current = next.k;
         });
-    }, [containerRef]);
+        const finishWheel = () => {
+            if (idle.active()) syncViewport();
+        };
+        container.addEventListener(CANVAS_NAVIGATION_START_EVENT, finishWheel);
+        return () => {
+            unsubscribe();
+            container.removeEventListener(CANVAS_NAVIGATION_START_EVENT, finishWheel);
+        };
+    }, [containerRef, idle, syncViewport]);
 
     useLayoutEffect(() => {
         const container = containerRef.current;
         return () => {
-            if (frameRef.current) cancelAnimationFrame(frameRef.current);
-            if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+            cancelPending();
             setCanvasGestureActive(container, "canvasViewportInteracting", false);
             setCanvasGestureActive(container, "canvasNodeDragging", false);
         };
-    }, [containerRef]);
+    }, [cancelPending, containerRef]);
 
     const scheduleViewportChange = useCallback(
         (next: ViewportTransform, commitAfterIdle = false) => {
@@ -180,7 +203,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             const container = containerRef.current;
             setCanvasGestureActive(container, "canvasViewportInteracting", true);
             nextViewportRef.current = next;
-            if (!frameRef.current)
+            if (frameRef.current === null)
                 frameRef.current = requestAnimationFrame((now) => {
                     frameRef.current = null;
                     const pending = nextViewportRef.current;
@@ -189,23 +212,20 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                     applyCanvasLiveViewport(containerRef.current, pending, notify);
                     if (notify) lastPreviewNotifyRef.current = now;
                 });
-            if (!commitAfterIdle) return;
-            if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-            syncTimerRef.current = setTimeout(() => {
-                interactingRef.current = false;
-                setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
-                syncViewport();
-                syncTimerRef.current = null;
-            }, 120);
+            if (commitAfterIdle && !panState.current.isPanning && !pinchStateRef.current.active) idle.schedule(() => frameRef.current !== null, syncViewport);
+            else idle.cancel();
         },
-        [containerRef, onViewportPreviewChange, syncViewport],
+        [containerRef, idle, onViewportPreviewChange, syncViewport],
     );
 
     useEffect(() => {
         if (!interactive) return;
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.code !== "Space") return;
-            if (event.target instanceof Element && event.target.closest("input,textarea,select,button,[contenteditable='true'],[data-canvas-fullscreen]")) return;
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || (event.code !== "Space" && !idle.active())) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (!belongsToCanvas(target, containerRef.current) || isCanvasControlTarget(target) || isCanvasPopupTarget(target) || hasVisibleCanvasOverlay(document)) return;
+            if (idle.active() && !["Meta", "Control", "Shift", "Alt"].includes(event.key)) syncViewport();
+            if (event.code !== "Space" || event.metaKey || event.ctrlKey || event.altKey) return;
             event.preventDefault();
             spacePressedRef.current = true;
             setIsSpacePressed(true);
@@ -231,20 +251,26 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             window.removeEventListener("keyup", handleKeyUp, true);
             window.removeEventListener("blur", handleBlur);
         };
-    }, [cancelActiveGestures, interactive]);
+    }, [cancelActiveGestures, containerRef, idle, interactive, syncViewport]);
 
     const handleWheel = useCallback(
         (event: WheelEvent) => {
             const container = containerRef.current;
             const target = event.target instanceof Element ? event.target : null;
-            if (!container || event.defaultPrevented || !canvasWheelBelongsToViewport(target, container)) return;
-            if (isCanvasPopupTarget(target)) return;
-
+            if (!container || event.defaultPrevented) return;
+            const isPinchZoom = event.ctrlKey || event.metaKey;
             const deltaX = wheelDeltaToPixels(event.deltaX, event.deltaMode);
             const deltaY = wheelDeltaToPixels(event.deltaY, event.deltaMode);
+            const menu = isPinchZoom && canvasMenuWheelBoundary(target, container);
+            if (menu) {
+                event.preventDefault();
+                scrollCanvasMenuWheel(menu, target, deltaX, deltaY);
+                return;
+            }
+            if (!canvasWheelBelongsToViewport(target, container) || isCanvasPopupTarget(target)) return;
+
             const absX = Math.abs(deltaX);
             const absY = Math.abs(deltaY);
-            const isPinchZoom = event.ctrlKey || event.metaKey;
             const intentTarget = canvasWheelIntentTarget(target);
             const forceCanvas = isPinchZoom || event.shiftKey || absX > absY;
             const wheelOwner = wheelIntentRef.current.resolve(intentTarget, event, performance.now(), forceCanvas);
@@ -255,7 +281,6 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                 return;
             }
 
-            // Modifier wheel/pinch is canvas zoom only inside this canvas or its prompt panel.
             event.preventDefault();
             interactingRef.current = true;
             const current = viewportRef.current;
@@ -279,9 +304,8 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             if (!rect) return;
             const mouseX = event.clientX - rect.left;
             const mouseY = event.clientY - rect.top;
-            const zoomDelta = isPinchZoom && !looksLikeMouseWheel ? TRACKPAD_PINCH_ZOOM_DELTA : WHEEL_ZOOM_DELTA;
-            const factor = Math.pow(1.1, -deltaY / zoomDelta);
-            const newScale = clampScale(current.k * factor);
+            const factor = canvasWheelZoomFactor(deltaY, zoomProfile, isPinchZoom && !looksLikeMouseWheel);
+            const newScale = clampCanvasScale(current.k * factor);
             const worldX = (mouseX - current.x) / current.k;
             const worldY = (mouseY - current.y) / current.k;
 
@@ -294,14 +318,17 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                 true,
             );
         },
-        [containerRef, scheduleViewportChange],
+        [containerRef, scheduleViewportChange, zoomProfile],
     );
 
     const handlePointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
-        if (!interactive || event.pointerType !== "touch") return;
-        cancelLongPress();
+        if (!interactive) return;
         const target = canvasPointerTarget(event);
-        if (!target || target.closest("input,textarea,select,button,a[href],[contenteditable='true']")) return;
+        if (!target) return;
+        if (idle.active()) syncViewport();
+        if (event.pointerType !== "touch") return;
+        cancelLongPress();
+        if (target.closest("input,textarea,select,button,a[href],[contenteditable='true']")) return;
         touchPointsRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (touchPointsRef.current.size < 2) return;
         const [[firstId, first], [secondId, second]] = Array.from(touchPointsRef.current.entries());
@@ -420,7 +447,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                     const centerX = (first.x + second.x) / 2 - rect.left;
                     const centerY = (first.y + second.y) / 2 - rect.top;
                     const distance = Math.max(Math.hypot(second.x - first.x, second.y - first.y), 1);
-                    const scale = clampScale(pinch.initialScale * (distance / pinch.initialDistance));
+                    const scale = clampCanvasScale(pinch.initialScale * (distance / pinch.initialDistance));
                     scheduleViewportChange({
                         x: centerX - pinch.worldX * scale,
                         y: centerY - pinch.worldY * scale,
@@ -456,9 +483,6 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                 panState.current.isPanning = false;
                 panState.current.pointerId = -1;
                 panState.current.button = -1;
-                interactingRef.current = false;
-                if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-                setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
                 syncViewport();
                 setIsPanning(false);
                 return;
@@ -477,11 +501,9 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             panState.current.isPanning = false;
             panState.current.pointerId = -1;
             panState.current.button = -1;
-            interactingRef.current = false;
-            if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-            setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
             // Edge 等浏览器可能先派发 contextmenu；单击不能提交视口并关闭刚打开的菜单。
-            if (hasMoved) syncViewport();
+            if (hasMoved || nextViewportRef.current) syncViewport();
+            else interactingRef.current = false;
             setIsPanning(false);
         };
 
@@ -532,6 +554,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         <div
             ref={containerRef}
             data-canvas-viewport
+            tabIndex={interactive ? -1 : undefined}
             data-canvas-reference-mode={referencePicking || undefined}
             data-popover-anchor-container
             data-canvas-pan-state={isSpacePressed || !boxSelectEnabled ? "grab" : undefined}
@@ -597,7 +620,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
                 onDrop?.(event);
             }}
         >
-            <CanvasGrid appearance={appearance} mode={backgroundMode} viewport={viewport} />
+            <CanvasGrid appearance={appearance} mode={backgroundMode} viewport={viewport} dotSpacing={dotSpacing} />
             {graphicsLayer}
             <div data-canvas-world-layer data-popover-anchor-container className="canvas-world-layer absolute origin-top-left" style={{ transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0)` }}>
                 <div data-canvas-world-raster-layer data-popover-anchor-container className="canvas-world-raster-layer absolute origin-top-left">
@@ -622,21 +645,21 @@ function isCanvasInternalDragEvent(event: React.DragEvent<HTMLDivElement>) {
     return Boolean(target?.closest(CANVAS_INTERNAL_DRAG_SELECTOR));
 }
 
-const CANVAS_GRID_BASE: Record<Exclude<CanvasBackgroundMode, "blank">, number> = { dots: 24, lines: 32 };
-
-export function CanvasGrid({ appearance, mode, viewport }: { appearance?: CanvasAppearance; mode: CanvasBackgroundMode; viewport: ViewportTransform }) {
+export function CanvasGrid({ appearance, mode, viewport, dotSpacing }: { appearance?: CanvasAppearance; mode: CanvasBackgroundMode; viewport: ViewportTransform; dotSpacing?: CanvasDotSpacing }) {
     const colorTheme = useActiveTheme();
     const gridColor = resolveCanvasGridColor(appearance, colorTheme, mode);
     if (mode === "blank") return null;
-    const base = CANVAS_GRID_BASE[mode];
+    const base = mode === "lines" ? 32 : canvasGridSnapSize(mode, dotSpacing);
+    const spacingMode = mode === "dots" ? dotSpacing : undefined;
     const backgroundImage = mode === "dots" ? `radial-gradient(circle, ${gridColor} 1px, transparent 1.4px)` : `linear-gradient(${gridColor} 1px, transparent 1px), linear-gradient(90deg, ${gridColor} 1px, transparent 1px)`;
     // 首帧和提交后的位置由 render 给出；交互期由 applyCanvasLiveViewport 直接写 transform，不触发 React。
-    const { spacing, offsetX, offsetY } = canvasGridMetrics(viewport, base);
+    const { spacing, offsetX, offsetY } = canvasGridMetrics(viewport, base, spacingMode === "sparse");
 
     return (
         <div
             data-canvas-grid-layer
             data-canvas-grid-base={base}
+            data-canvas-grid-spacing={spacingMode}
             aria-hidden
             className="pointer-events-none absolute"
             style={{
@@ -657,8 +680,4 @@ function wheelDeltaToPixels(delta: number, deltaMode: number) {
     if (deltaMode === 1) return delta * 16;
     if (deltaMode === 2) return delta * 720;
     return delta;
-}
-
-function clampScale(scale: number) {
-    return Math.min(Math.max(scale, 0.05), 2);
 }

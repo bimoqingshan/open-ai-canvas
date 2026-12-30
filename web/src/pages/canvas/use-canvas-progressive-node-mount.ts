@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
+import { canDeferMediaControls, type CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { canvasRenderPolicy } from "@/lib/canvas/canvas-render-motion";
 import { canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -93,6 +94,61 @@ export function useCanvasProgressiveNodeMount(candidateNodes: CanvasNodeData[], 
         };
     }, [candidateNodes, immediateNodeIds, view, liveViewportRef]);
     return useMemo(() => candidateNodes.filter((node) => immediateNodeIds.has(node.id) || mountedNodeIds.has(node.id)), [candidateNodes, immediateNodeIds, mountedNodeIds]);
+}
+
+type DetailLevels = ReadonlyMap<string, CanvasNodeRenderLOD>;
+
+// 只延后已有预览的媒体控件。新节点、任务状态和正在操作的内容立即展示。
+export function useCanvasProgressiveDetail(nodes: readonly CanvasNodeData[], target: DetailLevels, priority: ReadonlySet<string>, view: CanvasSpatialBounds, containerRef: RefObject<HTMLDivElement | null>, selecting: boolean) {
+    const previous = useRef(target);
+    const queue = useMemo(() => {
+        if (previous.current === target) return null;
+        const cx = (view.left + view.right) / 2;
+        const cy = (view.top + view.bottom) / 2;
+        const items: { id: string; distance: number }[] = [];
+        for (const node of nodes) {
+            if (target.get(node.id) !== "full" || priority.has(node.id)) continue;
+            if (previous.current.get(node.id) !== "preview" || !canDeferMediaControls(node)) continue;
+            const dx = node.position.x + node.width / 2 - cx;
+            const dy = node.position.y + node.height / 2 - cy;
+            items.push({ id: node.id, distance: dx * dx + dy * dy });
+        }
+        return items.length <= 8 ? null : items.sort((a, b) => a.distance - b.distance);
+    }, [nodes, priority, target, view]);
+    const [progress, setProgress] = useState<{ queue: typeof queue; count: number } | null>(null);
+    const count = queue && progress?.queue === queue ? progress.count : 0;
+    const result = useMemo(() => {
+        if (!queue || count >= queue.length) return target;
+        const next = new Map(target);
+        for (let i = count; i < queue.length; i++) next.set(queue[i].id, "preview");
+        return next;
+    }, [queue, target, count]);
+    useLayoutEffect(() => {
+        previous.current = result;
+    }, [result]);
+
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container || selecting || !queue || count >= queue.length) return;
+        let frame = 0;
+        const stop = observeCanvasGestureActive(
+            container.ownerDocument,
+            (active) => {
+                cancelAnimationFrame(frame);
+                if (active) return;
+                frame = requestAnimationFrame(() => {
+                    if (!container.isConnected) return;
+                    setProgress({ queue, count: count + canvasRenderPolicy(container).batch });
+                });
+            },
+            container,
+        );
+        return () => {
+            stop();
+            cancelAnimationFrame(frame);
+        };
+    }, [containerRef, queue, count, selecting]);
+    return result;
 }
 
 function distanceToBounds(node: CanvasSpatialBounds, bounds: CanvasSpatialBounds) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ensureMediaNodeMinimumSize, fitVideoNodeToSource } from "../src/lib/canvas/canvas-node-size";
+import { resetInterruptedGeneration } from "../src/lib/canvas/canvas-project-generation";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
 function videoNode(overrides: Partial<CanvasNodeData> = {}, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
@@ -17,6 +18,15 @@ function videoNode(overrides: Partial<CanvasNodeData> = {}, metadata: CanvasNode
 }
 
 describe("canvas video node sizing", () => {
+    test("重新打开画布保留竖屏分镜、自由拉伸和锁定视频的尺寸及位置，包括空占位框", () => {
+        for (const flag of ["manualSize", "freeResize", "locked"] as const) {
+            const portrait = videoNode({ width: 270, height: 480, position: { x: 91, y: -20 } }, { [flag]: true, naturalWidth: 1080, naturalHeight: 1920 });
+            const placeholder = videoNode({ ...portrait, title: "Video", metadata: { [flag]: true, size: "16:9" } });
+            expect(resetInterruptedGeneration([portrait])).toEqual([portrait]);
+            expect(resetInterruptedGeneration([placeholder])).toEqual([{ ...placeholder, title: "视频" }]);
+        }
+    });
+
     test("turns a default 16:9 box into a portrait box for a 9:16 video", () => {
         const fitted = fitVideoNodeToSource(videoNode(), 432, 768);
         expect(fitted.width).toBeLessThan(fitted.height);

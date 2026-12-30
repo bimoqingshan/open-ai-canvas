@@ -1,6 +1,6 @@
 import { AnimatePresence } from "motion/react";
 import { createPortal } from "react-dom";
-import { useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import {
     ArrowLeft,
     AtSign,
@@ -38,13 +38,14 @@ import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { canvasNodeAssetCategory } from "@/lib/canvas/canvas-node-asset";
 import { isCanvasFolderNode } from "@/lib/canvas/canvas-frame";
+import { subscribeCanvasGraphicsViewportPreview } from "@/lib/canvas/canvas-live-viewport";
 import { currentMediaVersion, hasMediaVersionHistory, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { resolveAddNodeMenuCommands, type AddNodeMenuContext } from "@/lib/canvas/tool-registry";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
-import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position, type ViewportTransform } from "@/types/canvas";
 import "./canvas-context-menu.css";
 
 type CanvasAssetCategory = NonNullable<NonNullable<CanvasNodeData["metadata"]>["assetCategory"]>;
@@ -52,6 +53,8 @@ type CanvasAssetCategory = NonNullable<NonNullable<CanvasNodeData["metadata"]>["
 const assetCategoryOptions: Array<{ value: CanvasAssetCategory; label: string }> = ASSET_ASSIGNABLE_CATEGORY_OPTIONS;
 
 type CanvasNodeContextMenuProps = {
+    containerRef: RefObject<HTMLDivElement | null>;
+    viewportRef: RefObject<ViewportTransform>;
     menu: ContextMenuState;
     node?: CanvasNodeData | null;
     workspaceMode?: CanvasWorkspaceMode;
@@ -102,6 +105,8 @@ type CanvasNodeContextMenuProps = {
 };
 
 export function CanvasNodeContextMenu({
+    containerRef,
+    viewportRef,
     menu,
     node,
     workspaceMode = "professional",
@@ -148,10 +153,58 @@ export function CanvasNodeContextMenu({
     onCreateDramaFromStoryboard,
 }: CanvasNodeContextMenuProps) {
     const theme = canvasThemes[useActiveTheme()];
-    const [addOpen, setAddOpen] = useState(false);
-    const [categoryOpen, setCategoryOpen] = useState(false);
-    const [frameColorOpen, setFrameColorOpen] = useState(false);
-    const [submenuAnchor, setSubmenuAnchor] = useState<{ left: number; top: number } | null>(null);
+    const [panel, setPanel] = useState<"main" | "add" | "category" | "color">("main");
+    const direct = menu.type === "canvas" && Boolean(menu.createOpen);
+    const addOpen = direct || panel === "add";
+    const categoryOpen = panel === "category";
+    const frameColorOpen = panel === "color";
+    const { rootRef, addRef } = useCanvasContextPosition(containerRef, viewportRef, menu, addOpen);
+    const restoreTrigger = useRef(false);
+    useLayoutEffect(() => {
+        setPanel("main");
+    }, [menu]);
+    useLayoutEffect(() => {
+        const root = addOpen ? addRef.current : rootRef.current;
+        if (!root) return;
+        const trigger = restoreTrigger.current ? root.querySelector<HTMLElement>("[aria-haspopup='menu']") : null;
+        restoreTrigger.current = false;
+        const primary = panel === "add" ? root.querySelector<HTMLElement>('[role="group"][id] button:not(:disabled)') : null;
+        (trigger ?? primary ?? root.querySelector<HTMLElement>("button:not(:disabled)"))?.focus({ preventScroll: true });
+    }, [panel, menu, addOpen, rootRef, addRef]);
+    const back = useCallback(() => {
+        if (panel !== "main") {
+            restoreTrigger.current = true;
+            setPanel("main");
+        } else {
+            onClose();
+            containerRef.current?.focus({ preventScroll: true });
+        }
+    }, [containerRef, onClose, panel]);
+    const handleMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const target = event.target as HTMLElement;
+        if (target.matches("input,textarea") && event.key !== "Tab") return;
+        if (event.key === "Escape" || (event.key === "ArrowLeft" && panel !== "main")) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) back();
+            return;
+        }
+        if (event.key === "ArrowRight" && target.matches("[aria-haspopup='menu']")) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) target.click();
+            return;
+        }
+        if (!["ArrowUp", "ArrowDown", "Home", "End", "Tab"].includes(event.key)) return;
+        const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled)")];
+        if (!items.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 1;
+        const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (items.indexOf(target) + items.length + direction) % items.length;
+        items[index].focus();
+    };
 
     useEffect(() => {
         const close = (event: PointerEvent) => {
@@ -159,12 +212,12 @@ export function CanvasNodeContextMenu({
             if (target instanceof Element && target.closest(".ant-popover")) return;
             onClose();
         };
+        // 点击菜单内留白或滚动条后焦点可能回到页面。编辑框和其他弹层仍自行处理 Escape。
         const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key !== "Escape") return;
-            if (categoryOpen || frameColorOpen) {
-                setCategoryOpen(false);
-                setFrameColorOpen(false);
-            } else onClose();
+            if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+            if (event.target !== document.body && event.target !== containerRef.current && event.target !== window && event.target !== document) return;
+            event.preventDefault();
+            back();
         };
         window.addEventListener("pointerdown", close);
         window.addEventListener("keydown", closeOnEscape);
@@ -172,14 +225,7 @@ export function CanvasNodeContextMenu({
             window.removeEventListener("pointerdown", close);
             window.removeEventListener("keydown", closeOnEscape);
         };
-    }, [categoryOpen, frameColorOpen, onClose]);
-
-    useEffect(() => {
-        setAddOpen(menu.type === "canvas" && Boolean(menu.createOpen));
-        setCategoryOpen(false);
-        setFrameColorOpen(false);
-        setSubmenuAnchor(null);
-    }, [menu]);
+    }, [back, containerRef, onClose]);
 
     const runAction = (action: () => void) => {
         action();
@@ -209,7 +255,6 @@ export function CanvasNodeContextMenu({
     const versionMenuButton = onOpenVersions ? (
         <MenuButton icon={<History />} label="版本历史" badge={versionCount > 1 ? String(versionCount) : undefined} detail={versionDetail} disabled={!canOpenVersions} onClick={() => runAction(onOpenVersions)} />
     ) : null;
-    const position = getContextMenuPosition(menu);
     const skippedDownloadCount = Math.max(0, selectedCount - downloadableSelectionCount);
     const downloadSelectionButton = hasMultiSelection ? (
         <MenuButton
@@ -225,6 +270,10 @@ export function CanvasNodeContextMenu({
         <>
             {!(menu.type === "canvas" && menu.createOpen) ? (
                 <SpotlightSurface
+                    ref={rootRef}
+                    role="menu"
+                    aria-label={categoryOpen ? "设置资产分类" : frameColorOpen ? "设置背板颜色" : menu.type === "canvas" ? "画布操作" : menu.type === "node" ? "节点操作" : "连接操作"}
+                    onKeyDown={handleMenuKey}
                     spotlightColor={theme.toolbar.itemHover}
                     data-canvas-context-menu
                     initial={{ opacity: 0 }}
@@ -233,8 +282,6 @@ export function CanvasNodeContextMenu({
                     className="canvas-context-panel aceternity-floating-panel fixed z-[var(--z-popover)] flex w-[224px] origin-top-left flex-col overflow-hidden rounded-[var(--r-lg)] border p-2 backdrop-blur-2xl backdrop-saturate-150"
                     style={
                         {
-                            left: position.left,
-                            "--canvas-context-anchor-y": `${position.top}px`,
                             background: theme.spatial.elevated,
                             borderColor: theme.toolbar.border,
                             color: theme.node.text,
@@ -248,13 +295,15 @@ export function CanvasNodeContextMenu({
                     <div className="thin-scrollbar flex min-h-0 flex-col gap-1.5 overflow-y-auto overscroll-contain [&>*]:shrink-0">
                         {menu.type === "node" && isFrame && frameColorOpen ? (
                             <>
-                                <MenuHeader title="设置背板颜色" description={node?.title} onBack={() => setFrameColorOpen(false)} />
+                                <MenuHeader title="设置背板颜色" description={node?.title} onBack={back} />
                                 <MenuSection label="颜色" />
                                 <div className="grid grid-cols-4 gap-2 px-2 pb-2">
                                     {FRAME_COLOR_OPTIONS.map((option) => (
                                         <button
                                             key={option.value}
                                             type="button"
+                                            role="menuitemradio"
+                                            aria-checked={node?.metadata?.frame?.color === option.value}
                                             className="grid size-8 place-items-center rounded-full border transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
                                             style={{ background: option.swatch, borderColor: theme.toolbar.border, color: "white", outlineColor: theme.frame.activeStroke }}
                                             aria-label={option.label}
@@ -269,7 +318,7 @@ export function CanvasNodeContextMenu({
                             </>
                         ) : menu.type === "node" && isMedia && categoryOpen ? (
                             <>
-                                <MenuHeader title="设置资产分类" description={node?.title || nodeTypeLabel(node)} onBack={() => setCategoryOpen(false)} />
+                                <MenuHeader title="设置资产分类" description={node?.title || nodeTypeLabel(node)} onBack={back} />
                                 <MenuSection label="项目用途" />
                                 {assetCategoryOptions.map((option) => (
                                     <MenuButton
@@ -290,16 +339,7 @@ export function CanvasNodeContextMenu({
                                         <MenuDivider />
                                     </>
                                 ) : null}
-                                <MenuButton
-                                    icon={<Plus className="size-4" />}
-                                    label="添加节点"
-                                    expanded={addOpen}
-                                    onClick={(event) => {
-                                        const bounds = event.currentTarget.getBoundingClientRect();
-                                        setSubmenuAnchor({ left: bounds.right, top: bounds.top + bounds.height / 2 });
-                                        setAddOpen((value) => !value);
-                                    }}
-                                />
+                                <MenuButton icon={<Plus className="size-4" />} label="添加节点" expanded={addOpen} onClick={() => (addOpen ? back() : setPanel("add"))} />
                                 <MenuButton icon={<Upload className="size-4" />} label="上传到这里" onClick={() => runAction(onUpload)} />
                                 {!isProjectLinked ? <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={() => runAction(onOpenAssets)} /> : null}
                                 <MenuDivider />
@@ -339,7 +379,7 @@ export function CanvasNodeContextMenu({
                                         <MenuButton icon={<Maximize2 />} label="进入全景预览" disabled={!canOpenPreview} onClick={() => runAction(onViewMedia)} />
                                         {onAdoptToDrama ? <MenuButton icon={<CircleCheckBig />} label="采用到短剧" detail={isImage ? "设为设定参考图" : "设为剧情段视频"} disabled={!hasNodeContent} onClick={() => runAction(onAdoptToDrama)} /> : null}
                                         {versionMenuButton}
-                                        <MenuButton icon={<Tags />} label="设置资产分类" chevron onClick={() => setCategoryOpen(true)} />
+                                        <MenuButton icon={<Tags />} label="设置资产分类" chevron onClick={() => setPanel("category")} />
                                         {isImage ? <MenuButton icon={<CloudUpload />} label="上传到方舟素材库" onClick={() => runAction(onUploadToArkPrivateAsset)} /> : null}
                                         <MenuDivider />
                                         <MenuSection label="节点" />
@@ -362,7 +402,7 @@ export function CanvasNodeContextMenu({
                                                     label={node?.metadata?.frame?.collapsed ? `展开${isFolder ? "文件夹" : "背板"}` : `折叠${isFolder ? "文件夹" : "背板"}`}
                                                     onClick={() => runAction(onToggleFrame)}
                                                 />
-                                                {!isFolder ? <MenuButton icon={<PanelTop />} label="设置背板颜色" chevron onClick={() => setFrameColorOpen(true)} /> : null}
+                                                {!isFolder ? <MenuButton icon={<PanelTop />} label="设置背板颜色" chevron onClick={() => setPanel("color")} /> : null}
                                             </>
                                         ) : (
                                             <MenuButton icon={<FolderPlus />} label="保存到我的素材" disabled={!canSaveAsset} onClick={() => runAction(onSaveAsset)} />
@@ -396,7 +436,8 @@ export function CanvasNodeContextMenu({
             <AnimatePresence>
                 {menu.type === "canvas" && addOpen ? (
                     <AddNodeContextMenu
-                        parentPosition={menu.createOpen ? { left: menu.x, top: menu.y } : (submenuAnchor ?? position)}
+                        panelRef={addRef}
+                        onKeyDown={handleMenuKey}
                         direct={Boolean(menu.createOpen)}
                         workspaceMode={workspaceMode}
                         isProjectLinked={isProjectLinked}
@@ -417,7 +458,8 @@ export function CanvasNodeContextMenu({
 }
 
 function AddNodeContextMenu({
-    parentPosition,
+    panelRef,
+    onKeyDown,
     direct,
     workspaceMode,
     isProjectLinked,
@@ -430,7 +472,8 @@ function AddNodeContextMenu({
     onOpenProjectCharacters,
     onOpenPoseLibrary,
 }: {
-    parentPosition: { left: number; top: number };
+    panelRef: RefObject<HTMLDivElement | null>;
+    onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
     direct: boolean;
     workspaceMode: CanvasWorkspaceMode;
     isProjectLinked: boolean;
@@ -446,7 +489,6 @@ function AddNodeContextMenu({
     const theme = canvasThemes[useActiveTheme()];
     const installations = usePluginStore((state) => state.installations);
     const pluginStates = usePluginStore((state) => state.pluginStates);
-    const left = direct ? getDirectCreateMenuLeft(parentPosition.left) : getSubmenuLeft(parentPosition.left);
     const createContext: AddNodeMenuContext = {
         workspaceMode,
         isProjectLinked,
@@ -481,6 +523,10 @@ function AddNodeContextMenu({
 
     return (
         <SpotlightSurface
+            ref={panelRef}
+            onKeyDown={onKeyDown}
+            role="group"
+            aria-label="添加节点"
             spotlightColor={theme.toolbar.itemHover}
             data-canvas-context-menu={direct ? "" : undefined}
             initial={{ opacity: 0 }}
@@ -489,11 +535,11 @@ function AddNodeContextMenu({
             transition={{ duration: aceternityMotion.duration.instant, ease: aceternityMotion.easing.enter }}
             className="canvas-context-panel canvas-create-context-panel aceternity-floating-panel fixed z-[var(--z-popover)] flex w-[260px] max-w-[calc(100vw-24px)] origin-top flex-col overflow-hidden rounded-[var(--r-lg)] border p-2 backdrop-blur-2xl backdrop-saturate-150"
             contentClassName="thin-scrollbar relative z-[1] min-h-0 overflow-y-auto overscroll-contain"
-            style={{ left, "--canvas-context-anchor-y": `${parentPosition.top}px`, background: theme.spatial.elevated, borderColor: theme.toolbar.border, color: theme.node.text } as CSSProperties}
+            style={{ background: theme.spatial.elevated, borderColor: theme.toolbar.border, color: theme.node.text }}
             onContextMenu={(event) => event.preventDefault()}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            <CanvasCreateMenu commands={commands} />
+            <CanvasCreateMenu commands={commands} autoFocus={direct} />
         </SpotlightSurface>
     );
 }
@@ -503,7 +549,7 @@ function MenuHeader({ title, description, onBack }: { title: string; description
     return (
         <div className="mb-1 flex items-center gap-1.5 px-2 pb-1.5 pt-1.5">
             {onBack ? (
-                <button type="button" onClick={onBack} className="grid size-6 shrink-0 place-items-center rounded-[var(--r-md)] outline-none transition-colors hover:bg-[var(--menu-hover)] focus-visible:ring-2" aria-label="返回媒体操作">
+                <button type="button" role="menuitem" onClick={onBack} className="grid size-6 shrink-0 place-items-center rounded-[var(--r-md)] outline-none transition-colors hover:bg-[var(--menu-hover)] focus-visible:ring-2" aria-label="返回媒体操作">
                     <ArrowLeft className="size-3.5" />
                 </button>
             ) : null}
@@ -574,6 +620,8 @@ function MenuButton({
             className={`canvas-menu-item group flex w-full items-center gap-2.5 rounded-[var(--r-md)] px-2.5 text-left outline-none enabled:hover:bg-[var(--menu-item-hover)] focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-40 ${detail ? "min-h-11 py-1.5" : "h-9"}`}
             style={{ color, background: active ? theme.toolbar.activeBg : undefined, "--menu-item-hover": danger ? `${theme.accent.danger}1a` : "var(--menu-hover)" } as CSSProperties}
             disabled={disabled}
+            role="menuitem"
+            aria-haspopup={expanded !== undefined || chevron ? "menu" : undefined}
             aria-expanded={expanded}
             onClick={onClick}
         >
@@ -612,25 +660,71 @@ function MenuDivider() {
     return <div role="separator" className="mx-2 my-1 h-px" style={{ background: theme.toolbar.border, opacity: 0.7 }} />;
 }
 
-function getContextMenuPosition(menu: ContextMenuState) {
-    if (typeof window === "undefined") return { left: menu.x, top: menu.y };
-    const width = 224;
-    return {
-        left: clamp(menu.x, 12, Math.max(12, window.innerWidth - width - 12)),
-        top: menu.y,
-    };
+function useCanvasContextPosition(containerRef: RefObject<HTMLDivElement | null>, viewportRef: RefObject<ViewportTransform>, menu: ContextMenuState, addOpen: boolean) {
+    const rootRef = useRef<HTMLDivElement>(null);
+    const addRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const root = rootRef.current;
+        const add = addOpen ? addRef.current : null;
+        const trigger = root?.querySelector<HTMLElement>("[aria-expanded='true']");
+        let rect: DOMRect;
+        let triggerOffset = 0;
+        let rootHeight = 0;
+        // 只在菜单打开、布局或菜单内部滚动时测量。手势帧仅投影保存的世界坐标。
+        const update = (view: ViewportTransform) => {
+            const point = menu.type === "canvas" ? { x: rect.left + view.x + menu.position.x * view.k, y: rect.top + view.y + menu.position.y * view.k } : menu;
+            const parentPosition = { left: root ? clamp(point.x, 12, Math.max(12, window.innerWidth - CONTEXT_WIDTH - 12)) : point.x, top: point.y };
+            if (root) {
+                root.style.left = `${parentPosition.left}px`;
+                root.style.setProperty("--canvas-context-anchor-y", `${parentPosition.top}px`);
+            }
+            if (!add) return;
+            const left = root ? getSubmenuLeft(parentPosition.left) : getDirectCreateMenuLeft(parentPosition.left);
+            add.style.left = `${left}px`;
+            const anchorY = root ? `calc(clamp(var(--canvas-context-top-inset), ${point.y}px, calc(100dvh - ${rootHeight}px - var(--space-3))) + ${triggerOffset}px)` : `${point.y}px`;
+            add.style.setProperty("--canvas-context-anchor-y", anchorY);
+        };
+        const measure = () => {
+            rect = container.getBoundingClientRect();
+            if (root && trigger) {
+                const parent = root.getBoundingClientRect();
+                const item = trigger.getBoundingClientRect();
+                rootHeight = parent.height;
+                triggerOffset = item.top + item.height / 2 - parent.top;
+            }
+            update(viewportRef.current);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(container);
+        if (root) observer.observe(root);
+        if (trigger) root?.addEventListener("scroll", measure, true);
+        window.addEventListener("resize", measure);
+        const stop = menu.type === "canvas" ? subscribeCanvasGraphicsViewportPreview(container, update) : null;
+        return () => {
+            stop?.();
+            observer.disconnect();
+            root?.removeEventListener("scroll", measure, true);
+            window.removeEventListener("resize", measure);
+        };
+    }, [containerRef, viewportRef, menu, addOpen]);
+    return { rootRef, addRef };
 }
+
+const CONTEXT_WIDTH = 224;
+const CREATE_WIDTH = 260;
 
 function getDirectCreateMenuLeft(pointerX: number) {
-    const menuWidth = 260;
-    if (typeof window === "undefined") return pointerX + 12;
-    return clamp(pointerX + 12, 12, Math.max(12, window.innerWidth - menuWidth - 12));
+    return clamp(pointerX + 12, 12, Math.max(12, window.innerWidth - CREATE_WIDTH - 12));
 }
 
-function getSubmenuLeft(anchorRight: number) {
-    const submenuWidth = 260;
-    if (typeof window === "undefined") return anchorRight + 8;
-    return anchorRight + 8 + submenuWidth <= window.innerWidth - 12 ? anchorRight + 8 : Math.max(12, anchorRight - submenuWidth - 8);
+function getSubmenuLeft(parentLeft: number) {
+    const right = parentLeft + CONTEXT_WIDTH + 8;
+    const rightSpace = window.innerWidth - 12 - right;
+    const leftSpace = parentLeft - 8 - 12;
+    return rightSpace >= CREATE_WIDTH || rightSpace >= leftSpace ? Math.max(12, Math.min(right, window.innerWidth - 12 - CREATE_WIDTH)) : Math.max(12, parentLeft - CREATE_WIDTH - 8);
 }
 
 function clamp(value: number, min: number, max: number) {

@@ -82,6 +82,10 @@
 }
 
 /* ---- 状态栏与筛选 ---- */
+.task-center-page > div {
+    container: task-center / inline-size;
+}
+
 .task-center-statusbar {
     display: flex;
     flex-wrap: wrap;
@@ -89,6 +93,20 @@
     justify-content: space-between;
     gap: var(--space-3);
     margin: var(--space-4) 0 var(--space-3);
+}
+
+.task-center-status-track {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+}
+
+.app-product-workspace .task-center-status-track .task-center-status-filter.app-segmented {
+    flex: none;
+    max-width: none;
 }
 
 .task-center-status-filter .app-segmented-count[data-tone="failed"] {
@@ -101,6 +119,8 @@
 
 .task-center-view-controls {
     display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
     align-items: center;
     gap: var(--space-3);
 }
@@ -266,12 +286,20 @@
     color: var(--user-border-strong);
 }
 
+.task-center-row-model {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .task-center-row-canvas {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     min-width: 0;
-    max-width: 280px;
+    max-width: min(100%, 280px);
 }
 
 .task-center-row-canvas svg {
@@ -345,6 +373,10 @@
     border-radius: inherit;
     background: var(--status-loading);
     transition: transform 0.4s ease;
+}
+
+.task-center-row-summary {
+    display: contents;
 }
 
 .task-center-row-time {
@@ -1291,12 +1323,31 @@
     outline-offset: -2px;
 }
 
-/* ---- 窄屏 ---- */
-@media (max-width: 760px) {
+/* 按工作区可用宽度换行，侧栏展开时也保留时间和扣费信息。 */
+@container task-center (max-width: 820px) {
+    .task-center-page .collection-toolbar-controls {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        flex-basis: 100%;
+    }
+
+    .task-center-page .collection-toolbar .task-center-search {
+        grid-column: 1 / -1;
+    }
+
+    .task-center-page .collection-toolbar .task-center-search,
+    .task-center-page .collection-toolbar .task-center-filter {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+
+@container task-center (max-width: 760px) {
     .task-center-row,
     .task-center-list[data-billing] .task-center-row {
         grid-template-columns: 56px minmax(0, 1fr) auto;
-        gap: var(--space-3);
+        gap: var(--space-2) var(--space-3);
         padding: var(--space-3);
     }
 
@@ -1305,9 +1356,30 @@
         height: 42px;
     }
 
-    .task-center-row-time,
+    .task-center-row-summary {
+        grid-column: 2 / -1;
+        grid-row: 2;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2) var(--space-4);
+        min-width: 0;
+    }
+
     .task-center-row-billing {
-        display: none;
+        min-width: 0;
+        margin-inline-start: auto;
+        line-height: 1;
+    }
+
+    .task-center-row-billing .task-center-billing {
+        max-width: 100%;
+    }
+
+    .task-center-row-billing .task-center-billing > span {
+        flex-flow: row wrap;
+        align-items: baseline;
+        gap: var(--space-1);
     }
 
     /* 窄屏元信息会换行，分隔点改成间距，换行后行首不会挂一个「·」。 */
@@ -1315,17 +1387,8 @@
         gap: 4px 10px;
     }
 
-    .task-detail-sub {
-        gap: 2px 10px;
-    }
-
-    .task-center-row-meta > :not(:first-child)::before,
-    .task-detail-sub > :not(:first-child)::before {
+    .task-center-row-meta > :not(:first-child)::before {
         content: none;
-    }
-
-    .task-center-row-canvas {
-        max-width: 160px;
     }
 
     .task-center-grid {
@@ -1339,6 +1402,67 @@
 
     .task-center-group-summary {
         margin-left: 0;
+    }
+}
+
+@container task-center (max-width: 640px) {
+    .task-center-view-controls {
+        flex: 1 1 100%;
+        justify-content: space-between;
+    }
+
+    .task-center-view-controls > .app-segmented {
+        margin-inline-start: auto;
+    }
+
+    .task-center-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@container task-center (max-width: 360px) {
+    .app-product-workspace .task-center-status-track .task-center-status-filter .app-segmented-item {
+        gap: var(--space-1);
+        padding-inline: var(--space-1);
+    }
+
+    .task-center-page .collection-toolbar-controls {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .task-center-page .collection-toolbar .task-center-filter:last-child {
+        grid-column: 1 / -1;
+    }
+
+    .task-center-row,
+    .task-center-list[data-billing] .task-center-row {
+        grid-template-columns: 56px minmax(0, 1fr);
+        grid-template-rows: auto 1fr auto;
+    }
+
+    .task-center-row-main {
+        grid-area: 1 / 2 / 3 / 3;
+    }
+
+    .task-center-row-actions {
+        grid-area: 2 / 1;
+        align-self: start;
+        justify-content: center;
+    }
+
+    .task-center-row-summary {
+        grid-row: 3;
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 760px) {
+    .task-detail-sub {
+        gap: 2px 10px;
+    }
+
+    .task-detail-sub > :not(:first-child)::before {
+        content: none;
     }
 
     .task-detail {

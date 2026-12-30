@@ -112,11 +112,22 @@ export async function listWorkbenchTasks(kind: WorkbenchKind, limit = 100, activ
     return tasks;
 }
 
+// 工作台和快捷搜索共用可打开的场景目录，搜索不需要另外解析每张封面和图标。
+export async function listWorkbenchDirectory(kind: WorkbenchKind, signal?: AbortSignal) {
+    const { tools } = await http.get<WorkbenchToolDirectory>("/workbench/tools", { params: { kind }, signal });
+    return tools
+        .filter((item) => {
+            const modes = capabilitySupportedModes(item);
+            return item.kind === kind && item.enabled !== false && (!modes.length || modes.includes(kind));
+        })
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
 export async function listWorkbenchTools(kind: WorkbenchKind, signal?: AbortSignal, admin = false) {
-    const response = await http.get<{ tools: WorkbenchTool[] }>(admin ? "/admin/workbench/tools" : "/workbench/tools", { params: { kind }, signal });
-    if (admin) return response;
+    if (admin) return http.get<WorkbenchToolDirectory>("/admin/workbench/tools", { params: { kind }, signal });
+    const directory = await listWorkbenchDirectory(kind, signal);
     const tools = await Promise.all(
-        response.tools.map(async (tool) => ({
+        directory.map(async (tool) => ({
             ...tool,
             iconUrl: tool.iconUrl || (tool.iconResourceId ? await resolveWorkbenchResourceURL(tool.iconResourceId, "thumbnail", signal) : undefined),
             coverUrl: tool.coverUrl || (tool.coverResourceId ? await resolveWorkbenchResourceURL(tool.coverResourceId, "thumbnail", signal) : undefined),

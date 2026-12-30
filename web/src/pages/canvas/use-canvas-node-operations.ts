@@ -9,7 +9,7 @@ import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, FRAME_HEADER_HEIGHT, getFrameChildIds, getFrameChildren, isFrameNode } from "@/lib/canvas/canvas-frame";
-import { alignCanvasNodes, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, nextCanvasVersionLabel, spreadCanvasNodes, type CanvasAlignmentMode, type CanvasLayoutMode } from "@/lib/canvas/canvas-layout";
+import { alignCanvasNodes, layoutCanvasFlow, layoutCanvasNodes, nextCanvasVersionLabel, planCanvasAutoArrange, spreadCanvasNodes, type CanvasAlignmentMode, type CanvasLayoutMode } from "@/lib/canvas/canvas-layout";
 import { applyCanvasConnectionPromptSync } from "@/lib/canvas/canvas-resource-references";
 import { createCanvasNode, isHiddenBatchChild, removeCanvasNodes } from "@/lib/canvas/canvas-project-domain";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/lib/canvas/canvas-node-copy";
@@ -35,8 +35,37 @@ type CanvasClipboard = {
     connections: CanvasConnection[];
 };
 
+type ArrangeMove = { before: Position; after: Position; parentId?: string; batchRootId?: string };
+type ArrangePreview = { moves: Map<string, ArrangeMove>; selection?: Set<string> };
+
+function restoreArrangement(nodes: CanvasNodeData[], moves: Map<string, ArrangeMove>) {
+    // 协作、拖动、锁定或改组后，不能用旧快照把一个批次拆成两处。
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const blocked = new Set<string>();
+    for (const [id, move] of moves) {
+        const node = byId.get(id);
+        if (!node || node.metadata?.locked || node.parentId !== move.parentId || node.metadata?.batchRootId !== move.batchRootId || node.position.x !== move.after.x || node.position.y !== move.after.y) {
+            blocked.add(move.batchRootId ?? id);
+        }
+    }
+    for (const node of nodes) {
+        const rootId = node.metadata?.batchRootId;
+        if (rootId && moves.has(rootId) && moves.get(node.id)?.batchRootId !== rootId) blocked.add(rootId);
+    }
+    let changed = false;
+    const restored = nodes.map((node) => {
+        const move = moves.get(node.id);
+        if (!move || blocked.has(move.batchRootId ?? node.id)) return node;
+        changed = true;
+        return { ...node, position: move.before };
+    });
+    return changed ? restored : null;
+}
+
 type UseCanvasNodeOperationsOptions = {
     projectId: string;
+    canAutoArrange?: () => boolean;
+    focusArrangedNodes?: (nodes: CanvasNodeData[], selection?: ReadonlySet<string>) => void;
     commitHistoryNow: () => void;
     defaultDrawingEngine: CanvasDrawingEngine;
     nodesRef: { current: CanvasNodeData[] };
@@ -56,6 +85,8 @@ type UseCanvasNodeOperationsOptions = {
 
 export function useCanvasNodeOperations({
     projectId,
+    canAutoArrange,
+    focusArrangedNodes,
     commitHistoryNow,
     defaultDrawingEngine,
     nodesRef,
@@ -256,60 +287,48 @@ export function useCanvasNodeOperations({
         [commitNodes, connectionsRef, message, nodesRef, selectedNodeIdsRef],
     );
 
-    const [arrangePreview, setArrangePreview] = useState<Map<string, { before: Position; after: Position }> | null>(null);
+    const [arrangePreview, setArrangePreview] = useState<ArrangePreview | null>(null);
     useEffect(() => setArrangePreview(null), [projectId]);
     const finishAutoArrange = useCallback(
         (restore: boolean) => {
             if (restore && arrangePreview) {
-                // 只还原仍在整理落点的节点，保留随后拖动、锁定、删除和协作产生的变更。
-                const restored = nodesRef.current.map((node) => {
-                    const move = arrangePreview.get(node.id);
-                    return move && !node.metadata?.locked && move.after.x === node.position.x && move.after.y === node.position.y ? { ...node, position: move.before } : node;
-                });
-                commitHistoryNow();
-                commitNodes(restored);
+                if (canAutoArrange && !canAutoArrange()) return;
+                const restored = restoreArrangement(nodesRef.current, arrangePreview.moves);
+                if (restored) {
+                    commitHistoryNow();
+                    commitNodes(restored);
+                    focusArrangedNodes?.(restored, arrangePreview.selection);
+                }
             }
             setArrangePreview(null);
         },
-        [arrangePreview, commitHistoryNow, commitNodes, nodesRef],
+        [arrangePreview, canAutoArrange, commitHistoryNow, commitNodes, focusArrangedNodes, nodesRef],
     );
 
     const autoArrangeCanvasNodes = useCallback(() => {
+        if (arrangePreview || (canAutoArrange && !canAutoArrange())) return;
         const currentNodes = nodesRef.current;
         const selectedIds = selectedNodeIdsRef.current;
-        const hasSelection = selectedIds.size > 0;
-        const candidates = currentNodes.filter((node) => {
-            if (node.metadata?.locked || isFrameNode(node) || isHiddenBatchChild(node, currentNodes)) return false;
-            if (hasSelection) return selectedIds.has(node.id);
-            return !node.parentId;
-        });
-        if (candidates.length < 2) {
-            message.info(hasSelection ? translate("canvasPage.nodeOps.selectTwoArrangeable") : translate("canvasPage.nodeOps.canvasNeedsTwo"));
+        const positions = planCanvasAutoArrange(currentNodes, connectionsRef.current, selectedIds);
+        if (!positions.size) {
+            message.info(selectedIds.size ? translate("canvasPage.nodeOps.selectTwoArrangeable") : translate("canvasPage.nodeOps.canvasNeedsTwo"));
             return;
         }
 
-        // 不参与整理但仍然可见的节点（框架、锁定节点、选区外节点）作为障碍，整理结果绕开它们。
-        const candidateIds = new Set(candidates.map((node) => node.id));
-        const nodeById = new Map(currentNodes.map((node) => [node.id, node]));
-        const obstacles = currentNodes.filter((node) => {
-            if (candidateIds.has(node.id) || isHiddenBatchChild(node, currentNodes)) return false;
-            const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
-            // 框架子节点由框架外框代表；折叠框架里的子节点不可见。
-            return !parent || !isFrameNode(parent);
-        });
-        const positions = layoutCanvasAuto(candidates, connectionsRef.current, obstacles);
-        const moves = new Map<string, { before: Position; after: Position }>();
+        const moves = new Map<string, ArrangeMove>();
         const arranged = currentNodes.map((node) => {
             const after = positions.get(node.id);
             if (!after || (node.position.x === after.x && node.position.y === after.y)) return node;
-            moves.set(node.id, { before: node.position, after });
+            moves.set(node.id, { before: node.position, after, parentId: node.parentId, batchRootId: node.metadata?.batchRootId });
             return { ...node, position: after };
         });
         if (!moves.size) return;
         commitHistoryNow();
         commitNodes(arranged);
-        setArrangePreview(moves);
-    }, [commitHistoryNow, commitNodes, connectionsRef, message, nodesRef, selectedNodeIdsRef]);
+        const selection = selectedIds.size ? new Set(positions.keys()) : undefined;
+        setArrangePreview({ moves, selection });
+        focusArrangedNodes?.(arranged, selection);
+    }, [arrangePreview, canAutoArrange, commitHistoryNow, commitNodes, connectionsRef, focusArrangedNodes, message, nodesRef, selectedNodeIdsRef]);
 
     const spreadSelectedNodes = useCallback(() => {
         const currentNodes = nodesRef.current;

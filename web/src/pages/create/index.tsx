@@ -16,7 +16,7 @@ import { useGenerationBatchLimit } from "@/lib/generation-batch-limit";
 import { isGenerationCostUncertainError } from "@/lib/canvas/canvas-generation-batch";
 import { imageParameterRequest } from "@/lib/image-parameters";
 import { creationResultAssetIds, creationResultStorageKeysForMessage } from "@/lib/canvas/canvas-asset-handoff";
-import { getActiveUserScope, scopedStorageKey } from "@/lib/user-scope";
+import { getActiveUserScope, GUEST_SCOPE, scopedStorageKey } from "@/lib/user-scope";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { continueCreationConversationOnCanvas } from "@/services/creation-canvas-conversation";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
@@ -92,7 +92,7 @@ import {
 } from "./creation-conversations";
 import "@/styles/features/creation-workspace.css";
 import { CreationComposer, CreationModeCard, CreationModeDropdown, CreationWorkspaceToolbar, creationAssetCategoryLabels } from "./creation-workspace";
-import { CreationEmptySuggest } from "./creation-workspace-empty";
+import { CreationEmptySuggest, CreationInputChoice, type CreationInputChange } from "./creation-workspace-empty";
 import { CreationHistoryDrawer } from "./creation-workspace-history";
 import { buildCreationAssetIndex, CreationMessageView, type CreationAssetIndex } from "./creation-workspace-messages";
 import { appendCreationReference, creationAttachmentFromResult, type CreationImageDrag, type CreationReferenceDrop } from "./creation-reference-drop";
@@ -103,6 +103,7 @@ import { CreationAgentEntry } from "./creation-agent-entry";
 import { CreationHistoryConflicts } from "./creation-history-conflicts";
 import { createCreationSubmitGate } from "./creation-submit-gate";
 import { useCreationConversationRoute } from "./use-creation-conversation-route";
+import { useCreationDraftSession } from "./use-creation-draft-session";
 import { creationVideoConfig, creationVideoSettings } from "./creation-generation-config";
 import { takeHomeCreation } from "./creation-home-launch";
 import { trackSiteTrafficAction } from "@/services/site-traffic";
@@ -150,10 +151,21 @@ function writeComposerPref(key: string, value: boolean) {
     }
 }
 
+const conversationDrafts = new WeakMap<AbortSignal, { conversationId: string; mode: CreationMode; prompt: string; attachments: CreationAttachment[]; references: CreationReference[] }>();
+
+function inputConflicts(change: CreationInputChange, mode: CreationMode, prompt: string, attachments: CreationAttachment[]) {
+    const changesPrompt = change.prompt !== undefined && Boolean(prompt.trim()) && change.prompt !== prompt;
+    const changesReferences = change.mode !== mode && attachments.length > 0;
+    return { changesPrompt, changesReferences, needsChoice: changesPrompt || changesReferences };
+}
+
 export default function CreatePage() {
     const { t } = useTranslation();
     const location = useLocation();
     const inspirationLaunch = location.state as { inspirationPrompt?: unknown; inspirationMode?: unknown; homeCreationId?: unknown } | null;
+    const launchMode =
+        inspirationLaunch?.inspirationMode === "image" || inspirationLaunch?.inspirationMode === "video" || inspirationLaunch?.inspirationMode === "audio" || inspirationLaunch?.inspirationMode === "text" ? inspirationLaunch.inspirationMode : undefined;
+    const launchPrompt = typeof inspirationLaunch?.inspirationPrompt === "string" ? inspirationLaunch.inspirationPrompt : undefined;
     const homeCreationId = typeof inspirationLaunch?.homeCreationId === "string" ? inspirationLaunch.homeCreationId : "";
     const [agentMode, setAgentMode] = useState(false);
     const { message: toast, modal } = App.useApp();
@@ -184,10 +196,23 @@ export default function CreatePage() {
     const imageBatchLimit = Math.min(15, useGenerationBatchLimit());
     const activeConversationScope = getActiveUserScope();
     const initialConversationSnapshot = userSessionHydrated ? readCreationConversationSnapshot<CreationConversation>(activeConversationScope) : null;
+    const draftSession = useCreationDraftSession();
+    const requestedConversation = new URLSearchParams(location.search).get("conversation");
+    const [initialDraft] = useState(() => {
+        if (!draftSession || homeCreationId) return;
+        const draft = conversationDrafts.get(draftSession.signal);
+        if (!draft || (requestedConversation && requestedConversation !== draft.conversationId)) return;
+        if (!initialConversationSnapshot?.some((item) => item.id === draft.conversationId)) return;
+        if (launchPrompt === undefined) return { ...draft, pending: null };
+        // 从独立灵感大厅返回时，先以草稿模式恢复，避免新模式在确认前裁掉参考素材。
+        const incoming = { mode: launchMode || draft.mode, prompt: launchPrompt };
+        if (inputConflicts(incoming, draft.mode, draft.prompt, draft.attachments).needsChoice) return { ...draft, pending: incoming };
+        return { ...draft, ...incoming, pending: null };
+    });
     const [conversations, setConversations] = useState<CreationConversation[]>(() => initialConversationSnapshot || []);
     const conversationsRef = useRef<CreationConversation[]>(initialConversationSnapshot || []);
     const conversationsScopeRef = useRef<string | null>(initialConversationSnapshot ? activeConversationScope : null);
-    const [activeId, setActiveId] = useState(() => initialConversationSnapshot?.[0]?.id || "");
+    const [activeId, setActiveId] = useState(() => initialDraft?.conversationId || initialConversationSnapshot?.[0]?.id || "");
     const activeIdRef = useRef(activeId);
     const [hydrated, setHydrated] = useState(() => Boolean(initialConversationSnapshot?.length));
     const [conversationStorageReady, setConversationStorageReady] = useState(false);
@@ -202,20 +227,12 @@ export default function CreatePage() {
     const [historySync, setHistorySync] = useState<HistorySyncStatus>({ phase: "local" });
     const inspirationSourcesVisible = useUserStore((state) => state.features.inspirationSourcesVisible);
     const [conversationScope, setConversationScope] = useState<string | null>(() => (initialConversationSnapshot ? activeConversationScope : null));
-    const [mode, setMode] = useState<CreationMode>(() =>
-        workspaceTeamId
-            ? inspirationLaunch?.inspirationMode === "image" || inspirationLaunch?.inspirationMode === "video" || inspirationLaunch?.inspirationMode === "audio" || inspirationLaunch?.inspirationMode === "text"
-                ? inspirationLaunch.inspirationMode
-                : "text"
-            : inspirationLaunch?.inspirationMode === "image" || inspirationLaunch?.inspirationMode === "video" || inspirationLaunch?.inspirationMode === "audio" || inspirationLaunch?.inspirationMode === "text"
-              ? inspirationLaunch.inspirationMode
-              : initialComposerPreferences.mode || defaultCreationMode,
-    );
-    const [prompt, setPrompt] = useState(() => (typeof inspirationLaunch?.inspirationPrompt === "string" ? inspirationLaunch.inspirationPrompt : ""));
-    const [attachments, setAttachments] = useState<CreationAttachment[]>([]);
+    const [mode, setMode] = useState<CreationMode>(() => initialDraft?.mode || launchMode || (workspaceTeamId ? "text" : initialComposerPreferences.mode || defaultCreationMode));
+    const [prompt, setPrompt] = useState(() => initialDraft?.prompt ?? launchPrompt ?? "");
+    const [attachments, setAttachments] = useState<CreationAttachment[]>(initialDraft?.attachments || []);
     const promptRef = useRef(prompt);
     const attachmentsRef = useRef(attachments);
-    const [draftReferences, setDraftReferences] = useState<CreationReference[]>([]);
+    const [draftReferences, setDraftReferences] = useState<CreationReference[]>(initialDraft?.references || []);
     const canUseSkills = useSkillLibraryAccess();
     const [addedSkills, setAddedSkills] = useState<Skill[]>([]);
     const addedSkillsRequestedRef = useRef(false);
@@ -237,6 +254,8 @@ export default function CreatePage() {
     const [historyOpen, setHistoryOpen] = useState(false);
     const { openAuth } = useAuthEntry();
     const [libraryOpen, setLibraryOpen] = useState(false);
+    const [pendingInputChange, setPendingInputChange] = useState<CreationInputChange | null>(initialDraft?.pending ?? null);
+    const teamTextLibrary = Boolean(workspaceTeamId) && mode === "text";
     const requireCreationLogin = useCallback(() => {
         if (useUserStore.getState().user) return true;
         setLibraryOpen(false);
@@ -367,6 +386,27 @@ export default function CreatePage() {
     );
     const isEmpty = !activeConversation?.messages.length;
 
+    const draftOwner = useRef(draftSession);
+    useLayoutEffect(() => {
+        const previous = draftOwner.current;
+        draftOwner.current = draftSession;
+        if (previous !== draftSession || activeIdRef.current !== activeId) setPendingInputChange(null);
+        if (previous && previous.userId !== GUEST_SCOPE && previous.signal !== draftSession?.signal) {
+            setPrompt("");
+            setAttachments([]);
+            setDraftReferences([]);
+            setLibraryOpen(false);
+            return;
+        }
+        if (!draftSession || draftSession.signal.aborted || !conversationStorageReady || !activeId || conversationScope !== activeConversationScope) return;
+        if (homeCreationId || (requestedConversation && requestedConversation !== activeId)) return;
+        if (prompt || attachments.length || draftReferences.length) {
+            conversationDrafts.set(draftSession.signal, { conversationId: activeId, mode, prompt, attachments, references: draftReferences });
+        } else {
+            conversationDrafts.delete(draftSession.signal);
+        }
+    }, [draftSession, conversationStorageReady, activeId, conversationScope, activeConversationScope, homeCreationId, requestedConversation, mode, prompt, attachments, draftReferences]);
+
     // 空首页从顶部开始；有消息的对话由跟随消息逻辑管理滚动。
     useLayoutEffect(() => {
         if (!hydrated || !isEmpty) return;
@@ -417,11 +457,7 @@ export default function CreatePage() {
     useEffect(() => {
         if (!composerPreferencesHydrated || composerPreferencesInitialized) return;
         const saved = useCreationPreferencesStore.getState().preferences;
-        const launchMode =
-            inspirationLaunch?.inspirationMode === "image" || inspirationLaunch?.inspirationMode === "video" || inspirationLaunch?.inspirationMode === "audio" || inspirationLaunch?.inspirationMode === "text"
-                ? inspirationLaunch.inspirationMode
-                : undefined;
-        const nextMode = workspaceTeamId ? launchMode || saved.mode || "text" : launchMode || saved.mode || defaultCreationMode;
+        const nextMode = initialDraft?.conversationId === activeId ? mode : launchMode || (workspaceTeamId ? saved.mode || "text" : saved.mode || defaultCreationMode);
         setMode(nextMode);
         if (nextMode === "image" && saved.image) {
             if (saved.image.ratio) setRatio(saved.image.ratio);
@@ -505,7 +541,19 @@ export default function CreatePage() {
         setHydrated(false);
         const display = (items: CreationConversation[]) => {
             if (!mountedRef.current || !active()) return;
-            const next = items.length ? items.map((item) => ({ ...item, messages: item.messages.map(restoreHistoryMedia) })) : [newConversation()];
+            const next = items.map((item) => ({ ...item, messages: item.messages.map(restoreHistoryMedia) }));
+            // 未发过消息的对话不会进入云端历史，恢复列表时保留仍在编辑的对话身份。
+            const current = conversationsRef.current.find((item) => item.id === activeIdRef.current);
+            if (current && conversationsScopeRef.current === scope && !next.some((item) => item.id === current.id)) {
+                if (!current.messages.length && (!next.length || (draftSession && conversationDrafts.get(draftSession.signal)?.conversationId === current.id))) {
+                    next.unshift(current);
+                } else if (current.messages.length) {
+                    setPrompt("");
+                    setAttachments([]);
+                    setDraftReferences([]);
+                }
+            }
+            if (!next.length) next.push(newConversation());
             remoteHistorySnapshots.current.add(next);
             lastSavedConversationsRef.current = next;
             conversationsRef.current = next;
@@ -569,7 +617,7 @@ export default function CreatePage() {
             window.removeEventListener("focus", refresh);
             document.removeEventListener("visibilitychange", refresh);
         };
-    }, [userId, userSessionHydrated, conversationLoadAttempt]);
+    }, [userId, userSessionHydrated, conversationLoadAttempt, draftSession]);
 
     // 仅在存在进行中的生成任务时开启 15s 周期同步；无活跃任务或页面隐藏时暂停轮询。
     const hasActiveCreationTasks = useMemo(() => conversations.some((conversation) => conversation.messages.some((entry) => entry.status === "pending" || entry.status === "streaming")), [conversations]);
@@ -961,12 +1009,15 @@ export default function CreatePage() {
         if (!libraryOpen) return [];
         return [
             ...assets
-                .filter((asset) => (asset.kind === "image" || asset.kind === "video" || asset.kind === "audio") && (!workspaceTeamId || mode === "audio" || asset.kind !== "audio"))
+                .filter((asset) => {
+                    if (teamTextLibrary) return asset.kind === "text";
+                    return asset.kind === "image" || asset.kind === "video" || (asset.kind === "audio" && (!workspaceTeamId || mode === "audio"));
+                })
                 .map((asset) => ({
                     id: asset.id,
                     title: asset.title,
                     category: asset.category || "other",
-                    kindLabel: asset.kind === "video" ? t("create.kind.video") : asset.kind === "audio" ? t("create.kind.audio") : t("create.kind.image"),
+                    kindLabel: asset.kind === "text" ? t("library.picker.kind.text") : asset.kind === "video" ? t("create.kind.video") : asset.kind === "audio" ? t("create.kind.audio") : t("create.kind.image"),
                     archived: asset.status === "archived",
                     asset,
                     searchText: (asset.tags || []).join(" "),
@@ -974,7 +1025,7 @@ export default function CreatePage() {
                 })),
             ...externalLibraryItems,
         ];
-    }, [assets, externalLibraryItems, libraryOpen, mode, t, videoReferenceLimits, workspaceTeamId]);
+    }, [assets, externalLibraryItems, libraryOpen, mode, t, teamTextLibrary, videoReferenceLimits, workspaceTeamId]);
     const uploadCreationAsset = async (file: File) => {
         const { uploadImage, uploadMediaFile } = await loadCreationRuntime();
         if (file.type.startsWith("video/")) {
@@ -1020,12 +1071,12 @@ export default function CreatePage() {
 
     const handleLibrarySelect = async (selectedIds: string[], pickedItems = libraryItems) => {
         if (!requireCreationLogin()) return;
-        if (workspaceTeamId && mode === "text") {
+        if (teamTextLibrary) {
             await loadAssetsForUse(selectedIds, { refresh: true });
             const byId = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
             const passages = selectedIds.map((id) => {
                 const asset = byId.get(id);
-                if (asset?.kind !== "text" || asset.status === "archived") throw new Error("请选择当前空间中未归档的文本素材");
+                if (asset?.kind !== "text" || asset.status === "archived") throw new Error(t("create.library.selectTeamText"));
                 return asset.data.content;
             });
             setPrompt((current) => [current, ...passages].filter(Boolean).join("\n\n"));
@@ -1970,13 +2021,42 @@ export default function CreatePage() {
         maxReferences > 0 &&
         !attachments.some((attachment) => creationAttachmentKind(attachment) === "image") &&
         activeConversation.messages.some((message) => message.mode === "image" && message.status === "done" && (message.resultStorageKeys?.length || message.resultUrls?.length));
-    const startPrompt = (nextMode: CreationMode, nextPrompt: string) => {
+    const imageReferenceBusy = busy || referenceReplacementBusy || referenceDropBusy;
+    const pendingConflicts = pendingInputChange && inputConflicts(pendingInputChange, mode, prompt, attachments);
+    const requestInputChange = (change: CreationInputChange, choice?: "append" | "replace") => {
+        if (imageReferenceBusy || referenceDropLock.current) {
+            toast.info(t("create.inputChange.busy"));
+            return;
+        }
+        if (change.openLibrary && !requireCreationLogin()) return;
+        const { changesReferences, needsChoice } = inputConflicts(change, mode, prompt, attachments);
+        if (!choice && needsChoice) {
+            setPendingInputChange(change);
+            return;
+        }
+        setPendingInputChange(null);
+        let currentPrompt = prompt;
+        if (changesReferences) {
+            const kept = attachments.filter((item) => creationFileAccepted(change.mode, item, Boolean(workspaceTeamId)));
+            if (kept.length !== attachments.length) {
+                const keptIds = new Set(kept.map((item) => item.id));
+                const removed = mentionReferences.filter((item) => item.attachmentId && !keptIds.has(item.attachmentId));
+                setAttachments(kept);
+                currentPrompt = removeCreationReferenceTokens(prompt, removed);
+            }
+        }
+        let nextPrompt = currentPrompt;
+        if (change.prompt !== undefined && change.prompt !== prompt) nextPrompt = choice === "append" && currentPrompt.trim() ? currentPrompt + "\n\n" + change.prompt : change.prompt;
         setAgentMode(false);
-        selectMode(nextMode);
+        if (change.mode !== mode) selectMode(change.mode);
         setPrompt(nextPrompt);
+        if (change.openLibrary) setLibraryOpen(true);
+        if (change.prompt === undefined) return;
         threadScrollRef.current?.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
         window.requestAnimationFrame(() => composerFocusRef.current?.focus({ preventScroll: true }));
     };
+    const startPrompt = (mode: CreationMode, prompt: string) => requestInputChange({ mode, prompt });
+    const requestModeChange = (mode: CreationMode) => requestInputChange({ mode });
 
     const composerProps = {
         mode,
@@ -1998,7 +2078,7 @@ export default function CreatePage() {
         onReplaceAttachment: replaceReferenceFromTrack,
         onReplaceReferenceFiles: replaceReferenceFromFiles,
         onOpenLibrary: openReferenceLibrary,
-        onModeChange: selectMode,
+        onModeChange: requestModeChange,
         model: selectedModel,
         modelRequirements,
         imageProfile,
@@ -2035,17 +2115,7 @@ export default function CreatePage() {
         onPromptFocus: loadAddedSkills,
         onSubmit: sendDraft,
     };
-    const homeModePicker = (
-        <CreationModeDropdown
-            mode={mode}
-            onModeChange={(next) => {
-                setAgentMode(false);
-                selectMode(next);
-            }}
-        />
-    );
-
-    const imageReferenceBusy = busy || referenceReplacementBusy || referenceDropBusy;
+    const homeModePicker = <CreationModeDropdown mode={mode} onModeChange={requestModeChange} />;
 
     return (
         <>
@@ -2123,15 +2193,7 @@ export default function CreatePage() {
                                 </header>
                                 <div className={cn("creation-composer-stage is-home-mode", agentMode && "is-agent-mode")}>
                                     {agentMode ? (
-                                        <CreationModeCard
-                                            mode={mode}
-                                            agentActive
-                                            onAgentSelect={() => setAgentMode(true)}
-                                            onModeChange={(next) => {
-                                                setAgentMode(false);
-                                                selectMode(next);
-                                            }}
-                                        >
+                                        <CreationModeCard mode={mode} agentActive onAgentSelect={() => setAgentMode(true)} onModeChange={requestModeChange}>
                                             <CreationAgentEntry />
                                         </CreationModeCard>
                                     ) : (
@@ -2140,17 +2202,7 @@ export default function CreatePage() {
                                         </div>
                                     )}
                                 </div>
-                                {!workspaceTeamId && (
-                                    <CreationEmptySuggest
-                                        onStartPrompt={startPrompt}
-                                        onOpenLibrary={() => {
-                                            if (!requireCreationLogin()) return;
-                                            setAgentMode(false);
-                                            selectMode("image");
-                                            setLibraryOpen(true);
-                                        }}
-                                    />
-                                )}
+                                {!workspaceTeamId && <CreationEmptySuggest onStartPrompt={startPrompt} onOpenLibrary={() => requestInputChange({ mode: "image", openLibrary: true })} />}
                             </section>
                             <CreationRecentCanvases onRequireLogin={() => openAuth()} />
                             <Suspense
@@ -2226,6 +2278,15 @@ export default function CreatePage() {
                     </div>
                 )}
             </div>
+            {pendingInputChange && pendingConflicts && (
+                <CreationInputChoice
+                    change={pendingInputChange}
+                    warnReferences={pendingConflicts.changesReferences}
+                    canAppend={pendingConflicts.changesPrompt}
+                    onCancel={() => setPendingInputChange(null)}
+                    onApply={(choice) => requestInputChange(pendingInputChange, choice)}
+                />
+            )}
             <CreationHistoryDrawer
                 open={historyOpen}
                 conversations={historyConversations}
@@ -2240,14 +2301,15 @@ export default function CreatePage() {
                 <Suspense fallback={null}>
                     <AssetLibraryPickerModal
                         remoteLibrary
-                        remoteKind={undefined}
+                        remoteKind={teamTextLibrary ? "text" : undefined}
+                        confirmLabel={teamTextLibrary ? (count) => t("create.library.insertTextCount", { count }) : undefined}
                         acceptRemoteItems
                         remoteItemDisabledReason={(asset) => creationLibraryDisabledReason(mode, asset.kind, videoReferenceLimits, Boolean(workspaceTeamId))}
                         open={libraryOpen}
                         items={libraryItems}
                         categoryLabels={{ ...creationAssetCategoryLabels, ...externalAssetSources.categoryLabels }}
                         folders={externalAssetSources.folders}
-                        initialSelectedIds={attachments.flatMap((item) => (item.id.startsWith("asset:") ? [item.id.slice(6)] : item.id.startsWith("external:") ? [item.id] : []))}
+                        initialSelectedIds={teamTextLibrary ? undefined : attachments.flatMap((item) => (item.id.startsWith("asset:") ? [item.id.slice(6)] : item.id.startsWith("external:") ? [item.id] : []))}
                         upload={
                             workspaceTeamId
                                 ? undefined

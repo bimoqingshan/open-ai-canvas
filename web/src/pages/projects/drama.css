@@ -318,6 +318,23 @@
     gap: 16px;
     align-content: start;
 }
+.drama-batch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+}
+.drama-batch-row-text {
+    display: grid;
+    gap: 2px;
+    font-size: var(--fs-body);
+    color: var(--foreground);
+}
+.drama-batch-row-text small {
+    color: var(--drama-muted);
+    font-size: var(--fs-tiny);
+    line-height: 1.45;
+}
 .drama-compose-models {
     display: grid;
     gap: 8px;

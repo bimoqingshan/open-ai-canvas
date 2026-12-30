@@ -6,7 +6,18 @@ import { CANVAS_APPEARANCE_PRESETS, canvasAppearanceBaseTheme, canvasAppearanceF
 
 function render(appearance: CanvasAppearance) {
     const theme = canvasAppearanceBaseTheme(appearance, "light");
-    return renderToStaticMarkup(<CanvasAppearanceControls appearance={appearance} backgroundMode="lines" colorTheme={theme} theme={canvasThemes[theme]} onAppearanceChange={() => {}} onSaveAppearanceDefault={() => {}} onBackgroundModeChange={() => {}} />);
+    return renderToStaticMarkup(
+        <CanvasAppearanceControls
+            appearance={appearance}
+            backgroundMode="lines"
+            interaction={{ dotSpacing: "adaptive", zoomProfile: "auto", snapToGrid: false, update() {} }}
+            colorTheme={theme}
+            theme={canvasThemes[theme]}
+            onAppearanceChange={() => {}}
+            onSaveAppearanceDefault={() => {}}
+            onBackgroundModeChange={() => {}}
+        />,
+    );
 }
 
 describe("canvas appearance hierarchy", () => {
@@ -26,6 +37,8 @@ describe("canvas appearance hierarchy", () => {
             expect(markup).not.toContain("使用粉色预设");
             expect(markup).not.toContain("明亮度");
             expect(markup).toContain("网格样式");
+            expect(markup).toContain('aria-label="滚轮缩放"');
+            expect(markup).not.toContain('aria-label="点距"');
         }
     });
 

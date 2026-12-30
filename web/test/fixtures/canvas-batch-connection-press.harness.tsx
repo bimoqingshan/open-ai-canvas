@@ -380,6 +380,8 @@ function expectedFor(input: GestureInput): Observation {
         prevented: true,
     };
     const settle = (): Observation => {
+        // 在面板上结束拖线不穿透，也不能把面板当作可新建节点的画布底面。
+        if (input.entry === "drag" && (input.part === "panel" || input.part === "overlay")) return quiet;
         if (hit.kind === "target") return { ...quiet, ...commitOutcome(eligibleSources(input.variant), hit, initialEdges(input.variant)) };
         // 按钮入口连不上时保留预览，按提示重新对准；拖拽入口松手即结束。
         if (hit.kind === "rejected") return { ...quiet, messages: [`warning:${hit.reason}`], ...(input.entry === "button" ? { preview: "target:null" } : {}) };
@@ -577,6 +579,7 @@ async function mount() {
         }, []);
         const controller = useCanvasConnectionController({
             projectId: "press",
+            containerRef,
             config: defaultConfig,
             defaultDrawingEngine: "excalidraw",
             nodesRef,
@@ -1232,6 +1235,6 @@ test("PBT1 缺陷输入：高亮了就能连上，连不上就说明原因（种
     await runProperty("PBT1", BUG_TEMPLATES, true);
 }, 180000);
 
-test("PBT2 非缺陷输入：结果与修复前一致（种子 1–200）", async () => {
+test("PBT2 其他入口保留既有行为，拖线在面板松手时取消（种子 1–200）", async () => {
     await runProperty("PBT2", PRESERVATION_TEMPLATES, false);
 }, 180000);

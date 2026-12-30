@@ -1,6 +1,8 @@
 import type { SelectionBox, ViewportTransform } from "@/types/canvas";
+import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 
 export const CANVAS_VIEWPORT_PREVIEW_EVENT = "canvas:viewport-preview";
+export const CANVAS_NAVIGATION_START_EVENT = "canvas:navigation-start";
 export const CANVAS_GRAPHICS_VIEWPORT_PREVIEW_EVENT = "canvas:graphics-viewport-preview";
 export const CANVAS_SELECTION_PREVIEW_EVENT = "canvas:selection-preview";
 export const CANVAS_NODE_DRAG_PREVIEW_EVENT = "canvas:node-drag-preview";
@@ -88,23 +90,30 @@ export function registerCanvasScreenControl(element: HTMLElement | null) {
 
 /** 网格层向左上多铺的像素，需大于最大网格间距，保证平移取模后仍覆盖视口。 */
 export const CANVAS_GRID_BLEED = 64;
+export type CanvasDotSpacing = "adaptive" | "sparse";
+
+export function canvasGridSnapSize(mode: CanvasBackgroundMode, dotSpacing?: CanvasDotSpacing) {
+    return mode === "dots" && dotSpacing === "sparse" ? 36 : 24;
+}
 
 /**
  * 网格跟随视口平移与缩放：间距随 k 缩放，并在 [base*2/3, base*4/3) 内按 2 倍折叠，
  * 保持屏幕密度稳定。平移只改 transform（合成层），缩放才改 background-size。
  */
-export function canvasGridMetrics(viewport: ViewportTransform, base: number) {
+export function canvasGridMetrics(viewport: ViewportTransform, base: number, centerDots = false) {
     let spacing = base * viewport.k;
     if (!Number.isFinite(spacing) || spacing <= 0) spacing = base;
     while (spacing < (base * 2) / 3) spacing *= 2;
     while (spacing >= (base * 4) / 3) spacing /= 2;
-    const wrap = (value: number) => ((value % spacing) + spacing) % spacing;
+    // 径向渐变的点在每块背景中心。疏点样式让圆心对准世界坐标原点，旧样式保持原有相位。
+    const phase = centerDots ? spacing / 2 : 0;
+    const wrap = (value: number) => (((value - phase) % spacing) + spacing) % spacing;
     return { spacing, offsetX: wrap(viewport.x + CANVAS_GRID_BLEED), offsetY: wrap(viewport.y + CANVAS_GRID_BLEED) };
 }
 
 function applyCanvasGridViewport(gridLayer: HTMLElement, viewport: ViewportTransform) {
     const base = Number(gridLayer.dataset.canvasGridBase) || 24;
-    const { spacing, offsetX, offsetY } = canvasGridMetrics(viewport, base);
+    const { spacing, offsetX, offsetY } = canvasGridMetrics(viewport, base, gridLayer.dataset.canvasGridSpacing === "sparse");
     const size = `${spacing}px ${spacing}px`;
     if (gridLayer.style.backgroundSize !== size) gridLayer.style.backgroundSize = size;
     gridLayer.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0)`;

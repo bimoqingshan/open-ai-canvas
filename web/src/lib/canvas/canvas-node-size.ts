@@ -16,8 +16,7 @@ export function fitImageNodeSize(width: number, height: number, maxWidth: number
 
 /** 异步产物回填只更新媒体；用户在等待期间确定的显示尺寸仍然有效。 */
 export function preserveImageNodeSize(node: CanvasNodeData | null | undefined, suggested: { width: number; height: number }) {
-    return node && (node.metadata?.manualSize || node.metadata?.locked || node.metadata?.freeResize)
-        ? { width: node.width, height: node.height } : suggested;
+    return node && (node.metadata?.manualSize || node.metadata?.locked || node.metadata?.freeResize) ? { width: node.width, height: node.height } : suggested;
 }
 
 /** 素材使用有界预览框，极宽文字/极窄装饰不能把整组撑大；文件比例由 object-contain 保留。 */
@@ -109,23 +108,17 @@ export function fitVideoNodeToSource(node: CanvasNodeData, sourceWidth?: number,
 export function ensureMediaNodeMinimumSize(node: CanvasNodeData) {
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video) return node;
     const title = node.title === "New Generation" ? "图片" : node.title === "Video" ? "视频" : node.title;
+    const metadata = node.metadata;
+    // 已固定的尺寸不再套用素材比例、空占位比例或最小预览框。
+    if ((metadata?.manualSize || metadata?.freeResize || metadata?.locked) && (node.type === CanvasNodeType.Image || (node.width > 0 && node.height > 0))) return title === node.title ? node : { ...node, title };
     if (node.type === CanvasNodeType.Image) {
-        const metadata = node.metadata;
-        // 手动尺寸、自由拉伸及锁定布局必须跨保存和重载保持不变。
-        if (metadata?.manualSize || metadata?.freeResize || metadata?.locked) return title === node.title ? node : { ...node, title };
-        const natural = metadata?.naturalWidth && metadata.naturalHeight
-            ? (metadata.imageLayerMaterial ? fitImageMaterialNodeSize(metadata.naturalWidth, metadata.naturalHeight) : fitImageNodeSize(metadata.naturalWidth, metadata.naturalHeight))
-            : null;
-        const size = natural || (!metadata?.content && metadata?.size ? imageNodeSizeFromRatio(metadata.size) : null)
-            || (node.width > 0 && node.height > 0 ? fitImageNodeSize(node.width, node.height) : NODE_DEFAULT_SIZE[CanvasNodeType.Image]);
+        const natural = metadata?.naturalWidth && metadata.naturalHeight ? (metadata.imageLayerMaterial ? fitImageMaterialNodeSize(metadata.naturalWidth, metadata.naturalHeight) : fitImageNodeSize(metadata.naturalWidth, metadata.naturalHeight)) : null;
+        const size = natural || (!metadata?.content && metadata?.size ? imageNodeSizeFromRatio(metadata.size) : null) || (node.width > 0 && node.height > 0 ? fitImageNodeSize(node.width, node.height) : NODE_DEFAULT_SIZE[CanvasNodeType.Image]);
         if (size.width === node.width && size.height === node.height && title === node.title) return node;
         return { ...node, title, width: size.width, height: size.height, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } };
     }
     // 已有内容的视频按记录过的真实画面（或首帧）比例校正，未激活播放的节点重载后也不会继续横着显示竖屏视频。
-    const metadata = node.metadata;
-    const source = metadata?.naturalWidth && metadata.naturalHeight
-        ? { width: metadata.naturalWidth, height: metadata.naturalHeight }
-        : { width: metadata?.videoPreview?.width, height: metadata?.videoPreview?.height };
+    const source = metadata?.naturalWidth && metadata.naturalHeight ? { width: metadata.naturalWidth, height: metadata.naturalHeight } : { width: metadata?.videoPreview?.width, height: metadata?.videoPreview?.height };
     const fittedVideo = metadata?.content || metadata?.storageKey ? fitVideoNodeToSource(node, source.width, source.height) : node;
     let width = fittedVideo.width;
     let height = fittedVideo.height;
@@ -137,11 +130,7 @@ export function ensureMediaNodeMinimumSize(node: CanvasNodeData) {
         width = targetSize.width;
         height = targetSize.height;
     } else {
-        const shouldPromoteEmptyStage = !node.metadata?.content
-            && !node.metadata?.freeResize
-            && !node.metadata?.locked
-            && emptyStage !== undefined
-            && (width <= 0 || height <= 0);
+        const shouldPromoteEmptyStage = !node.metadata?.content && !node.metadata?.freeResize && !node.metadata?.locked && emptyStage !== undefined && (width <= 0 || height <= 0);
         if (shouldPromoteEmptyStage) {
             width = emptyStage.width;
             height = emptyStage.height;

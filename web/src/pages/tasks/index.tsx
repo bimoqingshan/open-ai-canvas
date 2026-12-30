@@ -598,14 +598,16 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                     />
                     {/* 第一行：状态切换和视图；第二行：搜索与筛选。分两行排，窄屏不会把控件挤成一团。 */}
                     <div className="task-center-statusbar">
-                        <TaskStatusFilterBar
-                            stats={taskStats}
-                            value={statusFilter}
-                            onChange={(value) => {
-                                setStatusFilter(value);
-                                setPage(1);
-                            }}
-                        />
+                        <div className="task-center-status-track">
+                            <TaskStatusFilterBar
+                                stats={taskStats}
+                                value={statusFilter}
+                                onChange={(value) => {
+                                    setStatusFilter(value);
+                                    setPage(1);
+                                }}
+                            />
+                        </div>
                         <div className="task-center-view-controls">
                             {viewMode === "list" ? (
                                 <label className="task-center-group-toggle">

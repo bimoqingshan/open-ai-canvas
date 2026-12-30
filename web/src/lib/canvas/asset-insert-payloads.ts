@@ -54,6 +54,7 @@ export function projectCharacterToInsertPayload(asset: ProjectAsset): InsertAsse
         visualStatus: card.visualStatus,
         voiceStatus: card.voiceStatus,
         voiceName: card.voice?.profile.name,
+        voiceSampleResourceId: card.voice?.profile.sampleResourceId,
         voiceProfile: card.voice
             ? {
                   name: card.voice.profile.name,
@@ -99,6 +100,10 @@ export function assetPickerItemsToInsertPayloads(ids: string[], items: AssetLibr
 
 export async function officialAssetToInsertPayload(asset: OfficialAsset): Promise<InsertAssetPayload> {
     const reference = await fetchOfficialAssetReference(asset.id);
+    if (asset.mediaType === "audio" || reference.mediaType === "audio") {
+        if (asset.mediaType !== reference.mediaType || !reference.storageKey) throw new Error(translate("canvasC.workspaceAssets.audioUnavailable"));
+        return { kind: "audio", url: "", title: reference.title || asset.title, storageKey: reference.storageKey, officialAssetId: reference.officialAssetId, durationMs: asset.durationMs, bytes: asset.size };
+    }
     if (reference.mediaType === "entity") return officialCharacterToInsertPayload(asset, reference);
     if (reference.mediaType === "video") {
         return {

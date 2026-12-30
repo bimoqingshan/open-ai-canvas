@@ -74,6 +74,12 @@ export function reportResourcePreviewFailure(url: string) {
     if (refreshed) previewFailureListeners.forEach((listener) => listener());
 }
 
+export function referenceImageStorageKey(reference: CanvasResourceReference) {
+    if (reference.drawingId) return undefined;
+    if (reference.kind === "video") return reference.previewStorageKey;
+    if (reference.kind === "image" || reference.kind === "character") return reference.storageKey;
+}
+
 function isRawResourceFileUrl(url?: string): boolean {
     return Boolean(url && /^\/api\/resources\/[^/]+\/file(?:[?#]|$)/.test(url));
 }
@@ -152,7 +158,7 @@ export function useResolvedCanvasResourceReferences(references: CanvasResourceRe
                       if (resolved?.identity === identity) {
                           return resolved.url !== reference.previewUrl ? { ...reference, previewUrl: resolved.url } : reference;
                       }
-                      const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;
+                      const storageKey = referenceImageStorageKey(reference);
                       if (resourceIdFromStorageKey(storageKey) && isRawResourceFileUrl(reference.previewUrl)) {
                           return { ...reference, previewUrl: "" };
                       }
@@ -168,8 +174,8 @@ function previewIdentity(reference: CanvasResourceReference, projectId?: string)
         if (!projectId) return "";
         return `drawing:${projectId}:${reference.drawingId}:${reference.drawingRevision || 0}`;
     }
-    const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;
-    if (!storageKey || !["image", "video", "character"].includes(reference.kind)) return "";
+    const storageKey = referenceImageStorageKey(reference);
+    if (!storageKey) return "";
     return `${reference.kind}:${storageKey}`;
 }
 
@@ -191,7 +197,7 @@ function resolveReferencePreview(reference: CanvasResourceReference, identity: s
         resolving = loadDrawingPreview ? loadDrawingPreview(projectId, reference.drawingId).then((preview) => (preview ? blobToDataUrl(preview) : "")) : Promise.resolve("");
         expiresAt = Number.POSITIVE_INFINITY;
     } else {
-        const storageKey = reference.kind === "video" ? reference.previewStorageKey : reference.storageKey;
+        const storageKey = referenceImageStorageKey(reference);
         const forceRefresh = pendingForceRefresh.delete(cacheKey);
         if (resourceIdFromStorageKey(storageKey)) {
             const refreshOptions = forceRefresh ? { forceRefresh: true } : undefined;

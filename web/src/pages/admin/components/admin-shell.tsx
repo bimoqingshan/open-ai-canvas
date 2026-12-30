@@ -64,6 +64,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { getIsolatedAdminAntTheme } from "../theme/admin-ant-theme";
 import { AdminTooltip } from "../ui/controls";
+import { adminPreloadHandlers } from "../admin-page-loader";
 import { AdminGlobalSearch } from "./admin-global-search";
 import type { AdminSearchEntry } from "../lib/navigation-search";
 import { AdminDensityProvider, useAdminDensity } from "./admin-density";
@@ -77,6 +78,7 @@ type AdminNavigationItem = {
     /** 折叠侧栏图标下方的两字名称，与用户端折叠导航保持一致。 */
     shortLabel: string;
     keywords?: string;
+    searchTabs?: { key: string; label: string }[];
     icon: ReactNode;
     requireFeature?: "frontendModelsEnabled";
 };
@@ -106,7 +108,17 @@ const adminNavigation: AdminNavigationGroup[] = [
             { path: "/admin/users", keywords: "账号 用户 权限 封禁 密码", label: "用户管理", shortLabel: "用户", icon: <UsersRound className="size-4" /> },
             { path: "/admin/user-groups", keywords: "用户组 倍率 VIP 定价", label: "用户分组", shortLabel: "分组", icon: <Crown className="size-4" /> },
             { path: "/admin/credit-operations", keywords: "积分 余额 账务 退款", label: "积分运营", shortLabel: "积分", icon: <Coins className="size-4" /> },
-            { path: "/admin/payments", keywords: "支付 充值 订单 商品 支付宝 微信", label: "支付充值", shortLabel: "支付", icon: <CreditCard className="size-4" /> },
+            {
+                path: "/admin/payments",
+                keywords: "支付 充值 订单 商品 支付宝 微信",
+                label: "支付充值",
+                shortLabel: "支付",
+                icon: <CreditCard className="size-4" />,
+                searchTabs: [
+                    { key: "orders", label: "支付订单" },
+                    { key: "reconciliation", label: "支付对账" },
+                ],
+            },
             { path: "/admin/redemption-codes", keywords: "兑换码 激活码 充值", label: "兑换码", shortLabel: "兑换", icon: <TicketCheck className="size-4" /> },
             { path: "/admin/referral", keywords: "推广 邀请 佣金 返佣", label: "推广中心", shortLabel: "推广", icon: <Gift className="size-4" /> },
             { path: "/admin/announcements", keywords: "公告 更新 弹窗", label: "系统公告", shortLabel: "公告", icon: <BellRing className="size-4" /> },
@@ -231,7 +243,13 @@ export function AdminShell() {
 function AdminShellLayout() {
     const { density } = useAdminDensity();
     const features = useUserStore((state) => state.features);
-    const searchEntries = useMemo(() => visibleNavigationGroups(features).flatMap((group) => group.items.map((item) => ({ path: item.path, label: item.label, group: group.label, keywords: item.keywords }))), [features]);
+    const searchEntries = useMemo(
+        () =>
+            visibleNavigationGroups(features).flatMap((group) =>
+                group.items.flatMap((item) => [{ path: item.path, label: item.label, group: group.label, keywords: item.keywords }, ...(item.searchTabs ?? []).map((tab) => ({ path: `${item.path}?tab=${tab.key}`, label: tab.label, group: item.label }))]),
+            ),
+        [features],
+    );
     const appearance = useAppearanceStore((state) => state.appearance);
     const [collapsed, setCollapsed] = useState(readWorkspaceSidebarCollapsed);
     const dark = useThemeStore((state) => state.theme === "dark");
@@ -354,7 +372,7 @@ export function AdminPageFrame({
                                 </span>
                                 {back && current ? (
                                     <>
-                                        <Link to={current.item.path} className="admin-page-location-section is-link">
+                                        <Link to={current.item.path} {...adminPreloadHandlers(current.item.path)} className="admin-page-location-section is-link">
                                             {current.item.label}
                                         </Link>
                                         <span className="admin-page-location-separator" aria-hidden="true">
@@ -420,7 +438,7 @@ function MobileAdminNavigation() {
         children: group.items.map((item) => ({
             key: item.path,
             label: (
-                <Link to={item.path} className="admin-mobile-navigation-menu-link">
+                <Link to={item.path} {...adminPreloadHandlers(item.path)} className="admin-mobile-navigation-menu-link">
                     {item.icon}
                     <span>{item.label}</span>
                 </Link>
@@ -488,7 +506,14 @@ function AdminNavigation({ collapsed }: { collapsed: boolean }) {
         const active = isAdminNavigationPath(location.pathname, item.path);
         return (
             <AdminTooltip key={item.path} delay={100} title={collapsed ? item.label : undefined} placement="right">
-                <NavLink to={item.path} end={item.path === "/admin"} aria-label={collapsed ? item.label : undefined} aria-current={active ? "page" : undefined} className={cn("admin-nav-link", collapsed && "is-collapsed", active && "is-active")}>
+                <NavLink
+                    to={item.path}
+                    {...adminPreloadHandlers(item.path)}
+                    end={item.path === "/admin"}
+                    aria-label={collapsed ? item.label : undefined}
+                    aria-current={active ? "page" : undefined}
+                    className={cn("admin-nav-link", collapsed && "is-collapsed", active && "is-active")}
+                >
                     {item.icon}
                     {collapsed ? <span className="admin-nav-short-label">{item.shortLabel}</span> : <span className="truncate">{item.label}</span>}
                 </NavLink>

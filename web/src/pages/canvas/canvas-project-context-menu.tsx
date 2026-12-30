@@ -1,9 +1,11 @@
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
-import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position, type ViewportTransform } from "@/types/canvas";
 
 type CanvasAssetCategory = NonNullable<NonNullable<CanvasNodeData["metadata"]>["assetCategory"]>;
 
 type CanvasProjectContextMenuProps = {
+    containerRef: React.RefObject<HTMLDivElement | null>;
+    viewportRef: React.RefObject<ViewportTransform>;
     menu: ContextMenuState | null;
     node: CanvasNodeData | null;
     workspaceMode: CanvasWorkspaceMode;
@@ -60,6 +62,8 @@ export function CanvasProjectContextMenu({ menu, node, screenToCanvas, ...props 
     const menuPosition = () => (menu.type === "canvas" ? menu.position : screenToCanvas(menu.x, menu.y));
     return (
         <CanvasNodeContextMenu
+            containerRef={props.containerRef}
+            viewportRef={props.viewportRef}
             menu={menu}
             node={node}
             workspaceMode={props.workspaceMode}

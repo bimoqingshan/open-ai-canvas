@@ -73,6 +73,9 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         next: "Idée suivante",
     },
     library: {
+        insertText: "Insérer du texte",
+        insertTextCount: "Insérer du texte ({{count}})",
+        selectTeamText: "Sélectionnez une ressource texte non archivée de cet espace.",
         unsupportedKind: "Ce type de ressource ne peut pas encore servir de référence",
         imageOnly: "La création d'images n'accepte que des images de référence",
         audioOnly: "La création audio n'accepte que des références audio",
@@ -98,6 +101,19 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         nodeCount: "{{count}} nœuds",
         empty: "Aucun canevas pour l'instant. Déposez ici votre première idée.",
         loginHint: "Connectez-vous pour voir vos canevas récents ici.",
+    },
+    inputChange: {
+        usePrompt: "Utiliser cette consigne en mode {{mode}} ?",
+        switchMode: "Passer en mode {{mode}} ?",
+        replace: "Remplacer",
+        append: "Ajouter à la suite",
+        referenceWarning: "Le passage en mode {{mode}} supprime les références incompatibles ou en surnombre ainsi que leurs mentions dans la consigne.",
+        busy: "Attendez la fin de l’envoi ou du téléversement des références avant de changer de mode ou de consigne.",
+    },
+    workbenchSearch: {
+        image: "Atelier image",
+        video: "Atelier vidéo",
+        failed: "Certains outils de l’atelier n’ont pas pu être chargés.",
     },
     references: {
         targetMissing: "La référence à remplacer n'existe pas",

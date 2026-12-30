@@ -100,12 +100,13 @@ export function AssetCard({
         onOpen();
     };
     return (
-        <AssetLibraryCard selected={selected}>
-            <AssetCover asset={asset} selected={selected} isTrash={isTrash} onSelect={onSelect} onOpen={handleCardClick} menuItems={menuItems} arkProgress={arkProgress} />
+        <AssetLibraryCard selected={selected} className={selectionMode ? "is-selecting" : undefined}>
+            <AssetCover asset={asset} selected={selected} selectionMode={selectionMode} isTrash={isTrash} onSelect={onSelect} onOpen={handleCardClick} menuItems={menuItems} arkProgress={arkProgress} />
             <div className="relative flex-1">
                 <button
                     type="button"
                     className={`asset-collection-body block w-full px-0.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--workspace-accent)] ${!isTrash && onRename ? "pr-9" : ""}`}
+                    aria-pressed={selectionMode ? selected : undefined}
                     onClick={handleCardClick}
                 >
                     <div className="flex min-w-0 items-center justify-between gap-2">
@@ -151,6 +152,7 @@ export function isKnownAssetKind(kind: unknown): kind is AssetKind {
 export function AssetCover({
     asset,
     selected,
+    selectionMode = false,
     isTrash = false,
     onSelect,
     onOpen,
@@ -159,6 +161,7 @@ export function AssetCover({
 }: {
     asset: LibraryAsset;
     selected: boolean;
+    selectionMode?: boolean;
     isTrash?: boolean;
     onSelect: (selected: boolean, range?: boolean) => void;
     onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -176,7 +179,7 @@ export function AssetCover({
     const visualMedia = asset.kind === "image" || asset.kind === "video";
     return (
         <AssetLibraryCardMedia className={isLight ? "assets-cover is-light" : "assets-cover"}>
-            <button type="button" className="assets-cover-link" onClick={onOpen} aria-label={`查看素材：${asset.title}`}>
+            <button type="button" className="assets-cover-link" onClick={onOpen} aria-pressed={selectionMode ? selected : undefined} aria-label={`${selectionMode ? "选择" : "查看"}素材：${asset.title}`}>
                 {asset.kind === "audio" ? (
                     <AudioWaveCover asset={asset} />
                 ) : asset.kind === "entity" && (asset.category === "environment" || asset.category === "prop") ? (

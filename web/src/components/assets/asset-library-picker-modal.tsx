@@ -46,10 +46,10 @@ export const ASSET_PICKER_MEDIA_KIND_LABELS: Record<AssetPickerMediaKind, string
 const DEFAULT_MEDIA_KINDS: AssetPickerMediaKind[] = ["image", "video", "audio"];
 const PICKER_SKELETON_CARDS = 8;
 
-export function officialAssetMediaKind(remoteKind?: string, mediaKind: AssetPickerMediaKind | "all" = "all"): "image" | "video" | undefined {
+export function officialAssetMediaKind(remoteKind?: string, mediaKind: AssetPickerMediaKind | "all" = "all"): "image" | "video" | "audio" | undefined {
     if (remoteKind === "image" || remoteKind === "video") return remoteKind;
     if (remoteKind) return undefined;
-    return mediaKind === "image" || mediaKind === "video" ? mediaKind : undefined;
+    return mediaKind === "image" || mediaKind === "video" || mediaKind === "audio" ? mediaKind : undefined;
 }
 
 export type AssetLibraryPickerItem = {
@@ -157,6 +157,8 @@ type Props = {
     includeLocalItemsWithRemote?: boolean;
     /** 远端素材库里的角色卡是否展示并可选（插入画布时会作为角色卡节点）。 */
     allowCharacters?: boolean;
+    /** 非项目入口只有能处理 officialAsset 直引时才显示官方来源。 */
+    allowOfficial?: boolean;
     /** 调用方能处理 onConfirm 的 pickedItems 时设为 true：远端分页里不在本地缓存的素材也可选。 */
     acceptRemoteItems?: boolean;
     /** 远端条目不依赖本地缓存，仍需按调用方当前能力校验。 */
@@ -203,6 +205,7 @@ export function AssetLibraryPickerModal({
     remoteKind,
     includeLocalItemsWithRemote = false,
     allowCharacters = false,
+    allowOfficial = Boolean(projectId),
     acceptRemoteItems = false,
     remoteItemDisabledReason,
     mediaKinds = DEFAULT_MEDIA_KINDS,
@@ -256,7 +259,7 @@ export function AssetLibraryPickerModal({
     // 两个来源同时读取，角标不能随当前选中的来源切换统计口径。
     const remoteEnabled = (remoteLibrary || Boolean(projectId)) && Boolean(userId);
     const officialMediaKind = officialAssetMediaKind(remoteKind, mediaKind);
-    const officialAvailable = !remoteKind || Boolean(officialMediaKind);
+    const officialAvailable = allowOfficial && !workspaceTeamId && (!remoteKind || Boolean(officialMediaKind));
     const officialEnabled = open && Boolean(userId) && sessionHydrated && officialAvailable;
     useEffect(() => {
         const timer = window.setTimeout(() => setRemoteKeyword(keyword.trim()), 250);
@@ -485,7 +488,7 @@ export function AssetLibraryPickerModal({
                 id: asset.id,
                 title: asset.title,
                 category: asset.category || item.category,
-                kindLabel: item.mediaType === "video" ? "视频" : "图片",
+                kindLabel: ASSET_PICKER_MEDIA_KIND_LABELS[item.mediaType],
                 asset,
                 description: asset.note || item.description,
                 searchText: item.tags.join(" "),
@@ -1004,13 +1007,14 @@ export function pickerItemMediaKind(item: AssetLibraryPickerItem): AssetPickerMe
 }
 
 function OfficialPickerCard({ item, importing, onImport, projectId }: { item: OfficialAsset; importing: boolean; onImport: () => void; projectId?: string }) {
+    const icon = <div className="assets-cover-fallback">{kindIcon(officialAssetToPickerItem(item))}</div>;
     return (
         <AssetLibraryCard className="asset-picker-card relative">
             <div className="assets-cover asset-picker-card-media">
-                <CachedResourceImage variant="thumbnail" storageKey={item.coverStorageKey} alt={item.title} decoding="async" fallback={<div className="assets-cover-fallback">{item.mediaType === "video" ? <Video /> : <ImageIcon />}</div>} />
+                {item.mediaType === "audio" ? icon : <CachedResourceImage variant="thumbnail" storageKey={item.coverStorageKey} alt={item.title} decoding="async" fallback={icon} />}
                 <span className="assets-cover-vignette" aria-hidden="true" />
                 <span className="assets-cover-badges">
-                    <span className="assets-cover-badge is-kind">官方{item.mediaType === "video" ? "视频" : "图片"}</span>
+                    <span className="assets-cover-badge is-kind">官方{ASSET_PICKER_MEDIA_KIND_LABELS[item.mediaType]}</span>
                 </span>
             </div>
             <div className="asset-picker-card-copy">
@@ -1028,7 +1032,7 @@ function OfficialPickerCard({ item, importing, onImport, projectId }: { item: Of
             </div>
             <div className="flex gap-2 px-3 pb-3">
                 <Button type="primary" size="small" loading={importing} onClick={onImport}>
-                    {projectId ? "加入当前项目" : "加入素材库"}
+                    {projectId ? "加入当前项目" : "引用到画布"}
                 </Button>
             </div>
         </AssetLibraryCard>

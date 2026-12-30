@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import type { CanvasResourceReference } from "../src/lib/canvas/canvas-resource-references";
 
 const dom = new Window({ url: "http://localhost/" });
 const originals = new Map<string, PropertyDescriptor | undefined>();
@@ -30,6 +31,11 @@ const { createRoot } = await import("react-dom/client");
 const { ConfigProvider } = await import("antd");
 const { CanvasImagePreview } = await import("../src/components/canvas/canvas-image-preview");
 const { CanvasViewport } = await import("../src/components/canvas/canvas-viewport");
+const { ConnectedReferenceShelf } = await import("../src/components/canvas/canvas-node-prompt-references");
+const { ReferencePreview } = await import("../src/components/canvas/canvas-mention-menu");
+const { useResolvedCanvasResourceReferences } = await import("../src/components/canvas/use-resolved-canvas-resource-references");
+const { canvasThemes } = await import("../src/lib/canvas-theme");
+const { apiClient } = await import("../src/services/api/request");
 
 afterAll(() => {
     dom.happyDOM.abort();
@@ -131,6 +137,202 @@ async function wheel(target: Element, deltaY: number, options: { clientX?: numbe
     await act(async () => target.dispatchEvent(event as unknown as Event));
     return event;
 }
+
+test("参考架拖拽实时让位和预览序号，松手后才提交，保留键盘、触屏滚动与拖入替换", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const references: CanvasResourceReference[] = ["a", "b", "c", "d"].map((id) => ({ id, nodeId: id, active: true, label: id, title: id, kind: "image", previewUrl: portrait }));
+    const orders: string[][] = [];
+    const inserted: string[] = [];
+    const replaced: string[] = [];
+    try {
+        await act(async () =>
+            root.render(
+                <ConnectedReferenceShelf theme={canvasThemes.light} references={references} onInsert={(ref) => inserted.push(ref.nodeId)} onReorder={(ids) => orders.push(ids)} onReplaceReference={(ref, source) => replaced.push(ref.nodeId, source)} />,
+            ),
+        );
+        const track = host.querySelector<HTMLElement>(".canvas-node-composer-references-track")!;
+        const chips = [...host.querySelectorAll<HTMLElement>("[data-reference-chip]")];
+        const numbers = () => [...host.querySelectorAll(".canvas-node-reference-order")].map((item) => item.textContent);
+        Object.defineProperty(track, "offsetWidth", { value: 216 });
+        // happy-dom 没有布局引擎，模拟容器到达内容末尾时停止滚动。
+        let scrollLeft = 0;
+        Object.defineProperty(track, "scrollLeft", {
+            get: () => scrollLeft,
+            set: (value: number) => {
+                scrollLeft = Math.min(64, Math.max(0, value));
+            },
+        });
+        track.getBoundingClientRect = () => new dom.DOMRect(100, 0, 432, 120) as unknown as DOMRect;
+        chips.forEach((chip, i) => {
+            chip.getBoundingClientRect = () => new dom.DOMRect(100 + i * 144, 0, 128, 120) as unknown as DOMRect;
+        });
+        const label = chips[0].querySelector<HTMLButtonElement>(".canvas-node-reference-label")!;
+        const handle = chips[1].querySelector<HTMLButtonElement>(".canvas-node-reference-drag-handle")!;
+        let captured: number | null = null;
+        for (const button of [label, handle]) {
+            button.setPointerCapture = (id) => {
+                captured = id;
+            };
+            button.hasPointerCapture = (id) => captured === id;
+            button.releasePointerCapture = () => {
+                captured = null;
+            };
+        }
+        const pointer = async (target: HTMLElement, type: string, clientX: number, pointerType = "mouse") => {
+            await act(async () => target.dispatchEvent(new dom.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 4, pointerType, button: 0, clientX, clientY: 20 }) as unknown as Event));
+        };
+        await pointer(label, "pointerdown", 150);
+        await pointer(label, "pointermove", 420);
+        expect(numbers()).toEqual(["3", "1", "2", "4"]);
+        expect(chips[1].style.transform).toBe("translateX(-72px)");
+        expect(orders).toEqual([]);
+        await pointer(label, "pointerup", 420);
+        expect(captured).toBeNull();
+        expect(orders).toEqual([["b", "c", "a", "d"]]);
+        await act(async () => label.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail: 1 }) as unknown as Event));
+        expect(inserted).toEqual([]);
+        await pointer(label, "pointerdown", 150, "touch");
+        await pointer(label, "pointermove", 320, "touch");
+        expect(captured).toBeNull();
+        expect(track.dataset.reordering).toBeUndefined();
+        await pointer(handle, "pointerdown", 277, "touch");
+        await pointer(handle, "pointermove", 530, "touch");
+        await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(track.scrollLeft).toBeGreaterThan(0);
+        const esc = new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        await act(async () => window.dispatchEvent(esc as unknown as Event));
+        expect(esc.defaultPrevented).toBe(true);
+        expect(captured).toBeNull();
+        expect(numbers()).toEqual(["1", "2", "3", "4"]);
+        await pointer(handle, "pointerup", 530, "touch");
+        expect(orders).toHaveLength(1);
+        await act(async () => handle.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }) as unknown as Event));
+        expect(orders[1]).toEqual(["b", "a", "c", "d"]);
+        const drop = new dom.Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: { getData: (type: string) => (type === "application/x-canvas-image-node-id" ? "new" : "") } });
+        await act(async () => chips[0].dispatchEvent(drop as unknown as Event));
+        expect(replaced).toEqual(["a", "new"]);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+test("参考素材列表只请求缩略图，点开时取对应原图，视频使用独立首帧图片资源", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const adapter = apiClient.defaults.adapter;
+    const requests: { resourceId: string; purpose: string; variant: string }[] = [];
+    let accessBatch = Promise.withResolvers<void>();
+    const references: CanvasResourceReference[] = [
+        { id: "photo", nodeId: "photo", kind: "image", active: true, storageKey: "resource:shelf-photo", title: "静物", label: "图片1" },
+        { id: "clip", nodeId: "clip", kind: "video", active: true, storageKey: "resource:shelf-video", previewStorageKey: "resource:shelf-frame", title: "视频", label: "视频1" },
+    ];
+    function Shelf() {
+        const resolved = useResolvedCanvasResourceReferences(references);
+        return <ConnectedReferenceShelf theme={canvasThemes.light} references={resolved} onInsert={() => {}} />;
+    }
+    apiClient.defaults.adapter = async (config) => {
+        const batch: typeof requests = JSON.parse(String(config.data));
+        requests.push(...batch);
+        accessBatch.resolve();
+        const items = batch.map(({ resourceId, variant }) => ({ access: { url: `https://cdn.example.com/${resourceId}-${variant}.png`, delivery: "cdn", actualVariant: variant } }));
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { items } } };
+    };
+    try {
+        await act(async () =>
+            root.render(
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <Shelf />
+                </ConfigProvider>,
+            ),
+        );
+        await act(async () => accessBatch.promise);
+        expect(requests).toEqual([
+            { resourceId: "shelf-photo", purpose: "display", variant: "thumbnail" },
+            { resourceId: "shelf-frame", purpose: "display", variant: "thumbnail" },
+        ]);
+        for (const [title, resourceId] of [
+            ["静物", "shelf-photo"],
+            ["视频", "shelf-frame"],
+        ]) {
+            const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="预览 ${title}"]`)!;
+            accessBatch = Promise.withResolvers<void>();
+            await act(async () => trigger.click());
+            await act(async () => accessBatch.promise);
+            expect(requests.at(-1)).toEqual({ resourceId, purpose: "display", variant: "original" });
+            const image = document.querySelector<HTMLImageElement>(".canvas-image-preview-modal img")!;
+            expect(image.src).toEndWith(`/${resourceId}-original.png`);
+            expect(trigger.querySelector("img")?.src).toEndWith(`/${resourceId}-thumbnail.png`);
+            await act(async () => image.dispatchEvent(new dom.Event("error") as unknown as Event));
+            expect(document.querySelector('.canvas-image-preview-modal [role="alert"]')?.textContent).toContain("图片暂时无法显示");
+            await act(async () => document.querySelector<HTMLButtonElement>(".canvas-image-preview-modal .ant-modal-close")!.click());
+        }
+        expect(requests).toHaveLength(4);
+    } finally {
+        apiClient.defaults.adapter = adapter;
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+test("@ 候选图片、独立视频封面和角色图失效时只刷新对应缩略图，同一资源连续失败不重复签名", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const adapter = apiClient.defaults.adapter;
+    const requests: { resourceId: string; purpose: string; variant: string }[] = [];
+    const references: CanvasResourceReference[] = [
+        { id: "photo", nodeId: "photo", kind: "image", active: true, storageKey: "resource:mention-image", title: "照片", label: "照片" },
+        { id: "clip", nodeId: "clip", kind: "video", active: true, storageKey: "resource:mention-video", previewStorageKey: "resource:mention-poster", title: "视频", label: "视频" },
+        { id: "actor", nodeId: "actor", kind: "character", active: true, storageKey: "resource:mention-actor", title: "角色", label: "角色" },
+    ];
+    function Candidates() {
+        const items = useResolvedCanvasResourceReferences(references);
+        return (
+            <>
+                {items.map((reference) => (
+                    <ReferencePreview key={reference.id} reference={reference} />
+                ))}
+            </>
+        );
+    }
+    const ids = ["mention-image", "mention-poster", "mention-actor"];
+    let completed = Promise.withResolvers<void>();
+    apiClient.defaults.adapter = async (config) => {
+        const batch: typeof requests = JSON.parse(String(config.data));
+        requests.push(...batch);
+        const items = batch.map(({ resourceId, variant }) => ({
+            access: { url: `https://cdn.example.com/${resourceId}-${requests.filter((r) => r.resourceId === resourceId).length}.png`, delivery: "cdn", actualVariant: variant, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+        }));
+        if (requests.length % ids.length === 0) completed.resolve();
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { items } } };
+    };
+    try {
+        await act(async () => root.render(<Candidates />));
+        await act(async () => completed.promise);
+        const images = [...host.querySelectorAll("img")];
+        expect(images.map((img) => img.src)).toEqual(ids.map((id) => `https://cdn.example.com/${id}-1.png`));
+        const fail = () =>
+            act(async () => {
+                for (const img of images) img.dispatchEvent(new dom.Event("error") as unknown as Event);
+            });
+        completed = Promise.withResolvers<void>();
+        await fail();
+        await act(async () => completed.promise);
+        expect(images.map((img) => img.src)).toEqual(ids.map((id) => `https://cdn.example.com/${id}-2.png`));
+        await fail();
+        await act(async () => Bun.sleep(50));
+        expect(requests).toEqual([...ids, ...ids].map((resourceId) => ({ resourceId, purpose: "display", variant: "thumbnail" })));
+    } finally {
+        await act(async () => root.unmount());
+        apiClient.defaults.adapter = adapter;
+        host.remove();
+    }
+});
 
 test("竖图和横图以完整比例显示，图片及展示区无描边且保留阴影", async () => {
     const f = await fixture();

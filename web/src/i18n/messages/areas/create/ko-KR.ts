@@ -72,6 +72,9 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         next: "다음 아이디어",
     },
     library: {
+        insertText: "텍스트 삽입",
+        insertTextCount: "텍스트 삽입 ({{count}})",
+        selectTeamText: "현재 공간에서 보관 처리되지 않은 텍스트 소재를 선택하세요.",
         unsupportedKind: "이 유형의 소재는 아직 창작 참고로 사용할 수 없습니다",
         imageOnly: "이미지 창작은 참고 이미지만 지원합니다",
         audioOnly: "오디오 창작은 참고 오디오만 지원합니다",
@@ -97,6 +100,19 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         nodeCount: "노드 {{count}}개",
         empty: "아직 캔버스가 없습니다. 첫 아이디어를 여기에 남겨 보세요.",
         loginHint: "로그인하면 최근 캔버스가 여기에 표시됩니다.",
+    },
+    inputChange: {
+        usePrompt: "{{mode}} 모드에서 이 프롬프트를 사용할까요?",
+        switchMode: "{{mode}} 모드로 전환할까요?",
+        replace: "바꾸기",
+        append: "뒤에 추가",
+        referenceWarning: "{{mode}} 모드로 전환하면 지원되지 않거나 모델의 허용 개수를 초과하는 참조 자료와 해당 프롬프트 멘션이 삭제됩니다.",
+        busy: "제출 또는 참조 자료 업로드가 완료된 후 모드를 전환하거나 새 프롬프트를 사용하세요.",
+    },
+    workbenchSearch: {
+        image: "이미지 작업대",
+        video: "동영상 작업대",
+        failed: "일부 작업대 도구를 불러오지 못했습니다.",
     },
     references: {
         targetMissing: "교체할 참고 내용이 없습니다",

@@ -247,6 +247,9 @@ export const zhCN = {
         next: "下一张灵感",
     },
     library: {
+        insertText: "插入文本",
+        insertTextCount: "插入文本（{{count}}）",
+        selectTeamText: "请选择当前空间中未归档的文本素材",
         unsupportedKind: "此类型素材暂不支持作为创作参考",
         imageOnly: "图片创作仅支持参考图",
         audioOnly: "音频创作仅支持参考音频",
@@ -272,6 +275,19 @@ export const zhCN = {
         nodeCount: "{{count}} 个节点",
         empty: "还没有画布，把第一个想法留在这里。",
         loginHint: "登录后，最近的画布会显示在这里。",
+    },
+    inputChange: {
+        usePrompt: "在{{mode}}模式使用新提示词？",
+        switchMode: "切换到{{mode}}模式？",
+        replace: "替换",
+        append: "追加",
+        referenceWarning: "切换到{{mode}}模式后，不兼容或超出模型数量限制的参考素材及其提示词标记会被移除。",
+        busy: "请等待提交或参考素材上传完成后再切换模式或使用新提示词",
+    },
+    workbenchSearch: {
+        image: "图片工作台",
+        video: "视频工作台",
+        failed: "部分工作台场景暂时无法加载",
     },
     references: {
         targetMissing: "要替换的参考内容不存在",

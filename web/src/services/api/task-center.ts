@@ -164,8 +164,19 @@ function assertTeamSupportedTask(input: CreateTaskInput) {
     }
 }
 
+async function prepareTaskProject(id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const session = captureUserSession();
+    const { prepareCanvasDraftForTask } = await import("@/services/user-data-sync");
+    assertCurrentUserSession(session);
+    await prepareCanvasDraftForTask(id);
+    assertCurrentUserSession(session);
+    signal?.throwIfAborted();
+}
+
 async function quoteTeamGenerationTask(input: CreateTaskInput, signal?: AbortSignal) {
     const session = captureUserSession();
+    if (input.projectId) await prepareTaskProject(input.projectId, signal);
     const quote = await http.post<{ maxChargeMicrocredits: number }>("/tasks/quote", input, { signal });
     assertCurrentUserSession(session);
     if (!Number.isSafeInteger(quote.maxChargeMicrocredits) || quote.maxChargeMicrocredits < 0) throw new Error("未取得有效的积分报价");
@@ -203,8 +214,9 @@ export async function createGenerationTask(input: CreateTaskInput, options?: Cre
             }
         }
         input = { ...input, maxChargeMicrocredits, idempotencyKey };
-    } else if (idempotencyKey) {
-        input = { ...input, idempotencyKey };
+    } else {
+        if (input.projectId) await prepareTaskProject(input.projectId, options?.signal);
+        if (idempotencyKey) input = { ...input, idempotencyKey };
     }
     return http.post<GenerationTask>("/tasks", input, { signal: options?.signal }).then((task) => {
         recordDiagnosticEvent({ level: "info", category: "task", message: "任务已创建", taskId: task.id, projectId: task.projectId });

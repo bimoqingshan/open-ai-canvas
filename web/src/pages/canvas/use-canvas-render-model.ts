@@ -18,7 +18,7 @@ import { reuseCanvasReferenceListMap, reuseCanvasReferenceMap } from "@/lib/canv
 import { buildSkillMentionReferences } from "@/lib/canvas/canvas-skill-mentions";
 import { buildCanvasConnectionIndex, type CanvasIndexedConnection } from "@/lib/canvas/canvas-connection-index";
 import { retainCanvasLayoutNodes } from "@/lib/canvas/canvas-layout-snapshot";
-import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds, type CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
+import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds } from "@/lib/canvas/canvas-spatial-index";
 import { canvasMediaDensity, canvasOverviewMode, resolveCanvasNodeLOD, type CanvasMediaDensity, type CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { nodeGenerationPrompt } from "@/lib/canvas/generation-contract";
 import { intersectsCanvasBounds, selectCanvasVisibleNodes } from "@/lib/canvas/canvas-node-visibility";
@@ -193,13 +193,15 @@ export function useCanvasRenderModel({
         layoutNodesRef.current = retained;
         return retained;
     }, [nodes]);
-    const nodeSpatialIndexRef = useRef<{ source: CanvasNodeData[]; index: CanvasSpatialIndex<string> } | null>(null);
-    const nodeSpatialIndex = useMemo(() => {
-        const previous = nodeSpatialIndexRef.current;
-        if (previous?.source === layoutNodes) return previous.index;
-        const index = buildCanvasSpatialIndex(layoutNodes.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node.id })));
-        nodeSpatialIndexRef.current = { source: layoutNodes, index };
-        return index;
+    const { nodeSpatialIndex, nodeRank } = useMemo(() => {
+        const nodeRank = new Map<string, number>();
+        const nodeSpatialIndex = buildCanvasSpatialIndex(
+            layoutNodes.map((node, index) => {
+                nodeRank.set(node.id, index);
+                return { id: node.id, bounds: canvasNodeBounds(node), value: node.id };
+            }),
+        );
+        return { nodeSpatialIndex, nodeRank };
     }, [layoutNodes]);
     const renderedNodeIdsRef = useRef<Set<string>>(new Set());
     const forcedRenderNodeIds = useMemo(() => new Set([...selectedNodeIds, ...(dragPreview?.nodeIds || [])]), [dragPreview, selectedNodeIds]);
@@ -251,18 +253,63 @@ export function useCanvasRenderModel({
     useEffect(() => {
         previousDensity.current = density;
     }, [density]);
+    // 多选只保证节点可见，不能因此同时挂载所有编辑控件。
+    const activeNodeId = selectedNodeIds.size === 1 ? [...selectedNodeIds][0] : null;
+    const menuNodeId = contextMenu?.type === "node" ? contextMenu.nodeId : null;
+    const priorityIds = useMemo(() => {
+        const ids = new Set<string>();
+        for (const id of [
+            activeNodeId,
+            menuNodeId,
+            infoNodeId,
+            cropNodeId,
+            regionEditNodeId,
+            imageEditNodeId,
+            annotationNodeId,
+            splitNodeId,
+            upscaleNodeId,
+            superResolveNodeId,
+            angleNodeId,
+            lightingNodeId,
+            emotionNodeId,
+            previewNodeId,
+            previsNodeId,
+            scriptEditorNodeId,
+            dialogNodeId,
+        ]) {
+            if (id) ids.add(id);
+        }
+        return ids;
+    }, [
+        activeNodeId,
+        menuNodeId,
+        infoNodeId,
+        cropNodeId,
+        regionEditNodeId,
+        imageEditNodeId,
+        annotationNodeId,
+        splitNodeId,
+        upscaleNodeId,
+        superResolveNodeId,
+        angleNodeId,
+        lightingNodeId,
+        emotionNodeId,
+        previewNodeId,
+        previsNodeId,
+        scriptEditorNodeId,
+        dialogNodeId,
+    ]);
     const nodeRenderLODById = useMemo(() => {
         const result = new Map<string, CanvasNodeRenderLOD>();
         for (const node of candidateNodes) {
-            // Selection/drag keeps every node visible, not every editor mounted.
-            const editing = selectedNodeIds.size === 1 && selectedNodeIds.has(node.id);
+            const editing = priorityIds.has(node.id);
             const inView = intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.view);
             const inEntry = intersectsCanvasBounds(canvasNodeBounds(node), renderBounds.enter);
             const lightweight = overview || (density.dense && density.small.has(node.id));
             result.set(node.id, resolveCanvasNodeLOD(lightweight, inView, inEntry, editing));
         }
         return result;
-    }, [overview, density, selectedNodeIds, renderBounds.enter, renderBounds.view, candidateNodes]);
+    }, [overview, density, priorityIds, renderBounds.enter, renderBounds.view, candidateNodes]);
     useEffect(() => {
         renderedNodeIdsRef.current = new Set(candidateNodes.map((node) => node.id));
     }, [candidateNodes]);
@@ -275,8 +322,7 @@ export function useCanvasRenderModel({
         return semanticNodesRef.current;
     }, [nodes]);
 
-    const selectedNodeIdForToolbar = selectedNodeIds.size === 1 ? [...selectedNodeIds][0] : null;
-    const toolbarCandidate = selectedNodeIdForToolbar ? nodeById.get(selectedNodeIdForToolbar) || null : null;
+    const toolbarCandidate = activeNodeId ? nodeById.get(activeNodeId) || null : null;
     const toolbarNode = isFrameNode(toolbarCandidate) ? null : toolbarCandidate;
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
@@ -291,9 +337,6 @@ export function useCanvasRenderModel({
     const emotionNode = emotionNodeId ? nodeById.get(emotionNodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
-    // Hover only drives transient affordances (toolbar/handles). Selection is
-    // the explicit focus action that raises a node and highlights its graph.
-    const activeNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
 
     const selectedNodeBounds = useMemo(() => {
         if (selectedNodeIds.size < 2) return null;
@@ -504,6 +547,7 @@ export function useCanvasRenderModel({
         contextMenuNode,
         cropNode,
         displayConnections,
+        connectionIndex: connectionSpatialIndex.index,
         queryGesturePreview,
         frameChildrenById,
         layoutNodes,
@@ -513,6 +557,8 @@ export function useCanvasRenderModel({
         allCanvasResourceReferences,
         mentionReferencesByNodeId,
         nodeById,
+        nodeRank,
+        priorityIds,
         nodeRenderLODById,
         nodeSpatialIndex,
         previewNode,

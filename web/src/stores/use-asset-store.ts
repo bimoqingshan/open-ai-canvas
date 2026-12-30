@@ -9,9 +9,10 @@ import { parseCanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision
 import { loadDocument, saveDocument } from "@/lib/partitioned-document";
 import { rawDocumentStorage, localForageStorageForScope } from "@/lib/localforage-storage";
 import { sha256Hex } from "@/lib/sha256";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope, type UserSessionSnapshot } from "@/lib/user-scope";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
-import { cleanupUnusedImages, collectImageStorageKeys, resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { cleanupUnusedImages, collectImageStorageKeys, resolveImageUrl } from "@/services/image-storage";
+import { inlineMediaUploadIdentity, uploadInlineDataUrl } from "@/services/user-data-sync-media";
 import { cleanupUnusedMedia, collectMediaStorageKeys, resolveMediaUrl } from "@/services/file-storage";
 import { flushGenerationAssetStorageLocks, insertOrReturnGenerationAsset, withGenerationArtifactCommitLock, withGenerationAssetStorageLock } from "@/services/generation-asset-repository";
 import { CANVAS_STORE_KEY, commitPendingCanvasStorePersistenceLocked, pendingCanvasStorePersistence, withCanvasStorePersistenceLock } from "@/stores/canvas/use-canvas-store";
@@ -120,6 +121,7 @@ const assetOperations = new Set<Promise<unknown>>();
 const assetOperationScopes = new Map<Promise<unknown>, string>();
 const generationAssetFailures = new Map<string, unknown>();
 const generationAssetDefaults = new Map<string, Map<string, Asset>>();
+const legacyImageMigrations = new Map<string, UserSessionSnapshot>();
 const MAX_GENERATION_ASSET_DEFAULTS_PER_SCOPE = 200;
 const validatedAssetObjects = new WeakSet<Asset>();
 
@@ -158,6 +160,7 @@ export function evictAssetStoreScopeCaches(scope?: string) {
         assetMemoryStates.delete(scope);
         observedAssetPersists.delete(scope);
         queuedAssetPersists.delete(scope);
+        legacyImageMigrations.delete(scope);
         generationAssetDefaults.delete(scope);
         const failurePrefix = `${scope}\0`;
         for (const key of [...generationAssetFailures.keys()]) {
@@ -170,6 +173,7 @@ export function evictAssetStoreScopeCaches(scope?: string) {
     assetMemoryStates.clear();
     observedAssetPersists.clear();
     queuedAssetPersists.clear();
+    legacyImageMigrations.clear();
     generationAssetDefaults.clear();
     generationAssetFailures.clear();
 }
@@ -251,12 +255,12 @@ async function writeQueuedAssetPersist(scope: string, _token: number) {
     await withGenerationAssetStorageLock(scope, () => commitPendingAssetStorePersistenceLocked(scope));
 }
 
-async function readPersistedAssetDocumentForScope(scope: string): Promise<{ storage: ReturnType<typeof rawDocumentStorage>; raw: string | null; document: AssetStorageDocument }> {
+async function readPersistedAssetDocumentForScope(scope: string) {
     const storage = rawDocumentStorage(scope);
     const raw = await storage.getItem(ASSET_STORE_KEY);
     const cached = committedAssets.get(scope);
     if (cached && cached.index === raw) {
-        return { storage, raw, document: cached.document };
+        return { storage, raw, document: cached.document, hasInvalidRecords: false };
     }
     const recovery = parseAssetStorageDocumentRecovering(await loadDocument(storage, ASSET_STORE_KEY, raw));
     if (recovery.invalid.length) {
@@ -265,7 +269,7 @@ async function readPersistedAssetDocumentForScope(scope: string): Promise<{ stor
             invalid: recovery.invalid,
         });
     }
-    return { storage, raw, document: recovery.document };
+    return { storage, raw, document: recovery.document, hasInvalidRecords: recovery.invalid.length > 0 };
 }
 
 /**
@@ -391,7 +395,8 @@ if (typeof window !== "undefined") {
 
 const assetStorage: PersistStorage<AssetStore> = {
     getItem: async (name) => {
-        const scope = getActiveUserScope();
+        const session = captureUserSession(true);
+        const { scope } = session;
         const value = await localForageStorageForScope(scope).getItem(name);
         if (!value) {
             assetMemoryStates.set(scope, { assets: [] });
@@ -419,6 +424,7 @@ const assetStorage: PersistStorage<AssetStore> = {
                 }
             }),
         );
+        assertCurrentUserSession(session, true);
         const hydratedDocument = { ...document, state: { assets } };
         assetMemoryStates.set(scope, { assets });
         recordAssetStorageDocument(scope, hydratedDocument);
@@ -454,9 +460,62 @@ async function normalizePersistedAsset(asset: Asset): Promise<Asset> {
             data: { ...asset.data, dataUrl: await resolveImageUrl(storageKey, asset.data.dataUrl) },
         };
     }
-    if (!asset.data.dataUrl.startsWith("data:image/")) return asset;
-    const image = await uploadImage(asset.data.dataUrl);
-    return { ...asset, coverUrl: asset.coverUrl.startsWith("data:image/") ? image.url : asset.coverUrl, data: { ...asset.data, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes, mimeType: image.mimeType } };
+    return asset;
+}
+
+function isInlineImage(asset: Asset): asset is ImageAsset {
+    return asset.kind === "image" && !asset.data.storageKey && asset.data.dataUrl.startsWith("data:image/");
+}
+
+async function migrateInlineImages(images: ImageAsset[], session: UserSessionSnapshot) {
+    const { scope, signal } = session;
+    if (legacyImageMigrations.get(scope)?.signal === signal) return;
+    legacyImageMigrations.set(scope, session);
+    const current = () => !signal.aborted && legacyImageMigrations.get(scope) === session && getActiveUserScope() === scope;
+    try {
+        // 网络请求不占用素材写锁，也不阻塞切号前的持久化冲刷。和云同步共用按内容计算的幂等键。
+        const originals = new Map(images.map((image) => [image.id, image.data.dataUrl]));
+        const uploaded = new Map<string, string>();
+        for (const dataUrl of new Set(originals.values())) {
+            if (!current()) return;
+            try {
+                const identity = await inlineMediaUploadIdentity(dataUrl);
+                if (!current()) return;
+                uploaded.set(dataUrl, await uploadInlineDataUrl(dataUrl, identity));
+            } catch (error) {
+                if (!current()) return;
+                console.warn("内嵌图片迁移失败，已保留原始记录", { scope, error: error instanceof Error ? error.message : String(error) });
+            }
+        }
+        if (!current() || !uploaded.size) return;
+
+        await withGenerationAssetStorageLock(scope, async () => {
+            if (!current()) return;
+            const { document, hasInvalidRecords } = await readPersistedAssetDocumentForScope(scope);
+            if (!current() || hasInvalidRecords) return;
+            // 其他标签页可能已经删除或替换图片。只改两边都仍引用原图的记录，保留用户新编辑的其他字段。
+            const durable = new Map(document.state.assets.filter(isInlineImage).map((image) => [image.id, image.data.dataUrl]));
+            let changed = false;
+            const assets = useAssetStore.getState().assets.map((asset) => {
+                if (!isInlineImage(asset)) return asset;
+                const { dataUrl } = asset.data;
+                const key = uploaded.get(dataUrl);
+                if (!key || originals.get(asset.id) !== dataUrl || durable.get(asset.id) !== dataUrl) return asset;
+                const id = resourceIdFromStorageKey(key);
+                if (!id) throw new Error("内嵌图片迁移未返回有效的资源标识");
+                const url = resourceFileUrl(id);
+                changed = true;
+                return { ...asset, coverUrl: asset.coverUrl === dataUrl ? url : asset.coverUrl, data: { ...asset.data, dataUrl: url, storageKey: key } };
+            });
+            if (!changed) return;
+            useAssetStore.setState({ assets });
+            await commitPendingAssetStorePersistenceLocked(scope);
+        });
+    } catch (error) {
+        if (current()) console.warn("内嵌图片迁移结果未能写入本地缓存", { scope, error });
+    } finally {
+        if (legacyImageMigrations.get(scope) === session) legacyImageMigrations.delete(scope);
+    }
 }
 
 export async function generationAssetId(effectKey: string) {
@@ -652,11 +711,18 @@ export const useAssetStore = create<AssetStore>()(
             name: ASSET_STORE_KEY,
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
-            onRehydrateStorage: () => () => {
-                // hydrated 不参与持久化，跳过无意义的空写回。
-                withAssetStorePersistenceSuppressed(() => {
-                    useAssetStore.setState({ hydrated: true });
-                });
+            onRehydrateStorage: () => {
+                const session = captureUserSession(true);
+                return (state) => {
+                    if (session.signal.aborted) return;
+                    // hydrated 不参与持久化，跳过无意义的空写回。
+                    withAssetStorePersistenceSuppressed(() => {
+                        useAssetStore.setState({ hydrated: true });
+                    });
+                    if (!state || observedAssetPersists.get(session.scope)?.assets !== state.assets) return;
+                    const images = state.assets.filter(isInlineImage);
+                    if (images.length) void migrateInlineImages(images, session);
+                };
             },
         },
     ),

@@ -73,6 +73,9 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         next: "Nächste Idee",
     },
     library: {
+        insertText: "Text einfügen",
+        insertTextCount: "Text einfügen ({{count}})",
+        selectTeamText: "Wähle ein nicht archiviertes Text-Asset aus diesem Arbeitsbereich aus.",
         unsupportedKind: "Dieser Asset-Typ kann noch nicht als Referenz verwendet werden",
         imageOnly: "Die Bilderstellung akzeptiert nur Referenzbilder",
         audioOnly: "Die Audiogenerierung akzeptiert nur Referenz-Audio",
@@ -98,6 +101,19 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         nodeCount: "{{count}} Knoten",
         empty: "Noch keine Leinwand. Halte hier deine erste Idee fest.",
         loginHint: "Melde dich an, um hier deine letzten Leinwände zu sehen.",
+    },
+    inputChange: {
+        usePrompt: "Diesen Prompt im Modus „{{mode}}“ verwenden?",
+        switchMode: "Zum Modus „{{mode}}“ wechseln?",
+        replace: "Ersetzen",
+        append: "Anhängen",
+        referenceWarning: "Beim Wechsel zu „{{mode}}“ werden inkompatible und überzählige Referenzen sowie deren Erwähnungen im Prompt entfernt.",
+        busy: "Warte, bis das Senden oder der Upload der Referenzen abgeschlossen ist, bevor du den Modus oder Prompt änderst.",
+    },
+    workbenchSearch: {
+        image: "Bildwerkstatt",
+        video: "Videowerkstatt",
+        failed: "Einige Werkzeuge konnten nicht geladen werden.",
     },
     references: {
         targetMissing: "Die zu ersetzende Referenz existiert nicht",

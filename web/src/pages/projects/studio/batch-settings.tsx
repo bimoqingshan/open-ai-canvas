@@ -3,6 +3,8 @@ import { App, Button, InputNumber, Select, Switch } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { updateDramaSettings, type DramaProductionView } from "@/services/api/drama";
+import { DramaVideoStrategyFields } from "../step-settings";
+import { FallbackModelSettings } from "./fallback-model-settings";
 
 export function BatchSettings({ projectId, production, onClose, onChanged, onAdvanced }: { projectId: string; production: DramaProductionView; onClose: () => void; onChanged: () => void; onAdvanced: () => void }) {
     const { message } = App.useApp();
@@ -48,28 +50,8 @@ export function BatchSettings({ projectId, production, onClose, onChanged, onAdv
                         </div>
                         <Select aria-label="自动重试次数" value={settings.mediaRetries ?? 3} options={[1, 2, 3, 4, 5].map((v) => ({ value: v, label: `${v} 次` }))} onChange={(mediaRetries) => patch({ mediaRetries })} />
                     </div>
-                    <div className="drama-batch-row">
-                        <div className="drama-batch-row-text">
-                            <span>自动切换备用模型</span>
-                            <small>开启后文字任务也会重试。连续两次遇到限流或服务故障后，在剩余次数内优先选用兼容且报价不高于原模型的方案。按量计费以实际用量为准。</small>
-                            {(settings.mediaRetries ?? 3) < 2 && <small>自动重试至少设为 2 次才能切换模型。</small>}
-                        </div>
-                        <Switch aria-label="自动切换备用模型" checked={!!settings.autoFallbackModel} onChange={(autoFallbackModel) => patch({ autoFallbackModel })} />
-                    </div>
-                    <div className="drama-batch-row">
-                        <div className="drama-batch-row-text">
-                            <span>主角参考图失败时等待</span>
-                            <small>只暂停引用失败角色的剧情段。重试参考图或上传替代图后继续。</small>
-                        </div>
-                        <Switch aria-label="主角参考图失败时等待" checked={!!settings.strictCastReferences} onChange={(strictCastReferences) => patch({ strictCastReferences })} />
-                    </div>
-                    <div className="drama-batch-row">
-                        <div className="drama-batch-row-text">
-                            <span>关键帧先行</span>
-                            <small>无需续接上一段尾帧、且模型支持图生视频时，先生成首帧。每段另计一张图片的费用。</small>
-                        </div>
-                        <Switch aria-label="关键帧先行" checked={!!settings.keyframeFirst} onChange={(keyframeFirst) => patch({ keyframeFirst })} />
-                    </div>
+                    <FallbackModelSettings settings={settings} onChange={patch} />
+                    <DramaVideoStrategyFields settings={settings} onChange={patch} />
                     {(
                         [
                             ["imageConcurrency", "参考图并发"],

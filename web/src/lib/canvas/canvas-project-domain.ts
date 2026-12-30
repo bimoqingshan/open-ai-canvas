@@ -522,12 +522,10 @@ function clamp(value: number, min: number, max: number) {
 
 export type NodeAlignmentContext = {
     movingBounds: { left: number; top: number; right: number; bottom: number };
-    targetXLeft: number[];
-    targetXCenter: number[];
-    targetXRight: number[];
-    targetYTop: number[];
-    targetYCenter: number[];
-    targetYBottom: number[];
+    edgesX: number[];
+    edgesY: number[];
+    centersX: number[];
+    centersY: number[];
 };
 
 const compareNumbers = (left: number, right: number) => left - right;
@@ -592,12 +590,11 @@ export function createNodeAlignmentContext(nodes: CanvasNodeData[], initialPosit
     }
     if (!movingCount) return null;
 
-    const targetXLeft: number[] = [];
-    const targetXCenter: number[] = [];
-    const targetXRight: number[] = [];
-    const targetYTop: number[] = [];
-    const targetYCenter: number[] = [];
-    const targetYBottom: number[] = [];
+    // 两侧边缘可交叉拼接，中心仍只对齐中心，避免拖经窄卡片时边缘被吸到卡片内部。
+    const edgesX: number[] = [];
+    const edgesY: number[] = [];
+    const centersX: number[] = [];
+    const centersY: number[] = [];
     for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i];
         if (initialById.has(node.id)) continue;
@@ -605,27 +602,17 @@ export function createNodeAlignmentContext(nodes: CanvasNodeData[], initialPosit
         if (batchRoot && !batchRoot.metadata?.imageBatchExpanded) continue;
         const parent = node.parentId ? nodeById.get(node.parentId) : null;
         if (parent && isFrameNode(parent) && parent.metadata?.frame?.collapsed) continue;
-        targetXLeft.push(node.position.x);
-        targetXCenter.push(node.position.x + node.width / 2);
-        targetXRight.push(node.position.x + node.width);
-        targetYTop.push(node.position.y);
-        targetYCenter.push(node.position.y + node.height / 2);
-        targetYBottom.push(node.position.y + node.height);
+        edgesX.push(node.position.x, node.position.x + node.width);
+        edgesY.push(node.position.y, node.position.y + node.height);
+        centersX.push(node.position.x + node.width / 2);
+        centersY.push(node.position.y + node.height / 2);
     }
-    targetXLeft.sort(compareNumbers);
-    targetXCenter.sort(compareNumbers);
-    targetXRight.sort(compareNumbers);
-    targetYTop.sort(compareNumbers);
-    targetYCenter.sort(compareNumbers);
-    targetYBottom.sort(compareNumbers);
     return {
         movingBounds: { left, top, right, bottom },
-        targetXLeft,
-        targetXCenter,
-        targetXRight,
-        targetYTop,
-        targetYCenter,
-        targetYBottom,
+        edgesX: edgesX.sort(compareNumbers),
+        edgesY: edgesY.sort(compareNumbers),
+        centersX: centersX.sort(compareNumbers),
+        centersY: centersY.sort(compareNumbers),
     };
 }
 
@@ -642,7 +629,7 @@ export function calculateNodeAlignment(context: NodeAlignmentContext | null, raw
     let bestXAbs = threshold;
     let bestXDelta: number | undefined;
     let bestXGuide: number | undefined;
-    for (const candidate of [findClosestAlignmentCandidate(context.targetXLeft, mx0, threshold), findClosestAlignmentCandidate(context.targetXCenter, mx1, threshold), findClosestAlignmentCandidate(context.targetXRight, mx2, threshold)]) {
+    for (const candidate of [findClosestAlignmentCandidate(context.edgesX, mx0, threshold), findClosestAlignmentCandidate(context.centersX, mx1, threshold), findClosestAlignmentCandidate(context.edgesX, mx2, threshold)]) {
         if (candidate && (bestXDelta === undefined || candidate.abs < bestXAbs)) {
             bestXAbs = candidate.abs;
             bestXDelta = candidate.delta;
@@ -653,7 +640,7 @@ export function calculateNodeAlignment(context: NodeAlignmentContext | null, raw
     let bestYAbs = threshold;
     let bestYDelta: number | undefined;
     let bestYGuide: number | undefined;
-    for (const candidate of [findClosestAlignmentCandidate(context.targetYTop, my0, threshold), findClosestAlignmentCandidate(context.targetYCenter, my1, threshold), findClosestAlignmentCandidate(context.targetYBottom, my2, threshold)]) {
+    for (const candidate of [findClosestAlignmentCandidate(context.edgesY, my0, threshold), findClosestAlignmentCandidate(context.centersY, my1, threshold), findClosestAlignmentCandidate(context.edgesY, my2, threshold)]) {
         if (candidate && (bestYDelta === undefined || candidate.abs < bestYAbs)) {
             bestYAbs = candidate.abs;
             bestYDelta = candidate.delta;

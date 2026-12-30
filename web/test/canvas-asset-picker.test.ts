@@ -136,7 +136,9 @@ describe("official asset picker media kind", () => {
         expect(officialAssetMediaKind("text")).toBeUndefined();
         expect(officialAssetMediaKind("image")).toBe("image");
         expect(officialAssetMediaKind(undefined, "video")).toBe("video");
-        expect(officialAssetMediaKind(undefined, "audio")).toBeUndefined();
+        expect(officialAssetMediaKind(undefined, "audio")).toBe("audio");
+        expect(officialAssetMediaKind("image", "audio")).toBe("image");
+        expect(officialAssetMediaKind("text", "audio")).toBeUndefined();
     });
 });
 

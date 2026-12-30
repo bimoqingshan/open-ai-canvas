@@ -39,6 +39,20 @@ test("shareable JSON round-trips a typed snapshot without account, work or datab
     assert.deepEqual(parseDramaSettingsPresetFile(`\uFEFF${raw}`), portable);
 });
 
+test("fallback choices survive batch preset export and can be applied as the only change", () => {
+    const settings = { ...portable.settings, mediaRetries: 3, autoFallbackModel: true, strictCastReferences: true, keyframeFirst: false, imageConcurrency: 4, videoConcurrency: 1, confirmBatch: true, confirmDelete: true, passthrough: true };
+    const fallbackModels = { text: { logicalModelId: "story-v2" }, image: { channelId: "studio", modelKey: "image-v2" }, video: { logicalModelId: "video-v2" } };
+    const next = { ...portable, settings: { ...settings, fallbackModels } };
+    const imported = parseDramaSettingsPresetFile(serializeDramaSettingsPresetFile(next));
+    assert.deepEqual(imported, next);
+    const preview = previewDramaSettingsPreset({ ...portable, settings }, imported, { canEditGrouping: true });
+    assert.deepEqual(preview.settings.fallbackModels, fallbackModels);
+    assert.deepEqual(
+        preview.groups.flatMap((group) => group.changes.map(({ label }) => label)),
+        ["文字备用模型", "图片备用模型", "视频备用模型"],
+    );
+});
+
 test("import rejects wrong versions, unexpected project/provider data and malformed settings before applying", () => {
     const document = JSON.parse(serializeDramaSettingsPresetFile(portable));
     assert.throws(() => parseDramaSettingsPresetFile("{"), /JSON/);
@@ -56,6 +70,9 @@ test("import rejects wrong versions, unexpected project/provider data and malfor
         { settings: { ...portable.settings, assets: { ...portable.settings.assets, scenePrompt: "{{未知变量}}" } } },
         { settings: { ...portable.settings, models: { ...portable.settings.models, text: { logicalModelId: "valid", personalChannel: true } } } },
         { settings: { ...portable.settings, models: { ...portable.settings.models, video: { channelId: "incomplete" } } } },
+        { settings: { ...portable.settings, fallbackModels: { text: { channelId: "studio" } } } },
+        { settings: { ...portable.settings, fallbackModels: { video: { logicalModelId: "id", channelId: "studio", modelKey: "video-v1" } } } },
+        { settings: { ...portable.settings, autoFallbackModel: "false" } },
         { settings: { ...portable.settings, scriptSkill: { ...portable.settings.scriptSkill, path: "../other-package.md" } } },
         { settings: { ...portable.settings, worldNotes: null } },
         { budgetMicrocredits: -1 },

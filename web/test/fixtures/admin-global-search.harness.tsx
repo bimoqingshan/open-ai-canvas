@@ -22,11 +22,13 @@ for (const [key, value] of Object.entries({
     ResizeObserver: dom.ResizeObserver,
     getComputedStyle: dom.getComputedStyle.bind(dom),
     IS_REACT_ACT_ENVIRONMENT: true,
+    __APP_VERSION__: "test",
 }))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter, useLocation } = await import("react-router");
+const { adminPageRoutes, lazyAdminPage } = await import("../../src/pages/admin/admin-page-loader");
 const { AdminGlobalSearch } = await import("../../src/pages/admin/components/admin-global-search");
 afterAll(() => dom.happyDOM.abort());
 
@@ -45,6 +47,47 @@ function Page() {
     );
 }
 
+test("侧栏只预取悬停或聚焦的页面，重复操作复用加载请求", async () => {
+    const { AdminShell } = await import("../../src/pages/admin/components/admin-shell");
+    const loaded: string[] = [];
+    const page = (name: string) =>
+        lazyAdminPage(async () => {
+            loaded.push(name);
+            return { default: () => null };
+        });
+    const Overview = page("overview");
+    const Logs = page("logs");
+    const Unused = page("unused");
+    adminPageRoutes([
+        { index: true, element: <Overview /> },
+        { path: "logs", element: <Logs /> },
+        { path: "traffic", element: <Unused /> },
+    ]);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () =>
+            root.render(
+                <MemoryRouter initialEntries={["/admin/traffic"]}>
+                    <AdminShell />
+                </MemoryRouter>,
+            ),
+        );
+        expect(loaded).toEqual([]);
+        const link = (path: string) => host.querySelector<HTMLAnchorElement>(`.admin-sidebar-nav a[href="${path}"]`)!;
+        await act(async () => link("/admin/logs").dispatchEvent(new dom.PointerEvent("pointerover", { bubbles: true })));
+        expect(loaded).toEqual(["logs"]);
+        await act(async () => link("/admin/logs").focus());
+        await act(async () => link("/admin").focus());
+        expect(loaded).toEqual(["logs", "overview"]);
+        expect(link("/admin/traffic").getAttribute("aria-current")).toBe("page");
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 test("搜索并点击跳转，输入被清空；无结果不会跳转；Enter 选择结果", async () => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -58,6 +101,15 @@ test("搜索并点击跳转，输入被清空；无结果不会跳转；Enter �
             ),
         );
         const input = host.querySelector<HTMLInputElement>('[aria-label="搜索后台页面"]')!;
+        for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+            const shortcut = new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true, ...modifier });
+            await act(async () => {
+                input.blur();
+                document.dispatchEvent(shortcut);
+            });
+            expect(shortcut.defaultPrevented).toBe(true);
+            expect(document.activeElement === input).toBe(true);
+        }
         const type = async (value: string) => {
             await act(async () => {
                 input.focus();
@@ -84,4 +136,7 @@ test("搜索并点击跳转，输入被清空；无结果不会跳转；Enter �
         await act(async () => root.unmount());
         host.remove();
     }
+    const afterUnmount = new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true, ctrlKey: true });
+    document.dispatchEvent(afterUnmount);
+    expect(afterUnmount.defaultPrevented).toBe(false);
 });

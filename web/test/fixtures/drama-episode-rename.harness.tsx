@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
+import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaJobRecovery, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
 import type { EpisodeRewriteTarget } from "../../src/pages/projects/studio/episode-rewrite-modal";
 
 const dom = new Window({ url: "http://localhost/projects/p1/e/ep1" });
@@ -392,7 +392,18 @@ function studioEpisodeDetail(episodeRow: DramaEpisodeRow, initialSegments: Drama
 async function mountRewriteStudio(
     episodeRow: DramaEpisodeRow,
     initialSegments: DramaSegment[],
-    options: { mode?: "auto" | "manual"; reviewMode?: DramaSettings["reviewMode"]; scriptJob?: DramaJob; jobs?: DramaJob[]; queue?: DramaJob[]; search?: string; rewriteReviewRequired?: boolean; grid?: boolean; confirmBatch?: boolean } = {},
+    options: {
+        mode?: "auto" | "manual";
+        reviewMode?: DramaSettings["reviewMode"];
+        scriptJob?: DramaJob;
+        jobs?: DramaJob[];
+        queue?: DramaJob[];
+        recovery?: DramaJobRecovery;
+        search?: string;
+        rewriteReviewRequired?: boolean;
+        grid?: boolean;
+        confirmBatch?: boolean;
+    } = {},
 ) {
     const { default: DramaStudioPage } = await import("../../src/pages/projects/detail");
     const { MemoryRouter, Route, Routes } = await import("react-router");
@@ -407,6 +418,8 @@ async function mountRewriteStudio(
     const get = spyOn(http, "get").mockImplementation(async (path) => {
         const prior = earlierDetails.get(path);
         if (prior) return prior as never;
+        const opened = queue.find((job) => path === `/dramas/p1/jobs/${job.id}`);
+        if (opened) return { job: opened, target: opened.label, attempts: [], recovery: opened.status === "failed" ? options.recovery : undefined } as never;
         if (path.endsWith("/takes") && earlierDetails.has(path.slice(0, -6))) return { takes: [] } as never;
         switch (path) {
             case "/dramas/p1":
@@ -444,6 +457,12 @@ async function mountRewriteStudio(
     });
     const post = spyOn(http, "post").mockImplementation(async (requestedPath, body) => {
         if (requestedPath.endsWith("/segments/generate")) return { queued: (body as { segments: number[] }).segments.length } as never;
+        const failed = queue.find((job) => requestedPath === `/dramas/p1/jobs/${job.id}/recover` && job.status === "failed");
+        if (failed) {
+            const running: DramaJob = { ...failed, status: "running", taskId: "recovery-1", error: "" };
+            queue = queue.map((job) => (job.id === running.id ? running : job));
+            return running as never;
+        }
         const canceling = queue.find((job) => requestedPath === `/dramas/p1/jobs/${job.id}/cancel`);
         if (canceling?.cancelable) {
             const canceled: DramaJob = { ...canceling, status: "canceled", cancelable: false };
@@ -515,19 +534,48 @@ test("流水线首次点击可弹窗编辑对白、管理参考资产、修改�
 });
 
 test("批产设置默认关闭备用模型、主角等待和关键帧先行，由用户显式开启并保存", async () => {
+    const text = { logicalModelId: "story", label: "备用编剧" };
+    const image = { channelId: "studio", modelKey: "portrait", label: "备用画师" };
+    const video = { logicalModelId: "vertical", label: "备用视频" };
+    client.setQueryData(["drama-models"], {
+        options: {
+            text: [{ choice: text }],
+            image: [{ choice: image }],
+            video: [
+                { choice: video, videoRatios: ["9:16"], tailFrameChain: true },
+                { choice: { logicalModelId: "other", label: "横屏模型" }, videoRatios: ["16:9"], tailFrameChain: true },
+            ],
+        },
+    });
     await mountRewriteStudio(episodes[1], [rewriteSegment(0)]);
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="批产设置"]')!.click());
     await settle();
+    expect(document.querySelector('[aria-label="文字备用模型"]')).toBeNull();
     for (const label of ["自动切换备用模型", "主角参考图失败时等待", "关键帧先行"]) {
         const toggle = document.querySelector<HTMLButtonElement>(`.drama-batch-modal button[aria-label="${label}"]`)!;
         expect(toggle.getAttribute("aria-checked")).toBe("false");
         await act(async () => toggle.click());
         expect(toggle.getAttribute("aria-checked")).toBe("true");
     }
+    const choose = async (label: string, title: string) => {
+        const input = document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+        await act(async () => input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+        await settle();
+        const options = [...document.querySelectorAll<HTMLElement>(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")];
+        if (label === "视频备用模型") expect(options.find((item) => item.textContent?.includes("横屏模型"))?.classList.contains("ant-select-item-option-disabled")).toBe(true);
+        const option = options.find((item) => item.textContent?.trim() === title);
+        expect(option).toBeDefined();
+        await act(async () => option!.click());
+        await settle();
+    };
+    await choose("文字备用模型", text.label);
+    await choose("图片备用模型", image.label);
+    await choose("视频备用模型", video.label);
+    await choose("图片备用模型", "自动选择");
     patch.mockImplementationOnce(async () => ({}) as never);
     await act(async () => button("保存设置").click());
     await settle();
-    expect(patch).toHaveBeenCalledWith("/dramas/p1/settings", expect.objectContaining({ settings: expect.objectContaining({ autoFallbackModel: true, strictCastReferences: true, keyframeFirst: true }) }));
+    expect(patch).toHaveBeenCalledWith("/dramas/p1/settings", expect.objectContaining({ settings: expect.objectContaining({ autoFallbackModel: true, fallbackModels: { text, video }, strictCastReferences: true, keyframeFirst: true }) }));
 });
 
 test("暂停的自动制作作品可在实际分镜页确认第二集新稿", async () => {
@@ -678,6 +726,38 @@ test("队列只提供可撤出项的入口，确认后保留已取消的历史",
     expect(host.querySelector(".drama-job.is-running")?.textContent).toContain(started.label);
     expect(host.querySelectorAll(".drama-job-cancel")).toHaveLength(0);
 });
+
+for (const [action, kind, label] of [
+    ["repair_json", "script", "整理原输出"],
+    ["redraw_image", "cast_image", "用备用模型重绘"],
+] as const) {
+    test(`失败作业${label}展示模型与扣费提示，仅在确认后派单并刷新队列`, async () => {
+        const failed = rewriteScriptJob("failed", { id: "fail-1", kind, taskId: "original" });
+        const recovery = { action, sourceTaskId: "original", modelLabel: "测试模型", reservedMicrocredits: 1_002_000, token: "version-1" };
+        const { post } = await mountRewriteStudio(episodes[1], [rewriteSegment(0)], { mode: "manual", rewriteReviewRequired: false, queue: [failed], recovery });
+        await act(async () => button("展开队列").click());
+        await settle();
+        await act(async () => host.querySelector<HTMLButtonElement>(".drama-job.is-failed")!.click());
+        await settle();
+        await act(async () => button(label).click());
+        await settle();
+        const prompt = document.querySelector(".ant-modal-confirm")!;
+        expect(prompt.textContent).toContain(recovery.modelLabel);
+        expect(prompt.textContent).toContain("预计冻结 1.002 积分");
+        expect(prompt.textContent).toContain("可能再次扣除积分");
+        await act(async () => prompt.querySelector<HTMLButtonElement>(".ant-btn-default")!.click());
+        await settle();
+        expect(post).not.toHaveBeenCalled();
+        await act(async () => button(label).click());
+        await settle();
+        await act(async () => document.querySelector<HTMLButtonElement>(".ant-modal-confirm .ant-btn-primary")!.click());
+        await settle();
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledWith("/dramas/p1/jobs/fail-1/recover", { action, sourceTaskId: "original", token: recovery.token, confirmCharge: true });
+        expect(host.querySelector(".drama-job.is-running")?.textContent).toContain(failed.label);
+        expect(document.querySelector(".drama-jobd")?.textContent).not.toContain(label);
+    });
+}
 
 test("单集只在有实际进度变化时跟随摘要刷新", async () => {
     const episode = episodes[1];

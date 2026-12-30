@@ -71,6 +71,96 @@ const zhCNTranslations = {
 
 const supportedVideoMimeTypes = new Set<VideoMimeType>(["video/mp4", "video/webm", "video/3gp", "video/ogg", "video/avi", "video/mpeg", "video/object"]);
 
+// Vidstack 的 ended 状态会把 currentTime 固定为 duration。用一次播放解除该状态，
+// 在 play 事件到达时立即暂停，不拦截进度条自身的指针捕获和拖动。
+function useEndedSeek(src: string, playerRef: React.RefObject<MediaPlayerInstance | null>) {
+    const active = useRef<{ cancel: () => void; onPlay: () => void } | null>(null);
+    const [error, setError] = useState("");
+    useEffect(() => {
+        setError("");
+        return () => active.current?.cancel();
+    }, [src]);
+
+    const onPointerDownCapture = (event: React.PointerEvent) => {
+        if (event.button !== 0 || !(event.target instanceof Element)) return;
+        const slider = event.target.closest(".vds-time-slider");
+        const player = playerRef.current;
+        if (!slider || !player) return;
+        active.current?.cancel();
+        setError("");
+        const { duration } = player;
+        if (!player.state.ended || !Number.isFinite(duration) || duration <= 0) return;
+        const { left, width } = slider.getBoundingClientRect();
+        if (!width) return;
+        const timeAt = (x: number) => Math.min(1, Math.max(0, (x - left) / width)) * duration;
+        const pointerId = event.pointerId;
+        const listeners = new AbortController();
+        let target = timeAt(event.clientX);
+        let started = false;
+        let released = false;
+        let syncTimer: number | undefined;
+        const cancel = () => {
+            listeners.abort();
+            window.clearTimeout(syncTimer);
+            if (active.current === session) active.current = null;
+        };
+        const fail = (reason: unknown) => {
+            if (active.current !== session) return;
+            cancel();
+            setError(reason instanceof Error ? reason.message : String(reason));
+        };
+        const seek = () => {
+            player.currentTime = target;
+            if (!released) return;
+            // Vidstack 在 150ms 内节流 seeking。仅在读数仍滞后时重新触发 seeked，
+            // 避免快速点击后画面已跳转，时间条却停在起点。
+            syncTimer = window.setTimeout(() => {
+                if (Math.abs(player.currentTime - target) > 0.001) player.currentTime = Math.min(target + 0.001, duration);
+                cancel();
+            }, 200);
+        };
+        const settle = () => {
+            if (active.current !== session || started) return;
+            started = true;
+            void player.pause().catch(fail);
+            seek();
+        };
+        const session = { cancel, onPlay: () => (started ? cancel() : settle()) };
+        active.current = session;
+        const release = (endEvent: PointerEvent | FocusEvent) => {
+            if ("pointerId" in endEvent) {
+                if (endEvent.pointerId !== pointerId) return;
+                if (endEvent.type === "pointerup") target = timeAt(endEvent.clientX);
+            }
+            listeners.abort();
+            released = true;
+            if (started) seek();
+        };
+        const options = { capture: true, signal: listeners.signal };
+        window.addEventListener(
+            "pointermove",
+            (moveEvent) => {
+                if (moveEvent.pointerId !== pointerId) return;
+                target = timeAt(moveEvent.clientX);
+                if (started && Math.abs(player.currentTime - target) > 0.03) player.currentTime = target;
+            },
+            options,
+        );
+        window.addEventListener("pointerup", release, options);
+        window.addEventListener("pointercancel", release, options);
+        window.addEventListener("blur", release, { signal: listeners.signal });
+        // 立即 pause 可能使正在等待的 play Promise 以 AbortError 结束。
+        void player.play().then(settle, (reason) => {
+            if (!started || reason?.name !== "AbortError") fail(reason);
+        });
+    };
+    const onPlay = () => {
+        setError("");
+        active.current?.onPlay();
+    };
+    return { onPointerDownCapture, onPlay, error };
+}
+
 /**
  * 统一视频播放表面，保留原生媒体 URL 契约，同时提供可访问的完整控件布局。
  * 画布节点需要隔离播放器手势，避免拖动进度条时被误判为拖动画布。
@@ -82,6 +172,7 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
     const audioProbeAttemptedRef = useRef(false);
     const audioProbeAbortRef = useRef<AbortController | null>(null);
     const mediaPlayerRef = useRef<MediaPlayerInstance>(null);
+    const endedSeek = useEndedSeek(src, mediaPlayerRef);
     // Match LibTV's conservative rule: only explicit/container-confirmed
     // silence mutes the player. Runtime probes are used to confirm audio and
     // correct stale persisted `false`, but a negative/unknown probe never
@@ -205,7 +296,10 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
             data-no-audio={noAudio ? "true" : undefined}
             style={{ "--video-brand": brandColor }}
             onCanPlay={handleCanPlay}
-            onPlay={onPlay}
+            onPlay={(event) => {
+                endedSeek.onPlay();
+                onPlay?.(event);
+            }}
             onError={onError}
             onLoadedMetadata={(event) => {
                 const provider = event.target.provider;
@@ -221,12 +315,18 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
                 if (detected !== undefined) setDetectedHasAudio(detected);
                 else probeRemoteAudioTrack();
             }}
+            onPointerDownCapture={endedSeek.onPointerDownCapture}
             onPointerDown={stopCanvasControlInteraction}
             onMouseDown={stopCanvasControlInteraction}
             onClick={stopCanvasControlClick}
             onKeyDown={stopCanvasControlInteraction}
         >
             <MediaProvider />
+            {endedSeek.error && (
+                <span role="alert" className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-sm text-white">
+                    {endedSeek.error}
+                </span>
+            )}
             <DefaultVideoLayout
                 icons={layoutIcons}
                 translations={zhCNTranslations}

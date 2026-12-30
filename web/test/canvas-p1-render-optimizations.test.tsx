@@ -101,17 +101,28 @@ describe("P1 #15 canvas render optimizations", () => {
         const commits: ViewportTransform[] = [];
 
         await act(async () => {
-            root.render(<Minimap nodes={[makeNode("n1")]} viewport={{ x: 0, y: 0, k: 1 }} viewportSize={{ width: 1000, height: 800 }} onViewportPreviewChange={(vp) => previews.push(vp)} onViewportChange={(vp) => commits.push(vp)} />);
+            root.render(
+                <Minimap
+                    nodes={[makeNode("n1")]}
+                    viewport={{ x: 0, y: 0, k: 1 }}
+                    viewportSize={{ width: 1000, height: 800 }}
+                    onNavigate={() => undefined}
+                    onCancelPreview={noop}
+                    onViewportPreviewChange={(vp) => previews.push(vp)}
+                    onViewportChange={(vp) => commits.push(vp)}
+                />,
+            );
         });
 
         const target = host.querySelector<HTMLDivElement>(".cursor-crosshair")!;
         target.setPointerCapture = noop;
+        target.hasPointerCapture = () => false;
         target.getBoundingClientRect = () => ({ left: 0, top: 0, width: 240, height: 160, right: 240, bottom: 160, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
         await act(async () => {
             target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 50, clientY: 50 }));
         });
-        expect(previews).toHaveLength(1);
+        expect(previews).toHaveLength(0);
 
         // Dispatch 4 rapid pointermove events before the next animation frame.
         await act(async () => {
@@ -120,14 +131,14 @@ describe("P1 #15 canvas render optimizations", () => {
             target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: 80, clientY: 80 }));
             target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: 120, clientY: 90 }));
         });
-        expect(previews).toHaveLength(1);
+        expect(previews).toHaveLength(0);
         expect(rafCallbacks.size).toBe(1);
 
         // Flush rAF -> exactly one coalesced update at the final point.
         await act(async () => {
             flushAnimationFrames();
         });
-        expect(previews).toHaveLength(2);
+        expect(previews).toHaveLength(1);
 
         // Dispatch another move and immediately release before rAF fires -> pointerup flushes latest coords and cancels pending rAF.
         await act(async () => {
@@ -136,9 +147,9 @@ describe("P1 #15 canvas render optimizations", () => {
             target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: 150, clientY: 110 }));
         });
         expect(rafCallbacks.size).toBe(0);
-        expect(previews).toHaveLength(3);
+        expect(previews).toHaveLength(2);
         expect(commits).toHaveLength(1);
-        expect(commits[0]).toEqual(previews[2]);
+        expect(commits[0]).toEqual(previews[1]);
 
         // Unmount while a rAF is pending -> cancels rAF cleanly.
         await act(async () => {

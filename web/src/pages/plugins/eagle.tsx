@@ -42,7 +42,7 @@ export default function EagleLibraryPage() {
     const [keyword, setKeyword] = useState("");
     const [folderName, setFolderName] = useState("");
     const [creatingFolder, setCreatingFolder] = useState(false);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
     const [working, setWorking] = useState(false);
     const [error, setError] = useState("");
     const [progress, setProgress] = useState("");
@@ -51,10 +51,12 @@ export default function EagleLibraryPage() {
     const [previewItem, setPreviewItem] = useState<ExternalAssetItem | null>(null);
     const [foldersExpanded, setFoldersExpanded] = useState(true);
 
+    const waiting = loading || !hydrated;
     const treeData = useMemo<DataNode[]>(() => renderFolderNodes(folders), [folders]);
     const folderPath = useMemo(() => externalFolderPath(folders, selectedFolder), [folders, selectedFolder]);
     const currentFolder = folders.find((folder) => folder.id === selectedFolder);
     const visibleItems = useMemo(() => items.slice((page - 1) * pageSize, page * pageSize), [items, page, pageSize]);
+    const downloadUrl = visibleItems.find((item) => item.fileUrl)?.fileUrl;
     const totalBytes = useMemo(() => items.reduce((total, item) => total + (item.bytes || 0), 0), [items]);
 
     useEffect(() => {
@@ -180,7 +182,7 @@ export default function EagleLibraryPage() {
                     <PageHeader
                         title="Eagle 素材库"
                         description={`Eagle 是${brandName}的外部素材来源；这里复用${brandName}素材库的浏览方式，直接读取和写入 Eagle 原始文件。`}
-                        meta={<span className="app-projects-header-meta assets-header-meta">{error ? "Eagle · 连接异常" : "Eagle · 已连接"}</span>}
+                        meta={<span className="app-projects-header-meta assets-header-meta">{error ? "Eagle · 连接异常" : waiting ? "Eagle · 连接中" : "Eagle · 已连接"}</span>}
                         actions={
                             <div className="assets-header-actions">
                                 <div className="assets-header-action-buttons">
@@ -218,17 +220,24 @@ export default function EagleLibraryPage() {
                             value={keyword}
                             placeholder="搜索 Eagle 素材标题、标签或文件夹"
                             onChange={(event) => {
+                                const value = event.target.value;
                                 setPage(1);
-                                setKeyword(event.target.value);
+                                setKeyword(value);
+                                if (!value) void load(selectedFolder, "");
                             }}
                             onPressEnter={() => void load()}
                         />
                     </ListToolbar>
+                    {progress ? (
+                        <div className="mt-2 min-w-0 wrap-anywhere text-sm text-foreground/70" role="status">
+                            {progress}
+                        </div>
+                    ) : null}
                 </div>
 
                 {error ? (
                     <div className="mt-3 flex items-start justify-between gap-3 rounded-[var(--r-lg)] bg-danger/[.08] px-4 py-3 text-sm text-danger" role="alert">
-                        <span>{error}</span>
+                        <span className="min-w-0 wrap-anywhere">{error}</span>
                         <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={() => void load()}>
                             重试
                         </Button>
@@ -258,7 +267,7 @@ export default function EagleLibraryPage() {
                                     <div id="eagle-folder-tree">
                                         <Tree className="eagle-folder-tree" blockNode selectable selectedKeys={selectedFolder ? [selectedFolder] : []} treeData={treeData} onSelect={(keys) => handleFolderSelect(String(keys[0] || "root"))} />
                                     </div>
-                                ) : (
+                                ) : waiting || error ? null : (
                                     <div className="eagle-folder-empty">Eagle 中还没有文件夹</div>
                                 )
                             ) : null}
@@ -286,7 +295,7 @@ export default function EagleLibraryPage() {
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
                                         <h2 className="text-base font-semibold">{currentFolder?.name || "全部素材"}</h2>
-                                        <span className="app-projects-header-meta">{items.length} 个素材</span>
+                                        {!waiting && !error ? <span className="app-projects-header-meta">{items.length} 个素材</span> : null}
                                     </div>
                                     <p className="mt-1 text-xs text-foreground/48">{currentFolder ? `当前文件夹由 Eagle 管理，${brandName}只负责展示和调用。` : "当前展示 Eagle 素材库中的全部文件。"}</p>
                                 </div>
@@ -296,9 +305,9 @@ export default function EagleLibraryPage() {
                                     </Button>
                                     <Button
                                         icon={<Download className="size-3.5" />}
+                                        disabled={loading || !downloadUrl}
                                         onClick={() => {
-                                            const firstFile = visibleItems.find((item) => item.fileUrl);
-                                            if (firstFile?.fileUrl) window.open(firstFile.fileUrl, "_blank", "noopener,noreferrer");
+                                            if (downloadUrl) window.open(downloadUrl, "_blank", "noopener,noreferrer");
                                         }}
                                     >
                                         下载当前文件
@@ -324,9 +333,12 @@ export default function EagleLibraryPage() {
                                 </div>
                             ) : null}
 
-                            {loading ? (
+                            {waiting ? (
                                 <div className="library-loading-grid grid min-h-64 place-items-center">
-                                    <Spin tip="读取 Eagle 文件…" />
+                                    <div className="flex items-center gap-2 text-sm text-foreground/60" role="status">
+                                        <Spin />
+                                        读取 Eagle 文件…
+                                    </div>
                                 </div>
                             ) : items.length ? (
                                 <>
@@ -346,7 +358,7 @@ export default function EagleLibraryPage() {
                                         }}
                                     />
                                 </>
-                            ) : (
+                            ) : error ? null : (
                                 <div className="eagle-empty-state">
                                     <EmptyState size="compact" title="当前 Eagle 文件夹没有文件" />
                                 </div>

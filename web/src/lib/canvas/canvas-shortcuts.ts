@@ -123,7 +123,7 @@ export const CANVAS_SHORTCUTS: CanvasShortcutItem[] = [
         id: "zoom-controls",
         category: "navigation",
         title: "精确调整缩放",
-        description: "使用画布缩放滑杆调整比例",
+        description: "点击当前倍率，拖动滑杆或输入 5% 到 800% 的数值，按 Enter 确认或 Esc 取消",
         keys: [["缩放滑杆"]],
         keywords: ["比例", "zoom"],
     },

@@ -8,6 +8,7 @@ import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
 import { useCanvasOverlayLayer } from "@/components/canvas/canvas-overlay-layer";
 import { CanvasCreateMenu, type CanvasCreateCommand } from "@/components/canvas/canvas-create-menu";
 import { useCanvasCreateCommands } from "@/components/canvas/use-canvas-create-commands";
+import type { CanvasInteractionPreferences } from "./use-canvas-interaction-preferences";
 import { ToolbarSettingsModal } from "@/components/canvas/toolbars/toolbar-settings-modal";
 import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
@@ -33,6 +34,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
     canRedo,
     appearance,
     backgroundMode,
+    interaction,
     showImageInfo,
     onAddImage,
     onAddVideo,
@@ -72,6 +74,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
     canRedo: boolean;
     appearance: CanvasAppearance;
     backgroundMode: CanvasBackgroundMode;
+    interaction: CanvasInteractionPreferences;
     showImageInfo: boolean;
     onAddImage: () => void;
     onAddVideo: () => void;
@@ -107,6 +110,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
     const rootRef = useRef<HTMLDivElement>(null);
     const { bringToFront, zIndex } = useCanvasOverlayLayer("main-toolbar", "var(--z-toolbar)");
     const dockRef = useRef<HTMLDivElement>(null);
+    const addTrigger = useRef<HTMLElement>(null);
     const colorTheme = useActiveTheme();
     const theme = canvasThemes[colorTheme];
     const [addOpen, setAddOpen] = useState(false);
@@ -143,14 +147,15 @@ export const CanvasToolbar = memo(function CanvasToolbar({
         };
         document.addEventListener("pointerdown", closeFloatingPanels, true);
         const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key !== "Escape") return;
+            if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+            if (addOpen) addTrigger.current?.focus({ preventScroll: true });
             setAddOpen(false);
             setAppearanceOpen(false);
         };
-        document.addEventListener("keydown", closeOnEscape, true);
+        document.addEventListener("keydown", closeOnEscape);
         return () => {
             document.removeEventListener("pointerdown", closeFloatingPanels, true);
-            document.removeEventListener("keydown", closeOnEscape, true);
+            document.removeEventListener("keydown", closeOnEscape);
         };
     }, [addOpen, appearanceOpen]);
 
@@ -181,6 +186,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
         onBackgroundModeChange,
         onShowImageInfoChange,
         onToggleAddPanel: (event: ReactMouseEvent<HTMLElement>) => {
+            addTrigger.current = event.currentTarget;
             placePanel(event, 420);
             setAppearanceOpen(false);
             setSettingsOpen(false);
@@ -320,6 +326,7 @@ export const CanvasToolbar = memo(function CanvasToolbar({
                                 <CanvasAppearanceControls
                                     appearance={appearance}
                                     backgroundMode={backgroundMode}
+                                    interaction={interaction}
                                     colorTheme={colorTheme}
                                     theme={theme}
                                     onAppearanceChange={onAppearanceChange}
@@ -366,7 +373,7 @@ function AddNodeMenu({ position, vertical, theme, commands }: { position: { x: n
                 style={{ maxHeight: "calc(100dvh - var(--canvas-topbar-offset) - var(--canvas-inset-y) - 12px)", background: theme.spatial.elevated, borderColor: theme.toolbar.border, color: theme.node.text }}
                 onWheel={(event) => event.stopPropagation()}
             >
-                <CanvasCreateMenu commands={commands} />
+                <CanvasCreateMenu commands={commands} autoFocus />
             </SpotlightSurface>
         </motion.div>
     );

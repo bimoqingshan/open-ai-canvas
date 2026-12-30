@@ -154,12 +154,13 @@ export function CanvasFreeformEmptyState({ commands }: { commands: CanvasCreateC
                 </p>
                 <Popover
                     arrow={false}
+                    destroyOnHidden
                     open={createOpen}
                     onOpenChange={setCreateOpen}
                     placement="bottom"
                     trigger="click"
                     content={
-                        <div className="w-[420px] max-w-[calc(100vw-48px)] p-1" onWheel={(event) => event.stopPropagation()}>
+                        <div data-canvas-wheel-scroll className="max-h-[calc(100dvh-48px)] w-[420px] max-w-[calc(100vw-48px)] overflow-y-auto overscroll-contain p-1" onWheel={(event) => event.stopPropagation()}>
                             <CanvasCreateMenu commands={createCommands} />
                         </div>
                     }

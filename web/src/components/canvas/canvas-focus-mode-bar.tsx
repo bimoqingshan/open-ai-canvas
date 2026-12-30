@@ -32,6 +32,7 @@ export function CanvasFocusModeBar({ syncIcon, dockRevealed, zoomPercent, onTogg
             animate={{ opacity: 1, y: 0 }}
             transition={reducedMotion ? { duration: 0 } : aceternityMotion.spring.panel}
             className="pointer-events-auto absolute left-1/2 top-2 z-[var(--z-toolbar)] -translate-x-1/2"
+            data-canvas-focus-bar
             role="toolbar"
             aria-label={t("canvasA.focusBar.label")}
         >

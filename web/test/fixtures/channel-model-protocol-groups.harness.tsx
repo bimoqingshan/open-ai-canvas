@@ -329,6 +329,55 @@ test("AdminContext 默认读取失败提示，强刷新错误向保存调用者�
     }
 });
 
+test("目录排序读取失败不打开弹窗，重试使用最新顺序，保存冲突保留弹窗", async () => {
+    let reads = 0;
+    const put = spyOn(http, "put").mockRejectedValue(new Error("模型一级目录排序配置已损坏，请先修复后再保存"));
+    get.mockImplementation(async (path) => {
+        if (path === "/admin/references") return { users: [], channels: [] };
+        if (path === "/plugins/catalog") return { providers: [] };
+        if (path === "/admin/channel-models") return { models: [] };
+        if (path === "/admin/model-group-order") {
+            if (++reads === 1) throw new Error("模型一级目录排序配置已损坏");
+            return { order: ["模型乙", "模型甲"] };
+        }
+        throw new Error(`Unexpected ${path}`);
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () =>
+            root.render(
+                <MemoryRouter>
+                    <ConfigProvider theme={{ token: { motion: false } }}>
+                        <App>
+                            <AdminProvider>
+                                <AllChannelModelsPanel channels={[]} health={new Map()} healthLoading={false} onChanged={async () => {}} onOpenChannel={() => {}} />
+                            </AdminProvider>
+                        </App>
+                    </ConfigProvider>
+                </MemoryRouter>,
+            ),
+        );
+        await click("目录排序");
+        expect(document.body.textContent).toContain("模型一级目录排序配置已损坏");
+        expect(document.body.textContent).not.toContain("保存顺序");
+        await click("目录排序");
+        expect(reads).toBe(2);
+        expect(document.body.textContent).toContain("保存顺序");
+        expect((document.querySelector('button[aria-label="上移 模型乙"]') as HTMLButtonElement).disabled).toBe(true);
+        expect((document.querySelector('button[aria-label="上移 模型甲"]') as HTMLButtonElement).disabled).toBe(false);
+        await click("保存顺序");
+        expect(put).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain("模型一级目录排序配置已损坏，请先修复后再保存");
+        expect(document.body.textContent).toContain("保存顺序");
+    } finally {
+        put.mockRestore();
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 for (const mode of ["single", "all"] as const) {
     for (const failure of ["model-list", "parent-sync"] as const) {
         for (const action of ["协议", "备注"] as const) {

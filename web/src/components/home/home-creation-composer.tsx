@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { App } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -13,7 +13,7 @@ import { promptOptimizerPlugin, PROMPT_OPTIMIZER_PLUGIN_ID } from "@/lib/plugins
 import { createPluginHostContext } from "@/services/plugin-host";
 import type { CreationReferenceDrop } from "@/pages/create/creation-reference-drop";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { getActiveUserScope, GUEST_SCOPE } from "@/lib/user-scope";
 import { modelOptionName, useConfigStore, useEffectiveConfig, selectableModelsByCapability } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
@@ -24,6 +24,7 @@ import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments } 
 import { buildCreationMentionReferences, reconcileCreationAttachmentLimit, reconcileCreationAttachmentLimits, selectedCreationReferences } from "@/pages/create/creation-references";
 import { creationVideoConfig } from "@/pages/create/creation-generation-config";
 import type { HomeCreationDraft } from "@/pages/create/creation-home-launch";
+import { useCreationDraftSession } from "@/pages/create/use-creation-draft-session";
 import { CreationComposer, CreationModeDropdown, creationAssetCategoryLabels } from "@/pages/create/creation-workspace";
 import type { CanvasAudioSettingKey } from "@/components/canvas/canvas-audio-settings-popover";
 
@@ -36,12 +37,7 @@ const TEXT_STREAMING_PREF_KEY = "creation.composer.text-streaming";
 const TEXT_THINKING_PREF_KEY = "creation.composer.text-thinking";
 const homeAssetCategoryLabels = { ...creationAssetCategoryLabels };
 
-type Props = {
-    prompt: string;
-    onPromptChange: (value: string) => void;
-    promptRef: RefObject<HTMLTextAreaElement | null>;
-    onStart: (draft: HomeCreationDraft) => void;
-};
+const homeDrafts = new WeakMap<AbortSignal, { prompt: string; items: AssetLibraryPickerItem[] }>();
 
 function readPreference(key: string, fallback: boolean) {
     try {
@@ -93,7 +89,11 @@ function attachmentIdForItem(item: AssetLibraryPickerItem) {
 
 const EMPTY_ASSETS: Asset[] = [];
 
-export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStart }: Props) {
+export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreationDraft) => void }) {
+    const session = useCreationDraftSession();
+    const owner = useRef(session);
+    const [prompt, onPromptChange] = useState(() => (session && homeDrafts.get(session.signal)?.prompt) || "");
+    const promptRef = useRef<HTMLTextAreaElement>(null);
     const { message } = App.useApp();
     const { t } = useTranslation();
     const config = useEffectiveConfig();
@@ -121,16 +121,32 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
     const [textStreaming, setTextStreaming] = useState(() => readPreference(TEXT_STREAMING_PREF_KEY, true));
     const [textThinkingRequest, setTextThinkingRequest] = useState<ThinkingRequest>(readThinkingPreference);
     const [libraryOpen, setLibraryOpen] = useState(false);
-    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [selectedItems, setSelectedItems] = useState<AssetLibraryPickerItem[]>(() => (session && homeDrafts.get(session.signal)?.items) || []);
+    const [selectedIds, setSelectedIds] = useState(() => selectedItems.map((item) => item.id));
     const shouldComputeLibraryItems = libraryOpen || selectedIds.length > 0;
     const assets = useAssetStore((state) => (shouldComputeLibraryItems ? state.assets : EMPTY_ASSETS));
-    const [selectedItems, setSelectedItems] = useState<AssetLibraryPickerItem[]>([]);
     const [referenceDropBusy, setReferenceDropBusy] = useState(false);
     const [referenceReplacementBusy, setReferenceReplacementBusy] = useState(false);
     const selectedItemsRef = useRef<AssetLibraryPickerItem[]>(selectedItems);
     const referenceDropLockRef = useRef(false);
     const referenceReplacementLockRef = useRef(false);
     const mountedRef = useRef(true);
+
+    useLayoutEffect(() => {
+        const previous = owner.current;
+        owner.current = session;
+        // 游客在登录弹窗里完成登录时保留正在输入的内容。
+        if (previous && previous.userId !== GUEST_SCOPE && previous.signal !== session?.signal) {
+            onPromptChange("");
+            setSelectedItems([]);
+            setSelectedIds([]);
+            setLibraryOpen(false);
+            return;
+        }
+        if (!session || session.signal.aborted) return;
+        if (prompt || selectedItems.length) homeDrafts.set(session.signal, { prompt, items: selectedItems });
+        else homeDrafts.delete(session.signal);
+    }, [session, prompt, selectedItems]);
 
     useEffect(() => {
         selectedItemsRef.current = selectedItems;
@@ -524,6 +540,7 @@ export function HomeCreationComposer({ prompt, onPromptChange, promptRef, onStar
             textStreaming,
             textThinking: textThinkingRequest,
         });
+        if (session && session.userId !== GUEST_SCOPE) homeDrafts.delete(session.signal);
     };
 
     const composerProps = {

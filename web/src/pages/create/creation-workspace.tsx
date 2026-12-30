@@ -304,13 +304,15 @@ export function CreationComposer(props: ComposerProps) {
     const emptyPlaceholder = t("create.composer.emptyPlaceholder");
     const imageReferencesSupported = props.imageProfile.references.maxImages > 0;
     const referencesSupported = props.mode === "image" ? imageReferencesSupported : true;
-    const canAddMoreReferences = referencesSupported && props.attachments.length < props.maxReferences;
+    const teamTextLibrary = Boolean(workspaceTeamId) && props.mode === "text";
+    const libraryAction = teamTextLibrary ? t("create.library.insertText") : t("create.composer.addReferences");
+    const canAddMoreReferences = teamTextLibrary || (referencesSupported && props.attachments.length < props.maxReferences);
     const addReferenceLabel = interactionBusy
         ? props.referenceReplacementBusy
             ? t("create.composer.replacingReference")
             : t("create.composer.cannotAddReferences")
         : canAddMoreReferences
-          ? t("create.composer.addReferences")
+          ? libraryAction
           : t("create.composer.maxReferences", { count: props.maxReferences });
     const handlePromptContentSizeChange = useCallback((naturalHeight: number) => {
         const nextHeight = clampCreationPromptHeight(naturalHeight);
@@ -584,7 +586,7 @@ export function CreationComposer(props: ComposerProps) {
                                                 <Tooltip title={addReferenceLabel}>
                                                     <button type="button" className="creation-reference-add-button" onClick={props.onOpenLibrary} disabled={interactionBusy || !canAddMoreReferences} aria-label={addReferenceLabel}>
                                                         <Plus aria-hidden="true" />
-                                                        <span>{t("create.composer.addReferences")}</span>
+                                                        <span>{libraryAction}</span>
                                                     </button>
                                                 </Tooltip>
                                             </li>
@@ -622,7 +624,7 @@ export function CreationComposer(props: ComposerProps) {
                         <Tooltip title={addReferenceLabel}>
                             <button type="button" className="creation-chat-control" onClick={props.onOpenLibrary} disabled={interactionBusy || !canAddMoreReferences} aria-label={addReferenceLabel}>
                                 <Plus aria-hidden="true" />
-                                <span>{t("create.composer.addReferences")}</span>
+                                <span>{libraryAction}</span>
                             </button>
                         </Tooltip>
                     ) : null}

@@ -1,8 +1,10 @@
 import { motion, useReducedMotion } from "motion/react";
+import { ConfigProvider } from "antd";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Clapperboard, Image as ImageIcon, List, Music2, Pencil, Table2, Video, Workflow as WorkflowIcon, ArrowRightLeft, Scissors } from "lucide-react";
 
 import { useCanvasOverlayLayer } from "@/components/canvas/canvas-overlay-layer";
+import { canvasNodePopupConfig } from "@/lib/canvas/canvas-wheel-intent";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasOverlayBounds, observeCanvasOverlayBounds, updateCanvasNodePanelBounds } from "@/lib/canvas/canvas-overlay-layout";
@@ -232,7 +234,7 @@ export function CanvasNodePanelOverlay({
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            {children}
+            <ConfigProvider {...canvasNodePopupConfig}>{children}</ConfigProvider>
         </div>
     );
 }

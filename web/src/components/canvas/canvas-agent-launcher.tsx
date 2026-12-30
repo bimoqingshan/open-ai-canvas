@@ -10,7 +10,7 @@ import { useAgentLauncherPosition } from "@/components/canvas/use-agent-launcher
 import { AgentOrb, agentOrbStateForAvatar } from "@/components/ui/agent-orb";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { agentAvatarClipForState, agentAvatarStateForRunStatus, isAgentAvatarBundleManifest, type AgentAvatarBundleManifest } from "@/lib/canvas/agent-appearance";
-import { resolveAgentLauncherAvatarHeight, resolveAgentLauncherOrbSize } from "@/lib/canvas/agent-launcher-position";
+import { AGENT_LAUNCHER_COMPACT_VIEWPORT_WIDTH, resolveAgentLauncherAvatarHeight, resolveAgentLauncherOrbSize } from "@/lib/canvas/agent-launcher-position";
 import { cn } from "@/lib/utils";
 import { workspacePagePath } from "@/lib/workspace-routes";
 import { agentAvatarBundleFileURL, live2DModelURL } from "@/services/api/appearance";
@@ -122,11 +122,20 @@ export const AgentLauncher = memo(function AgentLauncher({
             window.removeEventListener("resize", resize);
         };
     }, []);
-    const [collapsed, setCollapsed] = useState(readAgentLauncherCollapsed);
+    const pathname = workspacePagePath(useLocation().pathname);
+    const compactEntry = viewport.width < AGENT_LAUNCHER_COMPACT_VIEWPORT_WIDTH && ["/ecommerce", "/toolbox/image", "/toolbox/video", "/toolbox/media-parse"].includes(pathname);
+    // 窄屏创作区临时展开助手时保留桌面和画布的偏好。
+    const [compactCollapsed, setCompactCollapsed] = useState(true);
+    const [preferredCollapsed, setPreferredCollapsed] = useState(readAgentLauncherCollapsed);
+    const collapsed = compactEntry ? compactCollapsed : preferredCollapsed;
     const toggleCollapsed = () => {
         const next = !collapsed;
-        setCollapsed(next);
         if (next) setReadyBundleURL("");
+        if (compactEntry) {
+            setCompactCollapsed(next);
+            return;
+        }
+        setPreferredCollapsed(next);
         try {
             if (next) localStorage.setItem(AGENT_LAUNCHER_COLLAPSED_KEY, "1");
             else localStorage.removeItem(AGENT_LAUNCHER_COLLAPSED_KEY);
@@ -140,7 +149,6 @@ export const AgentLauncher = memo(function AgentLauncher({
     const showBuiltinPoster = appearanceResolved && !collapsed && appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId && (builtinIdlePosterOnly || bundleManifestLoading || media);
     const aspectRatio = live ? 0.75 : bundleManifest ? bundleManifest.width / bundleManifest.height : appearance.avatarType === "bundle" ? 480 / 432 : 1;
     const largeAvatar = live || media || bundleManifestLoading || builtinIdlePosterOnly;
-    const pathname = workspacePagePath(useLocation().pathname);
     const inCanvasEditor = Boolean(matchPath("/canvas/:id", pathname));
     // 正文距右边缘 20px，额外留出滚动条和拖动热区。
     const capsule = themeCapsule && !inCanvasEditor && !collapsed && viewport.width >= 640;
@@ -158,7 +166,7 @@ export const AgentLauncher = memo(function AgentLauncher({
     // 键盘聚焦与激活仍在按钮上；小圆球和默认 76px 入口整块可点。
     const bodyHitOnly = keepsAvatarSize;
     const hitInset = bodyHitOnly && (!avatarLoading || showBuiltinPoster) ? AGENT_LAUNCHER_HIT_INSET : null;
-    const showToggle = !hidden && (largeAvatar || collapsed) && (!avatarLoading || showBuiltinPoster);
+    const showToggle = !hidden && (compactEntry ? !themeCapsule || viewport.width >= 640 : largeAvatar || collapsed) && (!avatarLoading || showBuiltinPoster);
     const live2DFallback = <AgentOrb state={agentOrbStateForAvatar(avatarState)} size={60} color="#7164f6" />;
     return (
         <>

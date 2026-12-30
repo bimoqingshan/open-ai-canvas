@@ -24,7 +24,7 @@ import { ChannelModelBatchEditDialog } from "../components/channel-model-batch-e
 import { ModelGroupOrderDialog } from "./model-group-order-dialog";
 import { GroupModelOrderDialog } from "./group-model-order-dialog";
 import { useConfigStore } from "@/stores/use-config-store";
-import { saveModelGroupOrder } from "@/services/api/model-group-order";
+import { getModelGroupOrder, saveModelGroupOrder } from "@/services/api/model-group-order";
 import { canDeleteDisplayGroup, countModelsByDisplayGroup, removeDisplayGroupFromOrder } from "./model-display-groups";
 
 type StatusFilter = "all" | "enabled" | "disabled" | "unhealthy";
@@ -82,6 +82,7 @@ export function AllChannelModelsPanel({
     const [movingGroup, setMovingGroup] = useState("");
     const [deletingGroup, setDeletingGroup] = useState("");
     const [orderOpen, setOrderOpen] = useState(false);
+    const [loadingOrder, setLoadingOrder] = useState(false);
     const [sortingGroup, setSortingGroup] = useState("");
     const groupOrder = useConfigStore((state) => state.config.displayGroupOrder);
     const { references } = useAdminContext();
@@ -92,6 +93,20 @@ export function AllChannelModelsPanel({
         const ranks = new Map(savedGroupOrder.map((name, index) => [name, index]));
         return names.sort((left, right) => (ranks.get(left) ?? Infinity) - (ranks.get(right) ?? Infinity) || left.localeCompare(right, "zh-CN"));
     }, [items, references.channels, savedGroupOrder]);
+
+    const openGroupOrder = async () => {
+        setLoadingOrder(true);
+        try {
+            // 公开目录在排序配置损坏时会使用默认值，编辑前必须读取管理端保存的顺序。
+            const { order } = await getModelGroupOrder();
+            useConfigStore.getState().updateConfig("displayGroupOrder", order);
+            setOrderOpen(true);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "读取目录顺序失败");
+        } finally {
+            setLoadingOrder(false);
+        }
+    };
 
     const createGroup = () => {
         let name = "";
@@ -116,11 +131,16 @@ export function AllChannelModelsPanel({
                     message.error(group ? "该分组已存在" : "请输入分组名称");
                     throw new Error("分组名称无效");
                 }
-                const result = await saveModelGroupOrder([...groupNames, group]);
-                useConfigStore.getState().updateConfig("displayGroupOrder", result.order);
-                setSelectedIds([]);
-                updateFilter({ displayGroup: group });
-                message.success("分组已创建");
+                try {
+                    const result = await saveModelGroupOrder([...groupNames, group]);
+                    useConfigStore.getState().updateConfig("displayGroupOrder", result.order);
+                    setSelectedIds([]);
+                    updateFilter({ displayGroup: group });
+                    message.success("分组已创建");
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "创建分组失败");
+                    throw error;
+                }
             },
         });
     };
@@ -441,7 +461,7 @@ export function AllChannelModelsPanel({
                         <Button size="small" disabled={!groupFilter} title={groupFilter ? "调整当前组的模型顺序" : "请先选择一个分组"} icon={<ListOrdered className="size-3.5" />} onClick={() => setSortingGroup(groupFilter)}>
                             组内排序
                         </Button>
-                        <Button size="small" icon={<ListOrdered className="size-3.5" />} onClick={() => setOrderOpen(true)}>
+                        <Button size="small" loading={loadingOrder} icon={<ListOrdered className="size-3.5" />} onClick={() => void openGroupOrder()}>
                             目录排序
                         </Button>
                     </>

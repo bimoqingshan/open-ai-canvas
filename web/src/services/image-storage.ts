@@ -193,7 +193,7 @@ async function fetchImageBlob(input: string, init?: RequestInit) {
     return normalizeImageBlob(await response.blob());
 }
 
-async function normalizeImageBlob(blob: Blob) {
+export async function normalizeImageBlob(blob: Blob) {
     if (blob.size === 0) throw new Error("图片响应为空");
     const mimeType = blob.type.toLowerCase();
     const bytes = new Uint8Array(await blob.slice(0, 128).arrayBuffer());

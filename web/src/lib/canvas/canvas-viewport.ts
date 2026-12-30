@@ -1,7 +1,13 @@
 import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import { CANVAS_NODE_TOOLBAR_OFFSET } from "./canvas-overlay-layout";
 
 export const CANVAS_MIN_SCALE = 0.05;
-export const CANVAS_MAX_SCALE = 2;
+export const CANVAS_MAX_SCALE = 8;
+const CANVAS_IMAGE_FOCUS_MAX_SCALE = 2;
+
+export function clampCanvasScale(scale: number) {
+    return Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, scale));
+}
 
 export type CanvasBounds = {
     left: number;
@@ -42,6 +48,21 @@ export function viewportForAgentNodes(nodes: CanvasNodeData[], current: Viewport
     return { ...next, x: next.x + area.left, y: next.y + area.top };
 }
 
+// 标题间距和节点工具栏按屏幕像素占位，只有图片本身随画布倍率缩放。
+export function viewportForCanvasImage(node: Pick<CanvasNodeData, "position" | "width" | "height">, area: CanvasBounds, measured: { width?: number; height?: number; toolbarHeight?: number }) {
+    const width = Math.max(1, node.width, measured.width || 0);
+    const height = Math.max(1, node.height, measured.height || 0);
+    const top = area.top + CANVAS_NODE_TOOLBAR_OFFSET + (measured.toolbarHeight || 44);
+    const availableWidth = area.right - area.left;
+    const availableHeight = area.bottom - top;
+    const k = Math.max(CANVAS_MIN_SCALE, Math.min((availableWidth - 160) / width, availableHeight / height, CANVAS_IMAGE_FOCUS_MAX_SCALE));
+    return {
+        x: area.left + (availableWidth - width * k) / 2 - node.position.x * k,
+        y: top + Math.max(0, (availableHeight - height * k) / 2) - node.position.y * k,
+        k,
+    };
+}
+
 export function getCanvasNodesBounds(nodes: CanvasNodeData[]): CanvasBounds | null {
     if (!nodes.length) return null;
     let left = Number.POSITIVE_INFINITY;
@@ -79,7 +100,7 @@ export function viewportForBounds(bounds: CanvasBounds, viewportSize: CanvasView
 }
 
 export function viewportAtScale(viewport: ViewportTransform, viewportSize: CanvasViewportSize, scale: number): ViewportTransform {
-    const k = Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, scale));
+    const k = clampCanvasScale(scale);
     const centerWorldX = (viewportSize.width / 2 - viewport.x) / viewport.k;
     const centerWorldY = (viewportSize.height / 2 - viewport.y) / viewport.k;
     return {

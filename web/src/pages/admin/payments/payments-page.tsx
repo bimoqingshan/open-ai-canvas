@@ -8,8 +8,10 @@ import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
 import { Eye, Plus, RefreshCw, Search, Settings2, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 
 import { PaginationBar } from "@/pages/admin/components/admin-ui";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { paymentOrderGrantLabel } from "@/lib/payment-order-grant";
 import { formatCredits } from "@/constant/credits";
 import { formatStorageCapacity, formatStorageDuration } from "@/lib/account-storage-usage";
@@ -48,6 +50,8 @@ import { AdminUserDetailDrawer } from "../components/admin-user-detail-drawer";
 import "./payments-page.css";
 import { MembershipCardsPanel } from "./membership-cards-panel";
 import { Select } from "@/components/ui/base/select";
+
+const paymentTabKeys = new Set(["providers", "products", "membership", "orders", "reconciliation"]);
 
 type ProviderFormValues = {
     enabled: boolean;
@@ -92,7 +96,7 @@ const paymentOrderStatus: Record<string, { label: string; tone: "neutral" | "suc
     create_failed: { label: "下单失败", tone: "error" },
 };
 
-const reconciliationResult: Record<string, { label: string; tone: "neutral" | "success" | "warning" | "error" | "info" }> = {
+const reconciliationResult: Record<PaymentReconciliationItem["result"], { label: string; tone: "neutral" | "success" | "warning" | "error" | "info" }> = {
     unchecked: { label: "待核对", tone: "neutral" },
     invalid_bill_record: { label: "账单明细异常", tone: "error" },
     matched: { label: "一致", tone: "success" },
@@ -102,6 +106,7 @@ const reconciliationResult: Record<string, { label: string; tone: "neutral" | "s
     amount_mismatch: { label: "金额不一致", tone: "error" },
     trade_no_mismatch: { label: "交易号不一致", tone: "error" },
     credit_failed: { label: "补发失败", tone: "error" },
+    referral_review: { label: "返佣待复核", tone: "warning" },
 };
 
 function reconciliationStatus(run: PaymentReconciliationRun) {
@@ -112,7 +117,15 @@ function reconciliationStatus(run: PaymentReconciliationRun) {
 
 export default function AdminPaymentsPage() {
     const { message, modal } = App.useApp();
-    const [activeTab, setActiveTab] = useState("providers");
+    const [searchParams, setSearchParams] = useSearchParams();
+    const tab = searchParams.get("tab");
+    const activeTab = tab && paymentTabKeys.has(tab) ? tab : "providers";
+    const setActiveTab = (nextTab: string) => {
+        const next = new URLSearchParams(searchParams);
+        if (nextTab === "providers") next.delete("tab");
+        else next.set("tab", nextTab);
+        setSearchParams(next);
+    };
     const [providers, setProviders] = useState<AdminPaymentProvider[]>([]);
     const [products, setProducts] = useState<TopupProduct[]>([]);
     const [loading, setLoading] = useState(true);
@@ -149,7 +162,7 @@ export default function AdminPaymentsPage() {
     const [orderDates, setOrderDates] = useState<[Dayjs | null, Dayjs | null] | null>(null);
     const [appliedOrders, setAppliedOrders] = useState<PaymentOrderFilters>({ timeField: "created" });
     const [ordersReady, setOrdersReady] = useState(false);
-    const orderRequest = useRef<AbortController | null>(null);
+    const orderRequest = useRef<{ controller: AbortController; filters: PaymentOrderFilters } | null>(null);
     const [ordersLoading, setOrdersLoading] = useState(false);
     const [orderActionId, setOrderActionId] = useState("");
 
@@ -179,13 +192,26 @@ export default function AdminPaymentsPage() {
     const baseRequestSeq = useRef(0);
     const detailRequest = useRef<AbortController | null>(null);
 
-    const orderFilters: PaymentOrderFilters = {
-        timeField: orderTimeField,
-        status: orderStatusFilter === "all" ? undefined : orderStatusFilter,
-        keyword: orderKeyword.trim() || undefined,
-        providerId: orderProviderFilter === "all" ? undefined : orderProviderFilter,
-        from: orderDates?.[0]?.format("YYYY-MM-DD"),
-        to: orderDates?.[1]?.format("YYYY-MM-DD"),
+    const keyword = orderKeyword.trim();
+    const debouncedKeyword = useDebouncedValue(keyword);
+    const orderFilters = useMemo<PaymentOrderFilters>(
+        () => ({
+            timeField: orderTimeField,
+            status: orderStatusFilter === "all" ? undefined : orderStatusFilter,
+            keyword: keyword || undefined,
+            providerId: orderProviderFilter === "all" ? undefined : orderProviderFilter,
+            from: orderDates?.[0]?.format("YYYY-MM-DD"),
+            to: orderDates?.[1]?.format("YYYY-MM-DD"),
+        }),
+        [orderTimeField, orderStatusFilter, keyword, orderProviderFilter, orderDates],
+    );
+    const hasOrderFilters = Boolean(keyword || orderStatusFilter !== "all" || orderProviderFilter !== "all" || orderTimeField !== "created" || orderDates);
+    const resetOrderFilters = () => {
+        setOrderKeyword("");
+        setOrderStatusFilter("all");
+        setOrderProviderFilter("all");
+        setOrderTimeField("created");
+        setOrderDates(null);
     };
     const runFilters: PaymentReconciliationFilters = {
         providerId: runProviderFilter === "all" ? undefined : runProviderFilter,
@@ -193,13 +219,7 @@ export default function AdminPaymentsPage() {
         from: runDates?.[0]?.format("YYYY-MM-DD"),
         to: runDates?.[1]?.format("YYYY-MM-DD"),
     };
-    const ordersDirty =
-        orderFilters.timeField !== appliedOrders.timeField ||
-        orderFilters.status !== appliedOrders.status ||
-        orderFilters.keyword !== appliedOrders.keyword ||
-        orderFilters.providerId !== appliedOrders.providerId ||
-        orderFilters.from !== appliedOrders.from ||
-        orderFilters.to !== appliedOrders.to;
+    const ordersDirty = orderFilters !== appliedOrders;
     const runsDirty = runFilters.providerId !== appliedRuns.providerId || runFilters.status !== appliedRuns.status || runFilters.from !== appliedRuns.from || runFilters.to !== appliedRuns.to;
 
     const loadBase = async () => {
@@ -225,10 +245,10 @@ export default function AdminPaymentsPage() {
         }
     };
 
-    const loadOrders = async (page = orderPage, pageSize = orderPageSize, filters = appliedOrders) => {
-        orderRequest.current?.abort();
+    const loadOrders = async (page = orderPage, pageSize = orderPageSize, filters = orderRequest.current?.filters ?? orderFilters) => {
+        orderRequest.current?.controller.abort();
         const controller = new AbortController();
-        orderRequest.current = controller;
+        orderRequest.current = { controller, filters };
         setOrdersLoading(true);
         setOrdersReady(false);
         try {
@@ -269,29 +289,26 @@ export default function AdminPaymentsPage() {
         }
     };
 
-    const ordersLoadedRef = useRef(false);
-    const runsLoadedRef = useRef(false);
-
     useEffect(() => {
         mountedRef.current = true;
         void loadBase();
         return () => {
             mountedRef.current = false;
-            orderRequest.current?.abort();
+            orderRequest.current?.controller.abort();
+            orderRequest.current = null;
             runRequest.current?.abort();
+            runRequest.current = null;
             detailRequest.current?.abort();
         };
     }, []);
 
     useEffect(() => {
-        if (activeTab === "orders" && !ordersLoadedRef.current) {
-            ordersLoadedRef.current = true;
-            void loadOrders(1, orderPageSize);
-        } else if (activeTab === "reconciliation" && !runsLoadedRef.current) {
-            runsLoadedRef.current = true;
+        if (activeTab === "orders" && keyword === debouncedKeyword && orderRequest.current?.filters !== orderFilters) {
+            void loadOrders(1, orderPageSize, orderFilters);
+        } else if (activeTab === "reconciliation" && !runRequest.current) {
             void loadRuns(1, runPageSize);
         }
-    }, [activeTab]);
+    }, [activeTab, keyword, debouncedKeyword, orderFilters]);
 
     const refresh = async () => {
         if (activeTab === "orders") await loadOrders();
@@ -772,7 +789,7 @@ export default function AdminPaymentsPage() {
                 ),
         },
         { title: "金额", dataIndex: "amountFen", width: 110, align: "right", render: (value, item) => `${item.currency} ${(value / 100).toFixed(2)}` },
-        { title: "结果", dataIndex: "result", width: 135, render: (value) => <AdminStatusBadge {...(reconciliationResult[value] || { label: value, tone: "neutral" as const })} /> },
+        { title: "结果", dataIndex: "result", width: 135, render: (value: PaymentReconciliationItem["result"]) => <AdminStatusBadge {...(reconciliationResult[value] || { label: value, tone: "neutral" as const })} /> },
         { title: "说明", dataIndex: "detail", render: (value, item) => value || (item.result === "matched" ? "账单与本地订单一致" : "—") },
     ];
 
@@ -857,13 +874,13 @@ export default function AdminPaymentsPage() {
                                 toolbar={
                                     <Input
                                         className="app-list-search"
+                                        aria-label="搜索支付订单"
                                         allowClear
                                         prefix={<Search className="size-4 text-foreground/40" />}
                                         value={orderKeyword}
                                         placeholder="搜索名称、用户名、邮箱、订单号"
                                         title="支持名称、用户名、邮箱、订单号、渠道交易号和完整用户 ID"
                                         onChange={(event) => setOrderKeyword(event.target.value)}
-                                        onPressEnter={() => void loadOrders(1, orderPageSize, orderFilters)}
                                     />
                                 }
                                 toolbarFilters={
@@ -896,21 +913,17 @@ export default function AdminPaymentsPage() {
                                         <DatePicker.RangePicker value={orderDates} onChange={setOrderDates} placeholder={["开始日期（北京时间）", "结束日期"]} />
                                     </>
                                 }
+                                toolbarActive={hasOrderFilters}
+                                onReset={resetOrderFilters}
                                 trailing={
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        {ordersDirty && <span className="text-xs text-foreground/45">请先查询以应用筛选条件</span>}
-                                        <Button loading={ordersLoading} onClick={() => void loadOrders(1, orderPageSize, orderFilters)}>
-                                            查询
-                                        </Button>
-                                        <span title="导出筛选后的全部订单，最多 10000 行">
-                                            <AdminExportButton
-                                                label="导出 CSV"
-                                                disabled={ordersDirty || !ordersReady || ordersLoading || orderTotal === 0}
-                                                exportFile={() => exportAdminPaymentOrders(appliedOrders)}
-                                                fileName={() => `支付订单-${dayjs().format("YYYYMMDD-HHmmss")}.csv`}
-                                            />
-                                        </span>
-                                    </div>
+                                    <span title="导出筛选后的全部订单，最多 10000 行">
+                                        <AdminExportButton
+                                            label="导出 CSV"
+                                            disabled={ordersDirty || !ordersReady || ordersLoading || orderTotal === 0}
+                                            exportFile={() => exportAdminPaymentOrders(appliedOrders)}
+                                            fileName={() => `支付订单-${dayjs().format("YYYYMMDD-HHmmss")}.csv`}
+                                        />
+                                    </span>
                                 }
                                 table={{ rowKey: "id", loading: ordersLoading, columns: orderColumns, dataSource: orders, pagination: false, tableLayout: "fixed", scroll: { x: 1110 } }}
                                 empty={<AdminTableEmpty filtered={Boolean(appliedOrders.keyword || appliedOrders.status || appliedOrders.providerId || appliedOrders.from)} title="没有支付订单" />}
@@ -1286,7 +1299,7 @@ export default function AdminPaymentsPage() {
                                 toolbar={
                                     <Select
                                         className="w-44"
-                                        aria-label="对账结果"
+                                        ariaLabel="对账结果"
                                         value={detailResult}
                                         onChange={(value) => {
                                             setDetailResult(value);

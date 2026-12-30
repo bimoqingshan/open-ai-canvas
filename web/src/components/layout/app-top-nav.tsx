@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -24,7 +24,8 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const { pathname, search } = useLocation();
     const navigate = useNavigate();
     const mobileViewport = useMediaQuery("(width < 1024px)");
-    const [mobileSidebarExpanded, setMobileSidebarExpanded] = useState(false);
+    const sidebarRef = useRef<HTMLElement>(null);
+    const [mobileTrigger, setMobileTrigger] = useState<HTMLElement | null>(null);
     const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(readWorkspaceSidebarCollapsed);
     const [paletteOpen, setPaletteOpen] = useState(false);
     useWorkspaceDocumentTitle();
@@ -38,15 +39,24 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const spatialWorkbench = isSpatialWorkbenchPath(pathname);
     const creationWorkspace = pagePath === "/" || pagePath === "/create";
     const teamWorkspace = pathname.startsWith("/teams/");
-    const mobileSidebarOpen = mobileViewport && mobileSidebarExpanded;
+    const mobileSidebarOpen = mobileViewport && !hideChrome && mobileTrigger !== null;
     const sidebarCollapsed = mobileViewport ? !mobileSidebarOpen : desktopSidebarCollapsed;
 
     useEffect(() => {
-        setMobileSidebarExpanded(false);
+        setMobileTrigger(null);
     }, [pathname, hideChrome, mobileViewport]);
 
-    const expandMobileSidebar = () => setMobileSidebarExpanded(true);
-    const closeMobileSidebar = () => setMobileSidebarExpanded(false);
+    useEffect(() => {
+        if (!mobileSidebarOpen) return;
+        const sidebar = sidebarRef.current;
+        // 折叠侧栏里的分组也可直接展开，保留实际入口，避免关闭时抢走新弹窗的焦点。
+        mobileTrigger.focus({ preventScroll: true });
+        return () => {
+            if (sidebar?.contains(document.activeElement) || document.activeElement === document.body) mobileTrigger.focus({ preventScroll: true });
+        };
+    }, [mobileSidebarOpen, mobileTrigger]);
+
+    const closeMobileSidebar = () => setMobileTrigger(null);
 
     const expandDesktopSidebar = () => {
         setDesktopSidebarCollapsed(false);
@@ -65,10 +75,10 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     // ⌘K / Ctrl+K 全局呼出搜索面板。
     useEffect(() => {
         const handler = (event: KeyboardEvent) => {
-            if (teamWorkspace) return;
+            if (teamWorkspace || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
                 event.preventDefault();
-                setPaletteOpen((open) => !open);
+                if (!event.repeat) setPaletteOpen((open) => !open);
             }
         };
         window.addEventListener("keydown", handler);
@@ -95,12 +105,12 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                     <div className={cn("app-workspace-main-row flex min-h-0 min-w-0 flex-1 overflow-hidden", !hideChrome && "has-workspace-sidebar")}>
                         {!hideChrome ? (
                             <aside
+                                ref={sidebarRef}
                                 id="workspace-sidebar"
                                 className={cn("app-workspace-sidebar flex h-full shrink-0 flex-col overflow-hidden", mobileSidebarOpen && "is-mobile-expanded", sidebarCollapsed && "is-collapsed")}
                                 onKeyDown={(event) => {
                                     if (!mobileSidebarOpen || event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
                                     event.preventDefault();
-                                    event.currentTarget.querySelector<HTMLButtonElement>(".app-workspace-brand-toggle")?.focus();
                                     closeMobileSidebar();
                                 }}
                             >
@@ -109,7 +119,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                                     mobile={mobileViewport}
                                     onNavigate={handleNavClick}
                                     onOpenSearch={() => setPaletteOpen(true)}
-                                    onExpand={mobileViewport ? expandMobileSidebar : expandDesktopSidebar}
+                                    onExpand={mobileViewport ? setMobileTrigger : expandDesktopSidebar}
                                     onCollapse={mobileViewport ? closeMobileSidebar : collapseDesktopSidebar}
                                 />
                             </aside>
@@ -119,6 +129,11 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
 
                         <div className="app-workspace-stage relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" inert={showGlobalTopBar && mobileSidebarOpen}>
                             {showGlobalTopBar ? <WorkspaceTopBar /> : null}
+                            {!(episodeCut || pathname === "/login" || pathname === "/register" || pathname.startsWith("/admin") || pathname.startsWith("/teams")) ? (
+                                <Suspense fallback={null}>
+                                    <ModelSetupGuide compact={dramaStudio || (showGlobalTopBar && (mobileViewport || !creationWorkspace))} />
+                                </Suspense>
+                            ) : null}
                             <div className={cn("relative min-h-0 min-w-0 flex-1 overflow-hidden", showGlobalTopBar && "workspace-route-content")}>{children}</div>
                         </div>
                     </div>
@@ -134,11 +149,6 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
             <WorkspaceStorageLimitNotice />
             <GenerationSuccessNotifier />
             <GuideOnboardingPopover hidden={hideChrome || episodeCut || pathname.startsWith("/teams")} />
-            {!(episodeCut || pathname === "/login" || pathname === "/register" || pathname.startsWith("/admin") || pathname.startsWith("/teams")) ? (
-                <Suspense fallback={null}>
-                    <ModelSetupGuide />
-                </Suspense>
-            ) : null}
         </>
     );
 }

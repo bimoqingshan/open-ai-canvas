@@ -2,7 +2,7 @@ import { useMemo } from "react";
 
 import { AssetLibraryPickerModal, type AssetLibraryPickerItem, type AssetPickerMediaKind } from "@/components/assets/asset-library-picker-modal";
 import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
-import { externalAssetToInsertPayload, imageAssetInsertSource, projectCharacterToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
+import { externalAssetToInsertPayload, imageAssetInsertSource, officialAssetToInsertPayload, projectCharacterToInsertPayload, type InsertAssetPayload } from "@/lib/canvas/asset-insert-payloads";
 import { ASSET_CATEGORY_LABELS, normalizeAssetCategory } from "@/lib/asset-category";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import type { ProjectAsset, ProjectDetail } from "@/services/api/projects";
@@ -87,6 +87,7 @@ export function CanvasProjectAssetModal({
     return (
         <AssetLibraryPickerModal
             remoteLibrary={!detail}
+            allowOfficial={!detail}
             // 自由画布读的是服务端分页素材，多数不在本地缓存里；确认时按 ID 读取完整记录再插入。
             acceptRemoteItems={!detail}
             open={open}
@@ -117,7 +118,9 @@ export function CanvasProjectAssetModal({
                         const external = externalAssetSources.items.find((item) => item.id === id)?.external;
                         if (external) return externalAssetToInsertPayload(external);
                         const item = items.find((candidate) => candidate.id === id);
-                        if (!item && !detail && pickedItems?.some((picked) => picked.id === id && picked.asset)) {
+                        const picked = pickedItems?.find((entry) => entry.id === id);
+                        if (!detail && picked?.officialAsset) return officialAssetToInsertPayload(picked.officialAsset);
+                        if (!item && !detail && picked?.asset) {
                             const { asset } = await getRemoteAsset(id);
                             return toInsertPayload({ id, category: normalizeAssetCategory(asset.category), media: asset });
                         }

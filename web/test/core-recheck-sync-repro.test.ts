@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import localforage from "localforage";
 import { apiClient } from "../src/services/api/request";
+import { createGenerationTask } from "../src/services/api/task-center";
 import { setActiveUserScope } from "../src/lib/user-scope";
 import { initializeRemoteUserDataSession, loadCanvasProjectForEditing, resetRemoteUserDataSync, saveRemoteUserDataNow, syncRemoteUserData } from "../src/services/user-data-sync";
 import { flushCanvasStorePersistence, useCanvasStore, type CanvasProject } from "../src/stores/canvas/use-canvas-store";
@@ -52,6 +53,7 @@ beforeEach(async () => {
             },
             addEventListener: () => {},
             removeEventListener: () => {},
+            dispatchEvent: () => true,
         },
     });
     localforage.getItem = (async (key: string) => disk.get(key) ?? null) as typeof localforage.getItem;
@@ -191,6 +193,56 @@ for (const withCopy of [false, true]) {
         expect(remote.nodes.map((item) => item.id)).toEqual(withCopy ? ["original", "libtv-node", "copy"] : ["original", "libtv-node"]);
     });
 }
+
+test("the first generation on a new draft waits for cloud creation and leaves saved canvases untouched", async () => {
+    const id = useCanvasStore.getState().createDraftProject("new", "draft");
+    const requests: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        const url = String(config.url);
+        requests.push(url);
+        let data: unknown;
+        if (url === "/canvas-projects/draft/operations") {
+            const body = JSON.parse(config.data) as CanvasOperationsRequest;
+            expect(body.operations[0].type).toBe("create_canvas");
+            data = { project: { id, revision: 1 }, mutationId: body.mutationId };
+        } else if (url === "/canvas-projects/draft") {
+            data = { project: { ...useCanvasStore.getState().openProject(id), revision: 1 } };
+        } else if (url === "/tasks") {
+            data = { id: "task", projectId: JSON.parse(config.data).projectId, status: "queued" };
+        } else throw new Error(`Unexpected request: ${url}`);
+        return { config, status: 200, statusText: "", headers: {}, data: { code: 0, data } };
+    };
+    const request = { projectId: id, type: "canvas_text", operation: "text", prompt: "hello" };
+    await createGenerationTask(request);
+    expect(useCanvasStore.getState().openProject(id)?.revision).toBe(1);
+    await createGenerationTask(request);
+    await createGenerationTask({ ...request, projectId: "canvas" });
+    await createGenerationTask({ ...request, projectId: "shop" });
+    expect(requests).toEqual(["/canvas-projects/draft/operations", "/canvas-projects/draft", "/tasks", "/tasks", "/tasks", "/tasks"]);
+});
+
+test("a failed first canvas save keeps the draft and prevents generation", async () => {
+    const id = useCanvasStore.getState().createProject("unsaved");
+    const requests: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        requests.push(String(config.url));
+        throw new Error("Save failed");
+    };
+    await expect(createGenerationTask({ projectId: id, prompt: "hello", type: "canvas_text", operation: "text" })).rejects.toBeInstanceOf(CanvasSyncPendingError);
+    expect(requests).toEqual([`/canvas-projects/${id}/operations`]);
+    expect(useCanvasStore.getState().openProject(id)?.revision).toBe(0);
+});
+
+test("a deleted remote canvas is never recreated after a generation rejection", async () => {
+    const requests: string[] = [];
+    useCanvasStore.getState().renameProject("canvas", "pending local edit");
+    apiClient.defaults.adapter = async (config) => {
+        requests.push(String(config.url));
+        return { config, status: 404, statusText: "", headers: {}, data: { code: 404, msg: "任务所属画布或项目不存在" } };
+    };
+    await expect(createGenerationTask({ projectId: "canvas", prompt: "hello", type: "canvas_text", operation: "text" })).rejects.toMatchObject({ status: 404 });
+    expect(requests).toEqual(["/tasks"]);
+});
 
 test("reopening a dirty local draft preserves a node added remotely", async () => {
     useCanvasStore.getState().renameProject("canvas", "local edit");

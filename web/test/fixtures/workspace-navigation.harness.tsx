@@ -1,0 +1,266 @@
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { Window } from "happy-dom";
+
+const dom = new Window({ url: "http://localhost/" });
+for (const [key, value] of Object.entries({
+    window: dom,
+    document: dom.document,
+    navigator: dom.navigator,
+    localStorage: dom.localStorage,
+    sessionStorage: dom.sessionStorage,
+    HTMLElement: dom.HTMLElement,
+    HTMLInputElement: dom.HTMLInputElement,
+    Element: dom.Element,
+    SVGElement: dom.SVGElement,
+    ShadowRoot: dom.ShadowRoot,
+    Node: dom.Node,
+    Event: dom.Event,
+    MouseEvent: dom.MouseEvent,
+    KeyboardEvent: dom.KeyboardEvent,
+    CustomEvent: dom.CustomEvent,
+    MutationObserver: dom.MutationObserver,
+    ResizeObserver: dom.ResizeObserver,
+    getComputedStyle: dom.getComputedStyle.bind(dom),
+    requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
+    cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom),
+    IS_REACT_ACT_ENVIRONMENT: true,
+}))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+
+// 列表只需预热编辑器模块；目标路由由 MemoryRouter 记录，不在测试中挂载整个编辑器。
+mock.module("@/lib/workspace-route-modules", () => ({ loadCanvasProjectPage: async () => undefined }));
+const { act, useState } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { createMemoryRouter, RouterProvider } = await import("react-router");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { App } = await import("antd");
+const { useUserStore } = await import("@/stores/use-user-store");
+const { apiClient } = await import("@/services/api/request");
+const originalAdapter = apiClient.defaults.adapter;
+const initialFeatures = useUserStore.getState().features;
+const { useCanvasStore, withCanvasStorePersistenceSuppressed } = await import("@/stores/canvas/use-canvas-store");
+const { WorkspaceCommandPalette } = await import("@/components/layout/workspace-command-palette");
+const { default: CanvasPage } = await import("@/pages/canvas");
+let root: ReturnType<typeof createRoot>;
+let host: HTMLDivElement;
+let router: ReturnType<typeof createMemoryRouter>;
+let client: InstanceType<typeof QueryClient>;
+
+beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    useUserStore.setState({ user: null, hydrated: true });
+    withCanvasStorePersistenceSuppressed(() => useCanvasStore.setState({ hydrated: true, drafts: {}, projects: [] }));
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(["projects"], { projects: [] });
+});
+afterEach(async () => {
+    await act(async () => root.unmount());
+    router.dispose();
+    apiClient.defaults.adapter = originalAdapter;
+    useUserStore.setState({ features: initialFeatures });
+    client.clear();
+    host.remove();
+});
+afterAll(async () => {
+    await dom.happyDOM.abort();
+});
+
+function Search() {
+    const [open, setOpen] = useState(false);
+    return (
+        <>
+            <button id="trigger" onClick={() => setOpen(true)}>
+                打开搜索
+            </button>
+            <button id="other">另一个入口</button>
+            {open && <WorkspaceCommandPalette open onClose={() => setOpen(false)} />}
+        </>
+    );
+}
+
+async function render(initialEntries: string[]) {
+    router = createMemoryRouter(
+        [
+            { path: "/create", element: <Search /> },
+            { path: "/teams/:id/create", element: <Search /> },
+            { path: "/canvas", element: <CanvasPage /> },
+            { path: "/canvas/:id", element: <p>编辑器</p> },
+            { path: "*", element: <p>其他页面</p> },
+        ],
+        { initialEntries },
+    );
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <App>
+                    <RouterProvider router={router} />
+                </App>
+            </QueryClientProvider>,
+        ),
+    );
+    await frame();
+}
+
+async function frame() {
+    await act(async () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())));
+}
+async function key(target: EventTarget, key: string, composing = false) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing: composing });
+    await act(async () => {
+        target.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+}
+async function openSearch(path = "/create") {
+    await render([path]);
+    const trigger = host.querySelector<HTMLButtonElement>("#trigger")!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    await frame();
+    return { trigger, input: host.querySelector("input")! };
+}
+
+const searchUser = { id: "search-user", username: "search-user", displayName: "Search", role: "user", status: "active" } as const;
+const allWorkbenches = { ...initialFeatures, imageWorkbenchEnabled: true, videoWorkbenchEnabled: true };
+const gridId = "e542f1a6-ca81-5293-be0c-0fbcae8dc21a";
+function serveDirectory(failingKind?: "image" | "video") {
+    const calls: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        const kind = config.params?.kind;
+        calls.push(config.url + "/" + kind);
+        if (kind === failingKind) throw new Error("目录不可用");
+        const tools =
+            kind === "image"
+                ? [
+                      { id: "off", kind, name: "分镜九宫格隐藏", enabled: false },
+                      { id: "wrong", kind: "video", name: "分镜九宫格类型错误" },
+                      { id: "unsupported", kind, name: "分镜九宫格不支持", supportedModes: ["video"] },
+                      { id: gridId, kind, name: "九格画面", iconResourceId: "unused" },
+                  ]
+                : [{ id: "video-1", kind, name: "视频镜头", searchKeywords: ["分镜九宫格", "风光延时"], coverResourceId: "unused" }];
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { tools }, msg: "" } };
+    };
+    return calls;
+}
+async function searchFor(input: HTMLInputElement, value: string) {
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => Bun.sleep(20));
+}
+const resultTitles = () => Array.from(host.querySelectorAll('[role="option"]'), (node) => node.textContent);
+
+test("工作台搜索优先匹配可用场景的内置别名，不请求封面，回车直达改名后的图片场景", async () => {
+    useUserStore.setState({ user: searchUser, features: allWorkbenches });
+    const calls = serveDirectory();
+    const { input } = await openSearch();
+    expect(calls).toEqual([]);
+    expect(resultTitles()).toContain("图片工作台");
+    await searchFor(input, "分镜九宫格");
+    expect(resultTitles()).toEqual(["九格画面图片工作台", "视频镜头视频工作台"]);
+    expect(calls.sort()).toEqual(["/workbench/tools/image", "/workbench/tools/video"]);
+    expect(await key(input, "Enter")).toBe(true);
+    expect(router.state.location.pathname).toBe("/toolbox/image");
+    expect(router.state.location.search).toBe("?tool=" + gridId);
+});
+
+test("搜索按开关加载，视频场景按关键词跳转，切号时清除旧账号结果", async () => {
+    useUserStore.setState({ user: searchUser, features: { ...allWorkbenches, imageWorkbenchEnabled: false } });
+    const calls = serveDirectory();
+    const { input } = await openSearch();
+    expect(resultTitles()).not.toContain("图片工作台");
+    await searchFor(input, "风光延时");
+    expect(calls).toEqual(["/workbench/tools/video"]);
+    expect(resultTitles()).toEqual(["视频镜头视频工作台"]);
+    await act(async () => useUserStore.setState({ user: null }));
+    expect(resultTitles()).toEqual([]);
+    await act(async () => useUserStore.setState({ user: { ...searchUser, id: "other" } }));
+    await act(async () => Bun.sleep(20));
+    expect(calls).toEqual(["/workbench/tools/video", "/workbench/tools/video"]);
+    await key(input, "Enter");
+    expect(router.state.location.pathname).toBe("/toolbox/video");
+    expect(router.state.location.search).toBe("?tool=video-1");
+});
+
+test("工作台目录部分失败会提示，仍能打开可用的结果", async () => {
+    useUserStore.setState({ user: searchUser, features: allWorkbenches });
+    serveDirectory("image");
+    const { input } = await openSearch();
+    await searchFor(input, "分镜九宫格");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("部分工作台场景暂时无法加载");
+    expect(resultTitles()).toEqual(["视频镜头视频工作台"]);
+    await key(input, "Enter");
+    expect(router.state.location.pathname).toBe("/toolbox/video");
+    expect(router.state.location.search).toBe("?tool=video-1");
+});
+
+test("团队空间不显示或请求个人工作台目录", async () => {
+    useUserStore.setState({ user: searchUser, features: allWorkbenches });
+    const calls = serveDirectory();
+    const { input } = await openSearch("/teams/team-1/create");
+    await searchFor(input, "工作台");
+    expect(calls).toEqual([]);
+    expect(resultTitles()).toEqual([]);
+});
+
+test("全局搜索只响应输入框的选项操作，输入法确认或取消不跳转，方向键滚动并在关闭后还焦", async () => {
+    const { trigger, input } = await openSearch();
+    expect(document.activeElement === input).toBe(true);
+    const initial = input.getAttribute("aria-activedescendant");
+    expect(initial).toBeTruthy();
+    for (const name of ["ArrowDown", "Enter", "Escape"]) expect(await key(input, name, true)).toBe(false);
+    expect(input.isConnected).toBe(true);
+    expect(input.getAttribute("aria-activedescendant")).toBe(initial);
+    expect(await key(window, "Enter")).toBe(false);
+    expect(router.state.location.pathname).toBe("/create");
+    let scrolled = "";
+    for (const option of host.querySelectorAll<HTMLElement>('[role="option"]'))
+        option.scrollIntoView = () => {
+            scrolled = option.id;
+        };
+    expect(await key(input, "ArrowDown")).toBe(true);
+    expect(scrolled).toBeTruthy();
+    expect(input.getAttribute("aria-activedescendant")).toBe(scrolled);
+    expect(scrolled).not.toBe(initial);
+    expect(await key(input, "Escape")).toBe(true);
+    await frame();
+    expect(document.activeElement === trigger).toBe(true);
+});
+
+test("搜索选择不会把焦点从新控件抢回，输入框外的回车按控件自身处理", async () => {
+    const { input } = await openSearch();
+    const other = host.querySelector<HTMLElement>("#other")!;
+    expect(await key(other, "Enter")).toBe(false);
+    expect(input.isConnected).toBe(true);
+    await key(input, "Escape");
+    other.focus();
+    await frame();
+    expect(document.activeElement === other).toBe(true);
+});
+
+test("选择完成后的普通回车仍能打开高亮入口", async () => {
+    const { input } = await openSearch();
+    expect(await key(input, "Enter", true)).toBe(false);
+    expect(router.state.location.pathname).toBe("/create");
+    expect(await key(input, "Enter")).toBe(true);
+    expect(router.state.location.pathname).toBe("/");
+    expect(input.isConnected).toBe(false);
+});
+
+test.each(["handoff", "new"])("画布打开模式 %s 只替换一次性中转，保留草稿和查询参数", async (mode) => {
+    const params = `?mode=${mode}&asset=first&asset=second&keep=1`;
+    await render(["/create", "/canvas" + params]);
+    const location = router.state.location;
+    expect(location.pathname).toMatch(/^\/canvas\/.+/);
+    expect(location.search).toBe(params);
+    expect(location.state?.canvasDraft?.id).toBe(location.pathname.split("/").at(-1));
+    expect(router.state.historyAction).toBe(mode === "handoff" ? "REPLACE" : "PUSH");
+    if (mode !== "handoff") return;
+    await act(async () => router.navigate(-1));
+    await frame();
+    expect(router.state.location.pathname).toBe("/create");
+    expect(Object.keys(useCanvasStore.getState().drafts)).toHaveLength(1);
+});

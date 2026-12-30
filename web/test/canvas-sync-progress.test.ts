@@ -149,7 +149,7 @@ export const getRemoteAssetsByIds = async ids => {
 };
 export const parseAssetRecordList = records => records;
 export const deleteRemoteAssets = unexpected, deleteRemoteCanvasProject = unexpected, getRemoteUserDataSnapshot = unexpected, listRemoteAssetsPage = unexpected;
-export const getImageBlob = unexpected, getMediaBlob = unexpected, rebaseAssetSnapshot = unexpected, canvasNodeToAsset = unexpected;
+export const getImageBlob = unexpected, normalizeImageBlob = unexpected, getMediaBlob = unexpected, rebaseAssetSnapshot = unexpected, canvasNodeToAsset = unexpected;
 const defaultLeases = { reset() {}, session: () => "test-session", versions: () => ({}), proofs: async () => { if (fixture.proofError) throw fixture.proofError; return []; }, acknowledged() {}, invalidate() {}, async yield() {} };
 export let canvasEditLeases = defaultLeases;
 export const setLeaseClient = client => { canvasEditLeases = client ?? defaultLeases; };
@@ -480,6 +480,59 @@ afterAll(() => {
 });
 
 describe("定向保存与旧 journal 的真实同步集成", () => {
+    test("损坏的 journal 整份备份后才重置，刷新后仍可读取且不重放半份请求", async () => {
+        fixture.manualTimers = true;
+        const raw = JSON.stringify([oldTaskEntry(), { projectId: "missing-request" }]);
+        fixture.data.set(journalKey, raw);
+        await reloadSession();
+        expect(sync.hasRemoteUserDataSyncSession()).toBe(true);
+        expect(fixture.data.has(journalKey)).toBe(false);
+        const [backup] = JSON.parse(fixture.data.get("yingce:canvas-recovery-index") ?? "[]");
+        expect(backup).toStartWith("yingce:canvas-recovery:journal-corrupt:");
+        await sync.saveRemoteUserDataNow("canvas");
+        expect(fixture.writes).toHaveLength(0);
+        await reloadSession();
+        expect(JSON.parse(fixture.data.get(backup)).raw).toBe(raw);
+    });
+
+    test("损坏的 journal 备份失败时保留原文并暂停同步，恢复存储后可重新初始化", async () => {
+        fixture.manualTimers = true;
+        const raw = '[{"projectId":"canvas"';
+        fixture.data.set(journalKey, raw);
+        fixture.setError = new Error("journal backup failed");
+        await expect(reloadSession()).rejects.toThrow("journal backup failed");
+        expect(fixture.data.get(journalKey)).toBe(raw);
+        expect(sync.hasRemoteUserDataSyncSession()).toBe(false);
+        fixture.setError = undefined;
+        await reloadSession();
+        expect(sync.hasRemoteUserDataSyncSession()).toBe(true);
+        expect(fixture.data.has(journalKey)).toBe(false);
+    });
+
+    test("隔离损坏的 journal 时切换账号，不移除原始记录", async () => {
+        fixture.data.set(journalKey, "{");
+        fixture.saveHook = (key: string) => {
+            if (key.startsWith("yingce:canvas-recovery:")) fixture.scope = "other-user";
+        };
+        await reloadSession();
+        expect(fixture.data.get(journalKey)).toBe("{");
+        expect(sync.hasRemoteUserDataSyncSession()).toBe(false);
+    });
+
+    test("修复旧 journal 的写入失败不能当作记录损坏处理", async () => {
+        fixture.manualTimers = true;
+        const entry = oldTaskEntry();
+        const request = { ...entry.request, operations: [{ type: "set_field", field: "projectId", beforeValue: "", value: null }] };
+        const raw = JSON.stringify([{ ...entry, request }]);
+        fixture.data.set(journalKey, raw);
+        fixture.saveHook = (key: string) => {
+            if (key === journalKey) throw new Error("repair write failed");
+        };
+        await expect(reloadSession()).rejects.toThrow("repair write failed");
+        expect(fixture.data.get(journalKey)).toBe(raw);
+        expect(fixture.data.has("yingce:canvas-recovery-index")).toBe(false);
+    });
+
     test("素材上传失败只暂停引用它的画布，其他画布仍保存完成", async () => {
         fixture.manualTimers = true;
         const asset = { id: "asset", kind: "text", title: "Asset", data: { content: "Original" }, metadata: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
@@ -584,6 +637,30 @@ describe("定向保存与旧 journal 的真实同步集成", () => {
         expect(useAssetStore.getState().assets[0].title).toBe("Cloud title");
         expect(fixture.remote.title).toBe("Canvas edit");
         expect([...fixture.data.keys()].some((key) => key.startsWith("yingce:canvas-recovery:asset:asset:"))).toBe(true);
+    });
+
+    test("素材冲突副本写入失败时保留本地编辑，恢复写入后才能采用云端版本", async () => {
+        fixture.manualTimers = true;
+        const asset = { id: "asset", kind: "text", title: "Original", data: { content: "Original" }, metadata: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+        useAssetStore.setState({ assets: [asset] });
+        fixture.remoteAssetsById.set(asset.id, { ...asset, title: "Cloud title", updatedAt: "2026-01-02" });
+        await reloadSession();
+        const local = { ...asset, title: "Local title" };
+        useAssetStore.setState({ assets: [local] });
+        edit({ title: "Canvas edit" });
+        fixture.saveHook = (key: string) => {
+            if (key.startsWith("yingce:canvas-recovery:asset:asset:")) throw new Error("IndexedDB unavailable");
+        };
+        await expect(sync.saveRemoteUserDataNow("canvas")).rejects.toThrow("IndexedDB unavailable");
+        expect(useAssetStore.getState().assets[0]).toEqual(local);
+        expect(fixture.writes).toHaveLength(0);
+
+        fixture.saveHook = undefined;
+        await sync.saveRemoteUserDataNow("canvas");
+        const backup = [...fixture.data.keys()].find((key) => key.startsWith("yingce:canvas-recovery:asset:asset:"));
+        expect(JSON.parse(fixture.data.get(backup)).asset).toEqual(local);
+        expect(useAssetStore.getState().assets[0].title).toBe("Cloud title");
+        expect(fixture.remote.title).toBe("Canvas edit");
     });
 
     test("本地保存失败时 Agent 不用旧云端画布冒充当前编辑，保存预检如实失败", async () => {

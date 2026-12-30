@@ -81,9 +81,6 @@
 .canvas-main-with-workspace .canvas-editor-shell {
     z-index: 0;
 }
-.canvas-main-with-workspace .canvas-editor-shell[data-previs-open] {
-    z-index: var(--z-toast);
-}
 .canvas-main-with-workspace .canvas-workspace-zoom-controls {
     left: calc(var(--canvas-workspace-inset) + var(--canvas-inset-x));
 }

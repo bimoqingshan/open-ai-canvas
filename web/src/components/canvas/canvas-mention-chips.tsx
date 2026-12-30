@@ -35,7 +35,7 @@ import { type CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { CanvasImagePreview } from "./canvas-image-preview";
 import { useTranslation } from "react-i18next";
 import { CanvasNodeType } from "@/types/canvas";
-import { reportResourcePreviewFailure } from "./use-resolved-canvas-resource-references";
+import { referenceImageStorageKey, reportResourcePreviewFailure } from "./use-resolved-canvas-resource-references";
 
 export const TOOL_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
     Brush,
@@ -142,7 +142,7 @@ export function referencePreviewUrl(reference: CanvasResourceReference) {
 export function InlineReferencePreview({ reference, onClose }: { reference: CanvasResourceReference; onClose: () => void }) {
     const { t } = useTranslation();
     const url = referencePreviewUrl(reference);
-    return <CanvasImagePreview src={url} alt={reference.label} title={t("canvasB.mention.previewLabel", { label: reference.label })} onClose={onClose} />;
+    return <CanvasImagePreview storageKey={referenceImageStorageKey(reference)} src={url} alt={reference.title || reference.label} title={t("canvasB.mention.previewLabel", { label: reference.label })} onClose={onClose} />;
 }
 
 // 加载失败过的缩略图地址。重绘时直接显示图标，等解析出新地址再换回图片，避免反复请求坏地址。

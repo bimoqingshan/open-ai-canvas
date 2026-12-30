@@ -1,10 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button } from "antd";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AlertCircle, CheckCircle2, Clock3, Copy, Crosshair, Loader2, XCircle } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { getDramaJob, type DramaJob, type DramaJobAttempt, type DramaJobTask } from "@/services/api/drama";
+import { formatCredits as formatReservedCredits } from "@/constant/credits";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
+import { getDramaJob, recoverDramaJob, type DramaJob, type DramaJobAttempt, type DramaJobDetail, type DramaJobTask } from "@/services/api/drama";
 
 import { formatCredits, MediaThumb, useResourceMediaUrl } from "../drama-shared";
 
@@ -103,8 +105,11 @@ const PARAM_LABEL: Record<string, string> = {
 };
 
 export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectId: string; job?: DramaJob; onClose: () => void; onLocate: (job: DramaJob) => void }) {
+    const { modal, message } = App.useApp();
+    const queryClient = useQueryClient();
+    const detailKey = ["drama", projectId, "job", job?.id];
     const query = useQuery({
-        queryKey: ["drama", projectId, "job", job?.id],
+        queryKey: detailKey,
         queryFn: ({ signal }) => getDramaJob(projectId, job!.id, signal),
         enabled: Boolean(job),
         refetchInterval: (state) => (state.state.data?.job.status === "running" || state.state.data?.job.status === "queued" ? 3_000 : false),
@@ -113,6 +118,36 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
     const detail = query.data;
     const current = detail?.job || job;
     const status = current?.cancelable ? "queued" : current?.status;
+    const recovery = status === "failed" && !query.isError ? detail?.recovery : undefined;
+    const repair = recovery?.action === "repair_json";
+    const actionLabel = repair ? "整理原输出" : "用备用模型重绘";
+    const chargeHint = recovery && recovery.reservedMicrocredits > 0 ? `预计冻结 ${formatReservedCredits(recovery.reservedMicrocredits)} 积分，可能再次扣除积分。` : "本次不冻结积分。";
+    const confirmRecovery = () => {
+        if (!current || !recovery) return;
+        modal.confirm({
+            title: repair ? "重新整理原输出？" : "重绘画幅不符的参考图？",
+            content: `将使用「${recovery.modelLabel}」${repair ? "整理上次输出的格式" : "按作品要求重绘一张参考图"}。${chargeHint}原请求记录会保留。仅处理这条作业，已暂停的作品不会自动继续。`,
+            okText: repair ? "确认整理" : "确认重绘",
+            cancelText: "返回",
+            centered: true,
+            onOk: async () => {
+                try {
+                    const updated = await recoverDramaJob(projectId, current.id, recovery);
+                    queryClient.setQueryData<DramaJobDetail>(detailKey, (previous) => previous && { ...previous, job: updated, recovery: undefined });
+                    window.dispatchEvent(new CustomEvent("wallet:updated"));
+                    message.success(repair ? "整理请求已提交" : "重绘请求已提交");
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "提交失败，请刷新作业详情");
+                } finally {
+                    void queryClient.invalidateQueries({ queryKey: detailKey });
+                    void queryClient.invalidateQueries({ queryKey: dramaKeys.jobs(projectId) });
+                    void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(projectId) });
+                    if (current.episodeId) void queryClient.invalidateQueries({ queryKey: dramaKeys.episode(projectId, current.episodeId) });
+                    if (current.kind === "cast_image") void queryClient.invalidateQueries({ queryKey: dramaKeys.cast(projectId) });
+                }
+            },
+        });
+    };
     return (
         <AppModal open={Boolean(job)} onCancel={onClose} footer={null} width={760} flush title={null} centered>
             {current && status ? (
@@ -168,6 +203,27 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
                     </dl>
                     <div className="drama-jobd-body thin-scrollbar">
                         {query.isLoading ? <div className="drama-jobd-empty">正在读取请求记录…</div> : null}
+                        {query.isError ? (
+                            <div role="alert">
+                                {query.error.message}
+                                <Button type="link" onClick={() => void query.refetch()}>
+                                    重新读取
+                                </Button>
+                            </div>
+                        ) : null}
+                        {recovery ? (
+                            <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted p-3">
+                                <div className="min-w-0 flex-1 text-sm">
+                                    <strong>{repair ? "上次输出的格式有误" : "参考图画幅不符"}</strong>
+                                    <p className="mt-1 text-xs break-words text-muted-foreground">
+                                        使用「{recovery.modelLabel}」处理。{chargeHint}
+                                    </p>
+                                </div>
+                                <Button disabled={query.isFetching} onClick={confirmRecovery}>
+                                    {actionLabel}
+                                </Button>
+                            </div>
+                        ) : null}
                         {detail && !detail.attempts.length ? <div className="drama-jobd-empty">{status === "queued" ? "还没有提交过请求，正在排队。" : "没有请求记录。"}</div> : null}
                         {detail?.attempts.map((attempt, index) => (
                             <AttemptCard key={`${attempt.taskId || "rejected"}-${attempt.at}`} attempt={attempt} index={detail.attempts.length - index} latest={index === 0} />

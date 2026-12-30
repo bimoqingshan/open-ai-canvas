@@ -2,10 +2,24 @@ import { expect, test } from "bun:test";
 import { zhCN as canvasAZh } from "../src/i18n/messages/areas/canvasA/zh-CN";
 import { zhCN as canvasCZh } from "../src/i18n/messages/areas/canvasC/zh-CN";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { canvasDockStyle } from "../src/lib/canvas/canvas-aceternity-style";
 import { canvasThemes } from "../src/lib/canvas-theme";
 
 const component = (name: string) => readFileSync(new URL(`../src/components/canvas/${name}`, import.meta.url), "utf8");
+
+test.each(["personal", "team"])(
+    "画布工作区真实节点和素材面板（%s）",
+    (space) => {
+        const run = Bun.spawnSync([process.execPath, "test", "./test/fixtures/canvas-workspace-content.harness.tsx"], {
+            cwd: resolve(import.meta.dir, ".."),
+            env: { ...process.env, CANVAS_WORKSPACE_TEST_SPACE: space },
+            timeout: 30000,
+        });
+        expect(run.exitCode, new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr)).toBe(0);
+    },
+    32000,
+);
 
 test("canvas removes the standalone asset tray while retaining sidebar assets and zoom controls", () => {
     const page = readFileSync(new URL("../src/pages/canvas/project.tsx", import.meta.url), "utf8");
@@ -32,10 +46,10 @@ test("workspace keeps a permanent rail and independent task/history entries", ()
 
 test("asset panel uses scoped paginated data and existing insertion contract", () => {
     const source = component("canvas-workspace-asset-panel.tsx");
-    expect(source).toContain('["canvas-workspace-assets", userId, category, kind, search]');
+    expect(source).toContain('["canvas-workspace-assets", scope, category, kind, search]');
     expect(source).toContain("loadAssetLibraryPage");
-    expect(source).toContain("assetPickerItemsToInsertPayloads");
-    expect(source).toContain("query.fetchNextPage()");
+    expect(source).toContain("assetPickerSelectionToInsertPayloads");
+    expect(source).toContain("active.fetchNextPage()");
     expect(source).toContain('role="alert"');
     expect(source).toContain("disabled={!insertable || Boolean(inserting)}");
 });

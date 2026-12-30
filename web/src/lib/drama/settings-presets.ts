@@ -11,9 +11,9 @@ type Group = { key: string; label: string; changes: Change[] };
 const stepLabels = { bible: "资产提取", plan: "分集规划", script: "分镜拆分", prompt: "视频提示词" } as const;
 const modelLabels = { text: "默认文字", image: "默认图片", video: "默认视频", bibleText: "资产提取", scriptText: "分镜拆分", promptText: "视频提示词", characterImage: "角色参考图", propImage: "道具参考图", sceneImage: "场景参考图" } as const;
 
-function modelText(value?: DramaModelChoice) {
+function modelText(value?: DramaModelChoice, empty = "使用默认模型") {
     const choice = value?.logicalModelId || (value?.channelId && value.modelKey ? `${value.channelId} / ${value.modelKey}` : "");
-    return choice ? [...new Set([value?.label, choice, value?.priceLabel].filter(Boolean))].join(" · ") : "使用默认模型";
+    return choice ? [...new Set([value?.label, choice, value?.priceLabel].filter(Boolean))].join(" · ") : empty;
 }
 
 function skillText(value?: DramaSkillRef) {
@@ -66,7 +66,14 @@ function summary({ settings, budgetMicrocredits }: DramaSettingsSnapshot) {
             运镜动感: `${storyboard.cameraMotion} / 10`,
         },
         steps: { ...skills, ...thinking },
-        models: { ...models, 视频分辨率: settings.videoResolution || "模型默认" },
+        models: {
+            ...models,
+            视频分辨率: settings.videoResolution || "模型默认",
+            自动切换备用模型: settings.autoFallbackModel ? "开启" : "关闭",
+            文字备用模型: modelText(settings.fallbackModels?.text, "自动选择"),
+            图片备用模型: modelText(settings.fallbackModels?.image, "自动选择"),
+            视频备用模型: modelText(settings.fallbackModels?.video, "自动选择"),
+        },
         assets: {
             角色参考图方案: { portrait: "角色肖像", turnaround: "角色三视图", fourview: "角色四视图", custom: "自定义" }[assets.mode],
             角色图画幅: assets.characterRatio,
@@ -85,6 +92,14 @@ function summary({ settings, budgetMicrocredits }: DramaSettingsSnapshot) {
             视频声音: { on_set: "同期人声与环境声", as_written: "按导演稿安排", silent: "生成静音画面" }[settings.soundMode || "as_written"],
             作品世界锚卡: userText(settings.worldNotes, "从原文提取"),
             同时生成数: String(settings.concurrency),
+            参考图并发: settings.imageConcurrency ? String(settings.imageConcurrency) : "沿用作品并发",
+            视频并发: settings.videoConcurrency ? String(settings.videoConcurrency) : "沿用作品并发",
+            自动重试: `${settings.mediaRetries || 3} 次`,
+            主角参考图失败时等待: settings.strictCastReferences ? "开启" : "关闭",
+            关键帧先行: settings.keyframeFirst ? "开启" : "关闭",
+            新增分集直通保真导入: settings.passthrough ? "开启" : "关闭",
+            开工与放行确认: settings.confirmBatch ? "开启" : "关闭",
+            删除分镜确认: settings.confirmDelete ? "开启" : "关闭",
             每段最多参考图: settings.referenceLimit ? `${settings.referenceLimit} 张` : "按模型上限",
             预算上限: formatDramaPresetBudget(budgetMicrocredits),
         },

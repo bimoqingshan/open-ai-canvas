@@ -1127,8 +1127,28 @@
         background: var(--canvas-composer-control-hover);
     }
 
+    .canvas-node-composer-references-track[data-reordering="true"] .canvas-node-reference-chip:not([data-dragging]) {
+        opacity: 0.72;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        .canvas-node-composer-references-track[data-reordering="true"] .canvas-node-reference-chip:not([data-dragging]) {
+            transition: transform var(--motion-dur-fast) var(--motion-ease-out);
+        }
+    }
+
     .canvas-node-reference-chip[data-dragging="true"] {
-        opacity: 0.58;
+        z-index: 3;
+        cursor: grabbing;
+    }
+
+    .canvas-node-reference-chip[data-dragging="true"] button {
+        cursor: grabbing;
+    }
+
+    .canvas-node-composer-references-track .canvas-node-reference-chip[data-dragging="true"] :is(.canvas-node-reference-drag-handle, .canvas-node-reference-remove, .canvas-node-reference-preview-hint) {
+        opacity: 0;
+        pointer-events: none;
     }
 
     .canvas-node-reference-drag-handle {
@@ -1147,6 +1167,7 @@
         opacity: 0;
         pointer-events: none;
         cursor: grab;
+        touch-action: none;
         transition: opacity var(--motion-instant) ease-out;
     }
 
@@ -1275,10 +1296,15 @@
             color var(--motion-dur-fast) var(--motion-ease-out);
     }
 
-    @media (hover: none) {
+    @media (hover: none), (pointer: coarse) {
         .canvas-node-reference-chip :is(.canvas-node-reference-drag-handle, .canvas-node-reference-remove) {
             opacity: 1;
             pointer-events: auto;
+        }
+
+        .canvas-node-reference-drag-handle {
+            width: var(--space-6);
+            height: var(--space-6);
         }
     }
 

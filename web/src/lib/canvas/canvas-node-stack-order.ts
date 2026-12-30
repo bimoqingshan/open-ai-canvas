@@ -1,5 +1,14 @@
 export type CanvasNodeStackOrder = string[];
 
+// 空间查询和手势补帧会改变返回顺序，不能影响重叠节点原有的遮挡关系。
+export function inCanvasPaintOrder<T extends { id: string }>(nodes: T[], rank: ReadonlyMap<string, number>): T[] {
+    const index = (node: T) => rank.get(node.id) ?? Number.MAX_SAFE_INTEGER;
+    for (let i = 1; i < nodes.length; i++) {
+        if (index(nodes[i - 1]) > index(nodes[i])) return [...nodes].sort((a, b) => index(a) - index(b));
+    }
+    return nodes;
+}
+
 /**
  * Keeps the most recently interacted node at the end of the paint order.
  * This is session-local UI state and is intentionally not persisted with the

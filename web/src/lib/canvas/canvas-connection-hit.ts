@@ -9,6 +9,7 @@ export type CanvasConnectionDropTarget = {
     nodeId: string | null;
     handleId?: string;
     anchorRatio?: number;
+    snappedPoint?: Position;
     isNearNode: boolean;
     /** 命中了节点但连不上（类型不收、参考数已满、缺少分镜行端口）时是哪个节点，松手时据此提示原因。 */
     rejectedNodeId?: string;
@@ -81,19 +82,23 @@ export function resolveCanvasConnectionTarget({
         candidateList = nodes.filter(isVisibleCandidate);
     }
 
-    let isNearNode = false;
-    let rejectedNodeId: string | undefined;
+    // 连接策略还要检查整张图的引用与容量，只对吸附圈内的端口由近到远验证。
+    // 空间索引按绘制顺序返回，逆序入列配合稳定排序让同距端口优先命中前景。
+    const ports: Array<{ node: CanvasNodeData; handleId?: string; anchor: Position; distance: number }> = [];
     for (let index = candidateList.length - 1; index >= 0; index -= 1) {
         const node = candidateList[index];
         const scrollTop = scriptScrollTopById[node.id] || 0;
         const handleId = handleFor(node);
         const anchor = getConnectionTargetAnchor(node, current, handleId, scrollTop, batchScrollById?.[node.id]);
-        // 没有可见主体时只测试端口圆，不把被遮挡的几何矩形重新当作主体。
-        if (Math.hypot(point.x - anchor.x, point.y - anchor.y) > radius) continue;
-        isNearNode = true;
-        const target = targetFor(node, handleId);
-        if (target.nodeId) return target;
-        rejectedNodeId ??= target.rejectedNodeId;
+        const distance = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+        if (distance <= radius) ports.push({ node, handleId, anchor, distance });
     }
-    return rejectedNodeId ? { nodeId: null, isNearNode, rejectedNodeId } : { nodeId: null, isNearNode };
+    ports.sort((a, b) => a.distance - b.distance);
+    let rejected: CanvasConnectionDropTarget | undefined;
+    for (const { node, handleId, anchor } of ports) {
+        const target = targetFor(node, handleId);
+        if (target.nodeId) return { ...target, snappedPoint: anchor };
+        rejected ??= target;
+    }
+    return rejected ?? { nodeId: null, isNearNode: false };
 }

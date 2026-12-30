@@ -1,5 +1,6 @@
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position } from "@/types/canvas";
 import { canvasNodeBounds } from "@/lib/canvas/canvas-spatial-index";
+import { getCanvasNodesBounds } from "@/lib/canvas/canvas-viewport";
 
 export type CanvasLayoutMode = "row" | "column" | "grid" | "fan" | "ring" | "pack";
 export type CanvasAlignmentMode = "left" | "centerX" | "right" | "top" | "centerY" | "bottom" | "distributeX" | "distributeY";
@@ -348,6 +349,52 @@ export function layoutCanvasAuto(nodes: CanvasNodeData[], connections: CanvasCon
     if (candidates.length < 2) return new Map<string, Position>();
     const fixed = [...obstacles, ...nodes.filter((node) => !candidates.includes(node))];
     return layoutCanvasGraph(candidates, connections, fixed.map(canvasNodeBounds));
+}
+
+/** 自动整理按批次求解，子图只随批次平移，折叠状态不改变组内位置。 */
+export function planCanvasAutoArrange(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: ReadonlySet<string>) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const children = new Map<string, CanvasNodeData[]>();
+    const rootByChild = new Map<string, string>();
+    for (const node of nodes) {
+        const rootId = node.metadata?.batchRootId;
+        if (!rootId || !byId.has(rootId)) continue;
+        rootByChild.set(node.id, rootId);
+        const group = children.get(rootId);
+        if (group) group.push(node);
+        else children.set(rootId, [node]);
+    }
+
+    const candidates: CanvasNodeData[] = [];
+    const obstacles: CanvasNodeData[] = [];
+    for (const node of nodes) {
+        if (rootByChild.has(node.id)) continue;
+        const batch = children.get(node.id);
+        const parent = node.parentId ? byId.get(node.parentId) : undefined;
+        const inScope = selected.size ? selected.has(node.id) || (node.metadata?.imageBatchExpanded && batch?.some((child) => selected.has(child.id))) : !node.parentId;
+        const movable = inScope && node.type !== CanvasNodeType.Frame && !node.metadata?.locked && !batch?.some((child) => child.metadata?.locked);
+        // 框架内未参与整理的内容已由外框代表。
+        if (!movable && parent?.type === CanvasNodeType.Frame) continue;
+        let block = node;
+        if (batch && node.metadata?.imageBatchExpanded) {
+            const { left, top, right, bottom } = getCanvasNodesBounds([node, ...batch])!;
+            block = { ...node, position: { x: left, y: top }, width: right - left, height: bottom - top };
+        }
+        if (movable) candidates.push(block);
+        else obstacles.push(block);
+    }
+    // 子图的外连线决定整个批次所在的拓扑层，内部连线由图布局忽略。
+    const edges = rootByChild.size ? connections.map((edge) => ({ ...edge, fromNodeId: rootByChild.get(edge.fromNodeId) ?? edge.fromNodeId, toNodeId: rootByChild.get(edge.toNodeId) ?? edge.toNodeId })) : connections;
+    const positions = layoutCanvasAuto(candidates, edges, obstacles);
+    for (const block of candidates) {
+        const next = positions.get(block.id);
+        const batch = children.get(block.id);
+        if (!next || !batch) continue;
+        const dx = next.x - block.position.x;
+        const dy = next.y - block.position.y;
+        for (const member of [byId.get(block.id)!, ...batch]) positions.set(member.id, { x: member.position.x + dx, y: member.position.y + dy });
+    }
+    return positions;
 }
 
 export const CANVAS_SPREAD_SCALE = 1.4;

@@ -58,23 +58,6 @@
     font-weight: 600;
     color: var(--drama-muted);
 }
-.drama-batch-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-}
-.drama-batch-row-text {
-    display: grid;
-    gap: 2px;
-    font-size: var(--fs-body);
-    color: var(--foreground);
-}
-.drama-batch-row-text small {
-    color: var(--drama-muted);
-    font-size: var(--fs-tiny);
-    line-height: 1.45;
-}
 .drama-batch-footer {
     display: flex;
     align-items: center;

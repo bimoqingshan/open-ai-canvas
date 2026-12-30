@@ -72,6 +72,9 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         next: "次のアイデア",
     },
     library: {
+        insertText: "テキストを挿入",
+        insertTextCount: "テキストを挿入（{{count}}）",
+        selectTeamText: "このスペースのアーカイブされていないテキスト素材を選択してください。",
         unsupportedKind: "この種類の素材はまだ参照として使用できません",
         imageOnly: "画像作成では参考画像のみ使用できます",
         audioOnly: "音声作成では参考音声のみ使用できます",
@@ -97,6 +100,19 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         nodeCount: "{{count}} 個のノード",
         empty: "キャンバスはまだありません。最初のアイデアをここに残しましょう。",
         loginHint: "ログインすると、最近のキャンバスがここに表示されます。",
+    },
+    inputChange: {
+        usePrompt: "{{mode}}モードでこのプロンプトを使用しますか？",
+        switchMode: "{{mode}}モードに切り替えますか？",
+        replace: "置き換え",
+        append: "追記",
+        referenceWarning: "{{mode}}モードに切り替えると、非対応の参照素材とモデルの上限を超えた参照素材、およびプロンプト内の該当するメンションが削除されます。",
+        busy: "送信または参照素材のアップロードが完了してから、モードの切り替えや新しいプロンプトの使用を行ってください。",
+    },
+    workbenchSearch: {
+        image: "画像ワークスペース",
+        video: "動画ワークスペース",
+        failed: "一部のツールを読み込めませんでした。",
     },
     references: {
         targetMissing: "置き換える参照が存在しません",

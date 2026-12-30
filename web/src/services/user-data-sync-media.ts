@@ -3,9 +3,9 @@
 // 同一份内联数据按内容摘要去重上传；上传失败时整批同步失败并进入重试，不写入半成品。
 
 import { getResourceBlob, isResourceUrl, resourceFileUrl, resourceIdFromStorageKey, resourceStorageKey, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { useUserStore } from "@/stores/use-user-store";
-import { getImageBlob } from "@/services/image-storage";
+import { getImageBlob, normalizeImageBlob } from "@/services/image-storage";
 import { getMediaBlob } from "@/services/file-storage";
 import { rebaseCanvasBatchInputSignatures } from "@/lib/canvas/canvas-batch-input-signature";
 import { sha256Hex } from "@/lib/sha256";
@@ -168,15 +168,17 @@ export function inlineMediaDataUrl(payload: Record<string, unknown>) {
 }
 
 export async function uploadInlineDataUrl(dataUrl: string, identity: string) {
+    const session = captureUserSession();
     const failureKey = permanentUploadFailureKey(identity);
     const cachedFailure = permanentUploadFailures.get(failureKey);
     if (cachedFailure) throw cachedFailure;
-    const response = await fetch(dataUrl);
+    const response = await fetch(dataUrl, { signal: session.signal });
     if (!response.ok) throw new Error("内嵌媒体读取失败");
-    const blob = await response.blob();
+    const raw = await response.blob();
+    const blob = raw.type.startsWith("image/") ? await normalizeImageBlob(raw) : raw;
     const kind: "image" | "video" | "audio" | "file" = blob.type.startsWith("image/") ? "image" : blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
     try {
-        const resource = await uploadResourceFile(blob, kind, { idempotencyKey: identity });
+        const resource = await uploadResourceFile(blob, kind, { idempotencyKey: identity, expectedUserId: session.scope, signal: session.signal });
         return resourceStorageKey(resource.id);
     } catch (error) {
         if (isCacheablePermanentUploadFailure(error)) rememberPermanentUploadFailure(failureKey, error);

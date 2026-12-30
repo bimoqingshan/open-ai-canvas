@@ -1,33 +1,48 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type PointerEvent, type RefObject } from "react";
 
 import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { isFrameNode, visibleCanvasMinimapNodes } from "@/lib/canvas/canvas-frame";
-import { subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
+import { CANVAS_NAVIGATION_START_EVENT, subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 
 const MINIMAP_WIDTH = 240;
 const MINIMAP_HEIGHT = 160;
+const DRAG_THRESHOLD_PX = 3;
+
+type MinimapGesture = {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    bounds: DOMRect;
+    initial: ViewportTransform;
+    target: ViewportTransform | null;
+    frame: number | null;
+    previewed: boolean;
+};
 
 type MinimapProps = {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
     canvasContainerRef?: RefObject<HTMLDivElement | null>;
-    onViewportPreviewChange?: (viewport: ViewportTransform) => void;
+    locked?: boolean;
+    onNavigate: (viewport: ViewportTransform) => (() => void) | undefined;
+    onCancelPreview: (viewport: ViewportTransform) => void;
+    onViewportPreviewChange: (viewport: ViewportTransform) => void;
     onViewportChange: (viewport: ViewportTransform) => void;
 };
 
-export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, canvasContainerRef, onViewportPreviewChange, onViewportChange }: MinimapProps) {
+export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, canvasContainerRef, locked, onNavigate, onCancelPreview, onViewportPreviewChange, onViewportChange }: MinimapProps) {
     const theme = canvasThemes[useActiveTheme()];
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const staticLayerRef = useRef<HTMLCanvasElement | null>(null);
     const liveViewportRef = useRef(viewport);
-    const boundsRef = useRef<DOMRect | null>(null);
+    const gestureRef = useRef<MinimapGesture | null>(null);
+    const stopNavigation = useRef<(() => void) | undefined>(undefined);
     const { t } = useTranslation();
-    const [isDragging, setIsDragging] = useState(false);
     const width = MINIMAP_WIDTH;
     const height = MINIMAP_HEIGHT;
     const displayNodes = useMemo(() => visibleCanvasMinimapNodes(nodes), [nodes]);
@@ -88,86 +103,100 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, ca
         return subscribeCanvasViewportPreview(canvasContainer, updateViewportRect);
     }, [canvasContainerRef, updateViewportRect]);
 
-    const updateViewportFromPoint = useCallback(
-        (clientX: number, clientY: number) => {
-            const rect = boundsRef.current || containerRef.current?.getBoundingClientRect();
-            if (!rect) return;
-            const world = toWorld(clientX - rect.left, clientY - rect.top);
-            const current = liveViewportRef.current;
-            const next = { x: viewportSize.width / 2 - world.x * current.k, y: viewportSize.height / 2 - world.y * current.k, k: current.k };
-            liveViewportRef.current = next;
-            onViewportPreviewChange?.(next);
-        },
-        [onViewportPreviewChange, toWorld, viewportSize.height, viewportSize.width],
-    );
-    const updateViewportFromPointRef = useRef(updateViewportFromPoint);
-    updateViewportFromPointRef.current = updateViewportFromPoint;
+    const targetFor = (event: PointerEvent, gesture: MinimapGesture) => {
+        const world = toWorld(event.clientX - gesture.bounds.left, event.clientY - gesture.bounds.top);
+        const { k } = gesture.initial;
+        return { x: viewportSize.width / 2 - world.x * k, y: viewportSize.height / 2 - world.y * k, k };
+    };
 
-    const draggingRef = useRef(false);
-    const dragRafRef = useRef<number | null>(null);
-    const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
-
-    const flushPendingDrag = useCallback(() => {
-        if (dragRafRef.current !== null) {
-            cancelAnimationFrame(dragRafRef.current);
-            dragRafRef.current = null;
-        }
-        const pending = pendingPointerRef.current;
-        if (!pending) return;
-        pendingPointerRef.current = null;
-        updateViewportFromPointRef.current(pending.clientX, pending.clientY);
+    const releaseGesture = useCallback(() => {
+        const gesture = gestureRef.current;
+        if (!gesture) return;
+        gestureRef.current = null;
+        if (gesture.frame !== null) cancelAnimationFrame(gesture.frame);
+        const element = containerRef.current;
+        if (element?.hasPointerCapture(gesture.pointerId)) element.releasePointerCapture(gesture.pointerId);
     }, []);
 
-    const cancelPendingDrag = useCallback(() => {
-        if (dragRafRef.current !== null) {
-            cancelAnimationFrame(dragRafRef.current);
-            dragRafRef.current = null;
-        }
-        pendingPointerRef.current = null;
-    }, []);
+    const cancelGesture = useCallback(() => {
+        const gesture = gestureRef.current;
+        releaseGesture();
+        if (gesture?.previewed) onCancelPreview(gesture.initial);
+        stopNavigation.current?.();
+        stopNavigation.current = undefined;
+    }, [onCancelPreview, releaseGesture]);
 
-    useEffect(() => cancelPendingDrag, [cancelPendingDrag]);
+    useLayoutEffect(() => {
+        if (locked) return;
+        window.addEventListener("blur", cancelGesture);
+        return () => {
+            window.removeEventListener("blur", cancelGesture);
+            cancelGesture();
+        };
+    }, [cancelGesture, locked]);
 
-    const finishDrag = () => {
-        if (!draggingRef.current) return;
-        flushPendingDrag();
-        draggingRef.current = false;
-        boundsRef.current = null;
-        setIsDragging(false);
-        onViewportChange(liveViewportRef.current);
+    const cancelPointer = (event: PointerEvent) => {
+        if (gestureRef.current?.pointerId === event.pointerId) cancelGesture();
     };
 
     return (
         <div
             className="absolute bottom-[calc(var(--canvas-inset-y)+var(--space-16)+var(--space-10))] left-6 z-[var(--z-panel)] overflow-hidden rounded-lg shadow-2xl backdrop-blur-sm lg:bottom-[calc(var(--canvas-inset-y)+var(--space-12))]"
             style={{ width, height, background: theme.toolbar.panel }}
+            data-canvas-no-zoom
+            data-canvas-wheel-scroll
+            onWheel={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
         >
             <div
                 ref={containerRef}
-                className="relative h-full w-full cursor-crosshair"
+                className={`relative h-full w-full touch-none ${locked ? "cursor-not-allowed" : "cursor-crosshair"}`}
+                aria-disabled={locked}
                 onPointerDown={(event) => {
-                    if (event.button !== 0) return;
+                    if (locked || event.button !== 0 || gestureRef.current) return;
                     event.preventDefault();
-                    cancelPendingDrag();
+                    stopNavigation.current?.();
+                    stopNavigation.current = undefined;
+                    canvasContainerRef?.current?.dispatchEvent(new Event(CANVAS_NAVIGATION_START_EVENT));
                     event.currentTarget.setPointerCapture(event.pointerId);
-                    boundsRef.current = event.currentTarget.getBoundingClientRect();
-                    draggingRef.current = true;
-                    setIsDragging(true);
-                    updateViewportFromPoint(event.clientX, event.clientY);
+                    gestureRef.current = {
+                        pointerId: event.pointerId,
+                        startX: event.clientX,
+                        startY: event.clientY,
+                        bounds: event.currentTarget.getBoundingClientRect(),
+                        initial: liveViewportRef.current,
+                        target: null,
+                        frame: null,
+                        previewed: false,
+                    };
                 }}
                 onPointerMove={(event) => {
-                    if (!draggingRef.current) return;
-                    pendingPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
-                    if (dragRafRef.current === null) {
-                        dragRafRef.current = requestAnimationFrame(() => {
-                            dragRafRef.current = null;
-                            flushPendingDrag();
-                        });
-                    }
+                    const gesture = gestureRef.current;
+                    if (!gesture || gesture.pointerId !== event.pointerId || locked) return;
+                    if (!gesture.target && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < DRAG_THRESHOLD_PX) return;
+                    gesture.target = targetFor(event, gesture);
+                    if (gesture.frame !== null) return;
+                    gesture.frame = requestAnimationFrame(() => {
+                        gesture.frame = null;
+                        gesture.previewed = true;
+                        onViewportPreviewChange(gesture.target!);
+                    });
                 }}
-                onPointerUp={finishDrag}
-                onPointerCancel={finishDrag}
-                onLostPointerCapture={finishDrag}
+                onPointerUp={(event) => {
+                    const gesture = gestureRef.current;
+                    if (!gesture || gesture.pointerId !== event.pointerId || locked) return;
+                    releaseGesture();
+                    const target = targetFor(event, gesture);
+                    if (!gesture.target) {
+                        stopNavigation.current = onNavigate(target);
+                        return;
+                    }
+                    // 松手可能早于下一帧绘制，以实际松手坐标收尾。
+                    onViewportPreviewChange(target);
+                    onViewportChange(target);
+                }}
+                onPointerCancel={cancelPointer}
+                onLostPointerCapture={cancelPointer}
             >
                 <canvas ref={canvasRef} width={width} height={height} className="pointer-events-none block size-full" aria-label={t("canvasB.miniMap.label")} />
             </div>

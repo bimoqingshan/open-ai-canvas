@@ -5,6 +5,7 @@ import type { CreationReferenceLimits } from "./creation-references";
 import { creationAttachmentFromAsset, creationAttachmentFromAudioAsset, creationAttachmentFromExternalAsset, creationAttachmentFromVideoAsset, type CreationAttachment } from "./creation-assets";
 
 export function creationLibraryDisabledReason(mode: CreationMode, kind: string | undefined, videoLimits?: CreationReferenceLimits, teamMode = false) {
+    if (teamMode && mode === "text") return kind === "text" ? undefined : translate("create.library.selectTeamText");
     if (kind !== "image" && kind !== "video" && kind !== "audio") return translate("create.library.unsupportedKind");
     if (mode === "image") return kind === "image" ? undefined : translate("create.library.imageOnly");
     if (mode === "audio") return kind === "audio" ? undefined : translate("create.library.audioOnly");

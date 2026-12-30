@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { activeConnectionPath, canvasConnectionPath } from "../src/components/canvas/canvas-connections";
-import { batchCellAnchor, batchCellConnectionError, batchCellHandle, BATCH_ROW_HEIGHT } from "../src/lib/canvas/canvas-batch-references";
+import { batchCellAnchor, batchCellConnectionError, batchCellHandle, BATCH_ROW_HEIGHT, filterBatchCellConnections, type BatchScroll } from "../src/lib/canvas/canvas-batch-references";
+import { buildCanvasConnectionIndex } from "../src/lib/canvas/canvas-connection-index";
+import { queryCanvasConnectionHits } from "../src/lib/canvas/canvas-connection-selection";
+import { filterCanvasDisplayConnections } from "../src/lib/canvas/canvas-connection-visibility";
+import { createCanvasInteractionChannel } from "../src/lib/canvas/canvas-interaction-channel";
 import { getConnectionTargetAnchor } from "../src/lib/canvas/canvas-project-domain";
-import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
+import { CanvasNodeType, type CanvasDisplayConnection, type CanvasNodeData } from "../src/types/canvas";
 
 const source: CanvasNodeData = { id: "image", type: CanvasNodeType.Image, title: "图片", width: 300, height: 200, position: { x: 0, y: 0 }, metadata: { content: "/source.png" } };
 const table: CanvasNodeData = {
@@ -28,6 +32,32 @@ const targetHandle = batchCellHandle("row-1", "individual");
 const connection = { id: "cell", fromNodeId: source.id, toNodeId: table.id, toHandleId: targetHandle };
 
 describe("batch cell connection geometry", () => {
+    test("跨屏框选复用隐藏规则和当前表格滚动后的连线端点", () => {
+        const nodes = [source, table];
+        const interactionChannel = createCanvasInteractionChannel();
+        const scene = {
+            index: buildCanvasConnectionIndex(nodes, [connection]).index,
+            nodeById: new Map(nodes.map((node) => [node.id, node])),
+            interactionChannel,
+            filterConnections: (entries: CanvasDisplayConnection[], hoveredNodeId: string | null, scrolls: Record<string, BatchScroll>) =>
+                filterBatchCellConnections(filterCanvasDisplayConnections(entries, { enabled: true, hoveredNodeId }), scrolls, null),
+        };
+        const query = ({ x, y }: { x: number; y: number }) => queryCanvasConnectionHits({ left: x - 1, top: y - 1, right: x + 1, bottom: y + 1 }, scene);
+        const initial = batchCellAnchor(table, targetHandle)!;
+        expect(query(initial).size).toBe(0);
+        interactionChannel.setHoveredNodeId(source.id);
+        expect(query(initial)).toEqual(new Set([connection.id]));
+        for (const scroll of [
+            { top: 100, left: 30 },
+            { top: 600, left: 300 },
+        ]) {
+            interactionChannel.setBatchScroll(table.id, scroll);
+            expect(query(initial).size).toBe(0);
+            const anchor = batchCellAnchor(table, targetHandle, scroll)!;
+            expect(query(anchor)).toEqual(anchor.clipped ? new Set() : new Set([connection.id]));
+        }
+    });
+
     test("saved paths end at the cell while drafts follow the pointer across two-axis scrolling", () => {
         for (const scroll of [
             { top: 0, left: 0 },

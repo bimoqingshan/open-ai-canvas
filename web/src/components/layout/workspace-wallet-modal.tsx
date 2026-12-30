@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
-import { WalletTopupPanel, type TopupCategory } from "@/components/layout/workspace-wallet-topup";
+import { navigateWalletTabs, WalletTopupPanel, type TopupCategory } from "@/components/layout/workspace-wallet-topup";
 import { WorkspaceErrorState } from "@/components/layout/workspace-state";
 import { WalletHistoryRow } from "@/components/layout/workspace-wallet-history-row";
 import { WalletBalance } from "@/components/layout/workspace-wallet-balance";
@@ -271,11 +271,12 @@ export function WorkspaceWalletModal({
                             <span className="wallet-topup-plan">{userGroup?.name || (user?.role === "admin" ? t("shell.account.admin") : t("shell.account.creator"))}</span>
                             {creditsEnabled && open ? <WalletBalance account={wallet?.account} loading={walletLoading} error={walletError} onRetry={() => void reloadWallet()} /> : null}
                         </div>
-                        <nav className="wallet-topup-nav" role="tablist" aria-label={t("nav.tools.wallet")}>
+                        <nav className="wallet-topup-nav" role="tablist" aria-label={t("nav.tools.wallet")} onKeyDown={navigateWalletTabs}>
                             <button
                                 type="button"
                                 role="tab"
-                                aria-selected={tab === "topup"}
+                                aria-selected={activeTab === "topup"}
+                                tabIndex={activeTab === "topup" ? 0 : -1}
                                 onClick={() => {
                                     setTab("topup");
                                     setFocusKind("credits");
@@ -284,18 +285,18 @@ export function WorkspaceWalletModal({
                             >
                                 {t("account.wallet.tabTopup")}
                             </button>
-                            <button type="button" role="tab" aria-selected={tab === "orders"} onClick={() => setTab("orders")}>
+                            <button type="button" role="tab" aria-selected={activeTab === "orders"} tabIndex={activeTab === "orders" ? 0 : -1} onClick={() => setTab("orders")}>
                                 {t("account.payment.ordersTitle")}
                             </button>
                             {creditsEnabled ? (
                                 <>
-                                    <button type="button" role="tab" aria-selected={redeemOpen} onClick={() => setRedeemOpen(true)}>
+                                    <button type="button" aria-haspopup="dialog" aria-expanded={redeemOpen} onClick={() => setRedeemOpen(true)}>
                                         {t("account.wallet.tabRedeem")}
                                     </button>
-                                    <button type="button" role="tab" aria-selected={tab === "income"} onClick={() => openHistory("income")}>
+                                    <button type="button" role="tab" aria-selected={activeTab === "income"} tabIndex={activeTab === "income" ? 0 : -1} onClick={() => openHistory("income")}>
                                         {t("account.wallet.tabIncome")}
                                     </button>
-                                    <button type="button" role="tab" aria-selected={tab === "history"} onClick={() => openHistory("history")}>
+                                    <button type="button" role="tab" aria-selected={activeTab === "history"} tabIndex={activeTab === "history" ? 0 : -1} onClick={() => openHistory("history")}>
                                         {t("account.wallet.tabHistory")}
                                     </button>
                                 </>

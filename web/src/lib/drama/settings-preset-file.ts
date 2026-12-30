@@ -61,6 +61,10 @@ function numeric(min: number, max: number, integer = true): Reader<number> {
     };
 }
 
+const optionalBoolean = optional<boolean>((input, path) => {
+    if (typeof input !== "boolean") invalid(path, "应为布尔值");
+    return input;
+});
 const aspect = oneOf("9:16", "16:9", "1:1", "3:4", "4:3");
 const resolution = optional(oneOf("", "1k", "1.5k", "2k", "4k"));
 const modelFields = fields({ logicalModelId: optional(text()), channelId: optional(text()), modelKey: optional(text()), label: optional(text()), priceLabel: optional(text()) });
@@ -142,6 +146,16 @@ const settingsFields = fields({
     reviewMode: oneOf("sample", "every", "auto"),
     mediaMode: oneOf("manual", "auto"),
     concurrency: numeric(1, 16),
+    imageConcurrency: optional(numeric(0, 16)),
+    videoConcurrency: optional(numeric(0, 16)),
+    mediaRetries: optional(numeric(0, 5)),
+    autoFallbackModel: optionalBoolean,
+    fallbackModels: optional(fields({ text: optional(model), image: optional(model), video: optional(model) })),
+    strictCastReferences: optionalBoolean,
+    keyframeFirst: optionalBoolean,
+    passthrough: optionalBoolean,
+    confirmBatch: optionalBoolean,
+    confirmDelete: optionalBoolean,
     referenceLimit: numeric(0, 20),
 });
 

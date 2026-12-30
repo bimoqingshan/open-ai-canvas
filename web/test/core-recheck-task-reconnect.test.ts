@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { AxiosError } from "axios";
 import { apiClient } from "../src/services/api/request";
 import { createGenerationTaskSubscriptionService, isGenerationTaskTerminalError, waitForGenerationTask, type GenerationTask } from "../src/services/api/task-center";
 
@@ -112,6 +113,25 @@ test("polling stops after five network failures but can resume the original task
         ).status,
     ).toBe("succeeded");
     expect(queries).toBe(6);
+});
+
+test("任务详情读取故障后继续查询原任务，确认不存在时立即停止", async () => {
+    const requests: string[] = [];
+    const statuses = [500, 200, 404];
+    apiClient.defaults.adapter = async (config) => {
+        requests.push(`${config.method} ${config.url}`);
+        const status = statuses.shift()!;
+        const response = { config, status, statusText: "", headers: {} };
+        if (status !== 200) {
+            throw new AxiosError("查询失败", undefined, config, undefined, { ...response, data: { code: status, msg: status === 404 ? "任务不存在" : "读取任务失败" } });
+        }
+        return { ...response, data: { code: 0, data: terminal, msg: "ok" } };
+    };
+    const wait = () => waitForGenerationTask(running.id, { initialTask: running, intervalMs: 1, timeoutMs: 1000 });
+    expect((await wait()).status).toBe("succeeded");
+    expect(requests).toHaveLength(2);
+    await expect(wait()).rejects.toMatchObject({ status: 404 });
+    expect(requests).toEqual(Array(3).fill("get /tasks/existing-task"));
 });
 
 test("only a backend failure is a terminal task error; polling interruptions are not", async () => {

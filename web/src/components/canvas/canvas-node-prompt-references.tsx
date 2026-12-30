@@ -4,10 +4,12 @@ import { Popover } from "antd";
 import { AtSign, FileText, GripVertical, ImageIcon, Link2, Maximize2, Music2, Pencil, Plus, SlidersHorizontal, UserRound, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { referenceReorderPreviewIds, referenceReorderShift } from "@/lib/canvas/canvas-reference-reorder";
+import { useState } from "react";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 import { CanvasNodeType } from "@/types/canvas";
+import { InlineReferencePreview } from "./canvas-mention-chips";
+import { useReferenceReorder } from "./use-reference-reorder";
 import type { CanvasTheme } from "./canvas-node-prompt-panel";
 
 export function ReferenceToolsPopover({
@@ -106,35 +108,21 @@ export function ConnectedReferenceShelf({
     const { t } = useTranslation();
     const activeReferences = references.filter((item) => item.active && item.kind !== "skill" && item.kind !== "tool");
     const [imagePreview, setImagePreview] = useState<CanvasResourceReference | null>(null);
-    const [draggedReferenceId, setDraggedReferenceId] = useState<string | null>(null);
     const [dropTargetReferenceId, setDropTargetReferenceId] = useState<string | null>(null);
+    const nodeIds = activeReferences.map((item) => item.nodeId);
+    const { trackRef, drag, start, onClickCapture } = useReferenceReorder(targetNodeId, nodeIds, onReorder);
     if (!activeReferences.length && !onPick) return null;
-
-    const moveReference = (sourceId: string, targetId: string) => {
-        if (!onReorder || sourceId === targetId) return;
-        const sourceIndex = activeReferences.findIndex((reference) => reference.nodeId === sourceId);
-        const targetIndex = activeReferences.findIndex((reference) => reference.nodeId === targetId);
-        if (sourceIndex < 0 || targetIndex < 0) return;
-        const ordered = [...activeReferences];
-        const [moved] = ordered.splice(sourceIndex, 1);
-        ordered.splice(targetIndex, 0, moved);
-        onReorder(ordered.map((reference) => reference.nodeId));
-    };
-
-    const moveReferenceByOffset = (sourceId: string, offset: -1 | 1) => {
-        const sourceIndex = activeReferences.findIndex((reference) => reference.nodeId === sourceId);
-        const target = activeReferences[sourceIndex + offset];
-        if (!target) return;
-        moveReference(sourceId, target.nodeId);
-    };
 
     return (
         <>
             <div className="canvas-node-composer-references" role="group" aria-label="已连接素材">
-                <div className="canvas-node-composer-references-track thin-scrollbar">
+                <div ref={trackRef} className="canvas-node-composer-references-track thin-scrollbar" data-canvas-no-zoom data-canvas-wheel-scroll data-reordering={drag ? "true" : undefined}>
                     {activeReferences.map((reference, index) => {
                         const canPreview = Boolean(reference.previewUrl) && (reference.kind === "image" || reference.kind === "character" || reference.kind === "video");
                         const isDropTarget = dropTargetReferenceId === reference.id;
+                        const dragging = drag?.sourceIndex === index;
+                        const shift = drag ? referenceReorderShift(index, drag.sourceIndex, drag.targetIndex) : 0;
+                        const displayIndex = dragging ? drag.targetIndex : index + shift;
                         return (
                             <span
                                 key={reference.id}
@@ -145,15 +133,13 @@ export function ConnectedReferenceShelf({
                                 data-reference-label={reference.label}
                                 data-reference-title={reference.title || reference.label}
                                 data-target-node-id={targetNodeId}
-                                data-dragging={draggedReferenceId === reference.nodeId || undefined}
+                                data-dragging={dragging || undefined}
+                                style={drag ? { transform: dragging ? `translate(${drag.deltaX}px, ${drag.deltaY}px)` : shift ? `translateX(${shift * drag.step}px)` : undefined } : undefined}
+                                onPointerDown={(event) => start(event, index)}
+                                onClickCapture={onClickCapture}
+                                onDragStart={(event) => event.preventDefault()}
                                 data-drop-target={isDropTarget ? "true" : undefined}
                                 onDragOver={(event) => {
-                                    if (draggedReferenceId) {
-                                        if (!onReorder) return;
-                                        event.preventDefault();
-                                        event.dataTransfer.dropEffect = "move";
-                                        return;
-                                    }
                                     const hasImageNode = event.dataTransfer.types.includes("application/x-canvas-image-node-id");
                                     const hasFiles = event.dataTransfer.types.includes("Files");
                                     if (hasImageNode || hasFiles) {
@@ -176,13 +162,6 @@ export function ConnectedReferenceShelf({
                                     if (dropTargetReferenceId === reference.id) {
                                         setDropTargetReferenceId(null);
                                     }
-                                    if (draggedReferenceId) {
-                                        event.preventDefault();
-                                        const sourceId = draggedReferenceId || event.dataTransfer.getData("text/plain");
-                                        setDraggedReferenceId(null);
-                                        moveReference(sourceId, reference.nodeId);
-                                        return;
-                                    }
                                     const sourceNodeId = event.dataTransfer.getData("application/x-canvas-image-node-id");
                                     if (sourceNodeId && sourceNodeId !== reference.nodeId && onReplaceReference) {
                                         event.preventDefault();
@@ -203,27 +182,21 @@ export function ConnectedReferenceShelf({
                                     <button
                                         type="button"
                                         className="canvas-node-reference-drag-handle"
-                                        draggable
                                         title={`拖动调整 ${reference.label} 的顺序`}
                                         aria-label={`调整 ${reference.label} 的顺序；使用左右方向键也可移动`}
-                                        onDragStart={(event) => {
-                                            setDraggedReferenceId(reference.nodeId);
-                                            event.dataTransfer.effectAllowed = "move";
-                                            event.dataTransfer.setData("text/plain", reference.nodeId);
-                                        }}
-                                        onDragEnd={() => setDraggedReferenceId(null)}
                                         onKeyDown={(event) => {
                                             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
                                             event.preventDefault();
-                                            moveReferenceByOffset(reference.nodeId, event.key === "ArrowLeft" ? -1 : 1);
+                                            event.stopPropagation();
+                                            const target = index + (event.key === "ArrowLeft" ? -1 : 1);
+                                            if (!drag && nodeIds[target]) onReorder(referenceReorderPreviewIds(nodeIds, index, target));
                                         }}
-                                        onPointerDown={(event) => event.stopPropagation()}
                                     >
                                         <GripVertical className="size-3" />
                                     </button>
                                 ) : null}
                                 <span className="canvas-node-reference-order" aria-hidden>
-                                    {index + 1}
+                                    {displayIndex + 1}
                                 </span>
                                 <button
                                     type="button"
@@ -270,29 +243,8 @@ export function ConnectedReferenceShelf({
                     ) : null}
                 </div>
             </div>
-            {imagePreview?.previewUrl ? <ReferenceImageLightbox src={imagePreview.previewUrl} alt={imagePreview.title || imagePreview.label} onClose={() => setImagePreview(null)} /> : null}
+            {imagePreview ? <InlineReferencePreview reference={imagePreview} onClose={() => setImagePreview(null)} /> : null}
         </>
-    );
-}
-
-function ReferenceImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-    useEffect(() => {
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") onClose();
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [onClose]);
-
-    if (typeof document === "undefined") return null;
-    return createPortal(
-        <div role="dialog" aria-modal="true" aria-label={alt || "图片预览"} className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs" onClick={onClose}>
-            <button type="button" aria-label="关闭预览" onClick={onClose} className="absolute right-5 top-5 flex size-9 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25">
-                <X className="size-5" />
-            </button>
-            <img src={src} alt={alt} className="max-h-[88vh] max-w-[90vw] rounded-lg object-contain shadow-2xl" onClick={(event) => event.stopPropagation()} />
-        </div>,
-        document.body,
     );
 }
 

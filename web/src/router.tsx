@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, Outlet, redirectDocument, useLocation, u
 import { ensureI18nAreas, getI18nAreasVersion, hasI18nAreasLoaded, subscribeI18nAreas } from "@/i18n";
 import { i18nAreasForPath } from "@/i18n/route-areas";
 import { useLocaleStore } from "@/stores/use-locale-store";
-import { lazyAdminPage } from "@/pages/admin/admin-page-loader";
+import { adminPageRoutes, lazyAdminPage } from "@/pages/admin/admin-page-loader";
 
 import { AuthDialogHost } from "@/components/auth/auth-dialog-host";
 import { RequireAuth } from "@/components/auth/require-auth";
@@ -382,7 +382,7 @@ const routes: RouteObject[] = [
             {
                 path: "/admin",
                 element: <RequireAuth>{deferred(<AdminPage />)}</RequireAuth>,
-                children: [
+                children: adminPageRoutes([
                     { index: true, element: <AnalyticsPage /> },
                     { path: "traffic", element: <TrafficPage /> },
                     { path: "users", element: <UsersPage /> },
@@ -451,7 +451,7 @@ const routes: RouteObject[] = [
                     { path: "settings/system-update", element: <SystemUpdatePage /> },
                     { path: "settings/system-performance", element: <SystemPerformancePage /> },
                     { path: "settings/libtv", element: <Navigate to="/admin/settings/third-party" replace /> },
-                ],
+                ]),
             },
         ],
     },

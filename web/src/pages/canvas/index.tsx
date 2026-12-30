@@ -180,9 +180,10 @@ export default function CanvasPage() {
             openingProjectIdRef.current = id;
             setOpeningProjectId(id);
             preloadProject();
-            window.requestAnimationFrame(() => navigate(workspacePath(`/canvas/${id}${forwardedQuery}`), { state: canvasDraftNavigationState(id) }));
+            // 素材链接只负责中转，返回时不能再次经过它创建一张空白画布。
+            window.requestAnimationFrame(() => navigate(workspacePath(`/canvas/${id}${forwardedQuery}`), { replace: handoffMode, state: canvasDraftNavigationState(id) }));
         },
-        [forwardedQuery, navigate, preloadProject],
+        [forwardedQuery, handoffMode, navigate, preloadProject],
     );
     const createAndEnter = () => {
         trackSiteTrafficAction("new_canvas");

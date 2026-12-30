@@ -43,7 +43,7 @@ import {
 import { EpisodeGroupField, formatCount, formatCredits, MEDIA_MODE_LABEL, NovelDialogueField, SOURCE_FORMAT_LABEL, SourceFormatPicker, VIDEO_CONTINUITY_LABEL } from "./drama-shared";
 import { AssetSchemePicker, defaultAssetSettings, useAssetSchemes } from "./asset-scheme";
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
-import { DramaAssetImageModels, DramaTextSteps, VideoResolutionField } from "./step-settings";
+import { DramaAssetImageModels, DramaTextSteps, DramaVideoStrategyFields, VideoResolutionField, type DramaVideoStrategy } from "./step-settings";
 import { DramaSoundField, WorldNotesField } from "./drama-shared";
 import { EpisodeDurationInput, StoryboardRules } from "./storyboard-rules";
 import { DramaStylePicker } from "./style-picker";
@@ -206,6 +206,10 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     const [reviewMode, setReviewMode] = useState<DramaReviewMode>(initial.reviewMode);
     const [mediaMode, setMediaMode] = useState<DramaMediaMode>(initial.mediaMode);
     const [videoContinuity, setVideoContinuity] = useState<DramaVideoContinuity>(initial.videoContinuity ?? "scene_tail");
+    const [videoStrategy, setVideoStrategy] = useState<DramaVideoStrategy>({
+        strictCastReferences: draft?.settings.strictCastReferences ?? false,
+        keyframeFirst: draft?.settings.keyframeFirst ?? false,
+    });
     const [soundMode, setSoundMode] = useState<DramaSoundMode>(initial.soundMode ?? "as_written");
     const [worldNotes, setWorldNotes] = useState(draft?.settings.worldNotes ?? "");
     const [storyboard, setStoryboard] = useState<DramaStoryboardSettings>(initial.storyboard);
@@ -272,8 +276,8 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
         referenceLimit: draft?.settings.referenceLimit ?? 9,
         mediaRetries: draft?.settings.mediaRetries ?? 3,
         autoFallbackModel: draft?.settings.autoFallbackModel,
-        strictCastReferences: draft?.settings.strictCastReferences,
-        keyframeFirst: draft?.settings.keyframeFirst,
+        fallbackModels: draft?.settings.fallbackModels,
+        ...videoStrategy,
         confirmBatch: draft?.settings.confirmBatch,
         confirmDelete: draft?.settings.confirmDelete,
         imageConcurrency: draft?.settings.imageConcurrency,
@@ -843,6 +847,9 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                                 </p>
                             ) : null}
                         </div>
+                        <section className="grid gap-3" aria-label="视频生成策略">
+                            <DramaVideoStrategyFields settings={videoStrategy} onChange={(changes) => setVideoStrategy((current) => ({ ...current, ...changes }))} />
+                        </section>
                         <section className="drama-compose-models" aria-label="制作模型">
                             <div className="drama-compose-models-head">
                                 <Cpu className="size-4 text-[var(--workspace-accent)]" />
@@ -925,6 +932,11 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
                             <div className="text-[var(--fs-tiny)] text-foreground/50">开工只消耗文本模型费用；剧本、设定与段提示词确认后，再逐集生成参考图与视频</div>
                         ) : reviewMode === "sample" && estimate?.priced ? (
                             <div className="text-[var(--fs-tiny)] text-foreground/50">先做第 1 集样片，约 {formatCredits(estimate.sampleMicrocredits)} 积分，确认后再跑全剧</div>
+                        ) : null}
+                        {videoStrategy.keyframeFirst ? (
+                            <div className="text-[var(--fs-tiny)] text-[var(--drama-warn)]" role="status">
+                                预计积分未包含首帧图费用。每个生成首帧的剧情段另计一张图片。
+                            </div>
                         ) : null}
                         {estimate?.note ? <div className="text-[var(--fs-micro)] text-foreground/40">{estimate.note}</div> : null}
                         {!selectedIndexes.length ? <div className="text-[var(--fs-tiny)] text-[var(--status-error)]">请至少选择 1 章</div> : null}

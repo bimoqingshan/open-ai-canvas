@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { App, Button, Input, Modal, Tag } from "antd";
+import { App, Button, ConfigProvider, Input, Modal, Tag } from "antd";
 import "@/components/ui/aceternity/floating-dock.css";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { CanvasAnchoredDropdown as Dropdown } from "./canvas-anchored-dropdown";
@@ -7,6 +7,7 @@ import type { MenuProps } from "antd";
 import { Camera, Check, ChevronDown, ChevronRight, Ellipsis, Palette, Plus, SlidersHorizontal, Wrench } from "lucide-react";
 
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
+import { canvasNodePopupConfig } from "@/lib/canvas/canvas-wheel-intent";
 import { canvasNodeToolbarAnchor, canvasOverlayBounds, canvasToolbarLayoutLevel, observeCanvasOverlayBounds } from "@/lib/canvas/canvas-overlay-layout";
 import { ASSET_ASSIGNABLE_CATEGORY_OPTIONS } from "@/lib/asset-category";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -427,9 +428,10 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
     };
     const dockStyle = canvasDockStyle(theme, theme.node.text);
 
-    return (
+    const toolbar = (
         <div
             ref={toolbarRef}
+            data-canvas-node-toolbar
             data-popover-anchor-container
             className="canvas-node-toolbar absolute z-[var(--z-node-overlay)] -translate-x-1/2 -translate-y-full"
             style={{ left: 0, top: 0, transform: `translate3d(${anchor.left}px, ${anchor.top}px, 0)`, width: "max-content", maxWidth: containerWidth, color: theme.node.text }}
@@ -486,6 +488,7 @@ export const CanvasNodeToolbar = memo(function CanvasNodeToolbar({
             </div>
         </div>
     );
+    return <ConfigProvider {...canvasNodePopupConfig}>{toolbar}</ConfigProvider>;
 });
 
 function NodeDockToolButton({ tool, iconOnly = false }: { tool: ToolbarTool; iconOnly?: boolean }) {

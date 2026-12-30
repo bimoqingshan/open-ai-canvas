@@ -53,6 +53,7 @@ import { CastCreateDialog } from "./cast-create-dialog";
 import { castCategories, CastCategoryInput } from "./cast-category";
 import { CastProjectImport } from "./cast-project-import";
 import { DramaSettingsSchemes } from "./settings-schemes";
+import { FallbackModelSettings } from "./fallback-model-settings";
 import type { DramaSettingsSnapshot } from "@/services/api/drama-settings-presets";
 
 // ===== 设定 =====
@@ -1072,6 +1073,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                                             <VideoResolutionField option={videoOption} value={settings.videoResolution} onChange={(videoResolution) => setSettings({ videoResolution })} />
                                         </div>
                                     </div>
+                                    <FallbackModelSettings settings={settings} onChange={setSettings} />
                                     {videoRatioProblem ? <p className="drama-cfg-note">当前视频模型{videoRatioProblem}，剧情段视频无法提交，请换模型。</p> : null}
                                     {videoResolutionProblem ? (
                                         <p className="drama-cfg-note">

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { CanvasViewport } from "../src/components/canvas/canvas-viewport";
 import { canvasAppearanceForTheme } from "../src/lib/canvas/canvas-appearance";
-import { applyCanvasLiveViewport, CANVAS_GRAPHICS_VIEWPORT_PREVIEW_EVENT, CANVAS_GRID_BLEED, CANVAS_VIEWPORT_PREVIEW_EVENT, canvasGridMetrics, registerCanvasScreenControl } from "../src/lib/canvas/canvas-live-viewport";
+import { applyCanvasLiveViewport, CANVAS_GRAPHICS_VIEWPORT_PREVIEW_EVENT, CANVAS_GRID_BLEED, CANVAS_VIEWPORT_PREVIEW_EVENT, canvasGridMetrics, canvasGridSnapSize, registerCanvasScreenControl } from "../src/lib/canvas/canvas-live-viewport";
 import type { CanvasBackgroundMode } from "../src/lib/canvas-theme";
 import type { ViewportTransform } from "../src/types/canvas";
 
@@ -18,9 +18,9 @@ const viewports: ViewportTransform[] = [
     { x: -1800.5, y: 3100.75, k: 2 },
 ];
 
-function renderGrid(mode: CanvasBackgroundMode, viewport: ViewportTransform, theme: "light" | "dark" = "dark") {
+function renderGrid(mode: CanvasBackgroundMode, viewport: ViewportTransform, theme: "light" | "dark" = "dark", dotSpacing?: "adaptive" | "sparse") {
     const markup = renderToStaticMarkup(
-        <CanvasViewport containerRef={createRef<HTMLDivElement>()} viewport={viewport} onViewportChange={() => {}} backgroundMode={mode} appearance={canvasAppearanceForTheme(theme)}>
+        <CanvasViewport containerRef={createRef<HTMLDivElement>()} viewport={viewport} onViewportChange={() => {}} backgroundMode={mode} dotSpacing={dotSpacing} appearance={canvasAppearanceForTheme(theme)}>
             <div data-test-node />
         </CanvasViewport>,
     );
@@ -49,6 +49,27 @@ describe("canvas screen-space background", () => {
             }
         });
     }
+
+    test("疏点的间距和圆心对齐吸附原点，切换线稿和空白时沿用原步距", () => {
+        expect(canvasGridSnapSize("dots", "adaptive")).toBe(24);
+        expect(canvasGridSnapSize("lines", "sparse")).toBe(24);
+        expect(canvasGridSnapSize("blank", "sparse")).toBe(24);
+        const base = canvasGridSnapSize("dots", "sparse");
+        expect(base).toBe(36);
+        for (const viewport of viewports) {
+            const dots = renderGrid("dots", viewport, "light", "sparse");
+            const { spacing, offsetX, offsetY } = canvasGridMetrics(viewport, base, true);
+            expect(dots).toContain('data-canvas-grid-base="36"');
+            expect(dots).toContain('data-canvas-grid-spacing="sparse"');
+            expect(dots).toContain(`background-size:${spacing}px ${spacing}px`);
+            expect(dots).toContain(`transform:translate3d(${offsetX}px, ${offsetY}px, 0)`);
+            const columns = (offsetX + spacing / 2 - CANVAS_GRID_BLEED - viewport.x) / spacing;
+            const rows = (offsetY + spacing / 2 - CANVAS_GRID_BLEED - viewport.y) / spacing;
+            expect(columns).toBeCloseTo(Math.round(columns));
+            expect(rows).toBeCloseTo(Math.round(rows));
+            expect(renderGrid("lines", viewport, "light", "sparse")).toBe(renderGrid("lines", viewport, "light"));
+        }
+    });
 
     test("blank mode renders no grid at any viewport", () => {
         for (const viewport of viewports) expect(renderGrid("blank", viewport)).toBeNull();

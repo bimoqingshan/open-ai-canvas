@@ -106,6 +106,7 @@ export type DramaNovelDialogueMode = "verbatim" | "adapted";
 export type DramaSettings = {
     mediaRetries?: number;
     autoFallbackModel?: boolean;
+    fallbackModels?: Partial<Record<DramaCapability, DramaModelChoice>>;
     strictCastReferences?: boolean;
     keyframeFirst?: boolean;
     confirmBatch?: boolean;
@@ -393,7 +394,8 @@ export type DramaJobTask = {
 
 export type DramaJobAttempt = { taskId?: string; status: string; error?: string; costMicrocredits: number; at: string; task?: DramaJobTask };
 
-export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[] };
+export type DramaJobRecovery = { action: "repair_json" | "redraw_image"; sourceTaskId: string; modelLabel: string; reservedMicrocredits: number; token: string };
+export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[]; recovery?: DramaJobRecovery };
 
 /** reserved / episodeNumber 只在原著目录（listDramaChapters）里给出：尚未加入制作、以及使用这一章的第一集。 */
 export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; sourceExcerpt?: string; revisitReason?: string; reserved?: boolean; episodeNumber?: number };
@@ -724,8 +726,14 @@ export function cancelDramaJob(projectId: string, jobId: string) {
     return http.post<DramaJob>(`${base(projectId)}/jobs/${encodeURIComponent(jobId)}/cancel`);
 }
 
+export function recoverDramaJob(projectId: string, jobId: string, { action, sourceTaskId, token }: DramaJobRecovery) {
+    return http.post<DramaJob>(`${base(projectId)}/jobs/${encodeURIComponent(jobId)}/recover`, { action, sourceTaskId, token, confirmCharge: true });
+}
+
+type DramaChapter = { id: string; title: string; sourceText: string; wordCount: number; position: number; updatedAt: string };
+
 export function getDramaChapter(projectId: string, chapterId: string, signal?: AbortSignal) {
-    return http.get<{ chapter: { id: string; title: string; sourceText: string; wordCount: number; position: number } }>(`${base(projectId)}/chapters/${encodeURIComponent(chapterId)}`, { signal });
+    return http.get<{ chapter: DramaChapter }>(`${base(projectId)}/chapters/${encodeURIComponent(chapterId)}`, { signal });
 }
 
 export function getDramaEpisode(projectId: string, episodeId: string, signal?: AbortSignal) {
@@ -764,8 +772,8 @@ export function produceDramaChapters(projectId: string, input: { chapterIds: str
     return http.post<{ episodeIds: string[] }>(`${base(projectId)}/chapters/produce`, input);
 }
 
-export function updateDramaChapter(projectId: string, chapterId: string, patch: { title?: string; text?: string }) {
-    return http.patch<{ chapter: { id: string; title: string; sourceText: string; wordCount: number; position: number } }>(`${base(projectId)}/chapters/${encodeURIComponent(chapterId)}`, patch);
+export function updateDramaChapter(projectId: string, chapterId: string, patch: { title?: string; text?: string; expectedUpdatedAt?: string }) {
+    return http.patch<{ chapter: DramaChapter }>(`${base(projectId)}/chapters/${encodeURIComponent(chapterId)}`, patch);
 }
 
 /** 在镜头前或后插入一个空镜头，归入同一剧情段。 */

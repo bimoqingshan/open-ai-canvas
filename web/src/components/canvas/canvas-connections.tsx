@@ -6,13 +6,14 @@ import { useTranslation } from "react-i18next";
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "@/lib/canvas-theme";
 import { isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
 import { CANVAS_SCREEN_CONTROL_SCALE } from "@/lib/canvas/canvas-live-viewport";
-import { canvasCurvePoint, nearestCanvasCurveParameter, registerCanvasConnectionCurve } from "@/lib/canvas/canvas-connection-selection";
+import { canvasConnectionCurve, connectionCurveControlOffset, connectionHandleY } from "@/lib/canvas/canvas-connection-geometry";
+import { canvasCurvePoint, nearestCanvasCurveParameter, registerCanvasConnectionPath } from "@/lib/canvas/canvas-connection-selection";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
-import { STORYBOARD_HEADER_HEIGHT, STORYBOARD_ROW_HEIGHT, storyboardTableHeight } from "@/lib/canvas/canvas-storyboard-layout";
-import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
 import { batchCellAnchor, parseBatchCellHandle, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "@/types/canvas";
 import { useCanvasVisualNode } from "./canvas-node-resize-motion";
+
+export { connectionHandleY } from "@/lib/canvas/canvas-connection-geometry";
 
 export const ConnectionPath = React.memo(
     function ConnectionPath({
@@ -85,9 +86,7 @@ export const ConnectionPath = React.memo(
                     </text>
                 ) : null}
                 <path
-                    ref={(path) => {
-                        if (path) registerCanvasConnectionCurve(path, curve);
-                    }}
+                    ref={registerCanvasConnectionPath}
                     data-connection-id={connection.id}
                     d={pathD}
                     stroke="transparent"
@@ -212,21 +211,10 @@ export function CanvasConnectionBeam({ pathD, color }: { pathD: string; color: s
 }
 
 export function canvasConnectionPath(connection: CanvasConnection, from: CanvasNodeData, to: CanvasNodeData, fromScrollTop = 0, toScrollTop = 0, fromBatchScroll?: BatchScroll, toBatchScroll?: BatchScroll) {
-    const fromCell = batchCellAnchor(from, connection.fromHandleId, fromBatchScroll);
-    const toCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
-    if ((parseBatchCellHandle(connection.fromHandleId) && !fromCell) || (parseBatchCellHandle(connection.toHandleId) && !toCell)) return { pathD: "", startX: 0, startY: 0, endX: 0, endY: 0, controlOffset: 0 };
-    const startX = fromCell?.x ?? from.position.x + from.width;
-    const startY = fromCell?.y ?? connectionHandleY(from, connection.fromHandleId, fromScrollTop);
-    const endX = toCell?.x ?? to.position.x;
-    const endY = toCell?.y ?? connectionHandleY(to, connection.toHandleId, toScrollTop);
-    const controlOffset = connectionCurveControlOffset(startX, endX);
-    return { pathD: `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}`, startX, startY, endX, endY, controlOffset };
-}
-
-function connectionCurveControlOffset(startX: number, endX: number) {
-    const distance = Math.abs(endX - startX);
-    const direction = endX < startX ? -1 : 1;
-    return direction * Math.max(distance * 0.5, 50);
+    const curve = canvasConnectionCurve(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
+    if (!curve) return { pathD: "", startX: 0, startY: 0, endX: 0, endY: 0, controlOffset: 0 };
+    const { startX, startY, endX, endY, controlOffset } = curve;
+    return { ...curve, pathD: `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}` };
 }
 
 export function activeConnectionPath(node: CanvasNodeData | undefined, handle: ConnectionHandle, mouseWorld: Position, nodeScrollTop = 0, nodeBatchScroll?: BatchScroll) {
@@ -240,25 +228,4 @@ export function activeConnectionPath(node: CanvasNodeData | undefined, handle: C
     // 悬停目标由卡片反馈；松手前的自由端始终跟随指针。
     const controlOffset = connectionCurveControlOffset(startX, endX);
     return `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}`;
-}
-
-/**
- * 连线在节点上的接入 Y。
- *
- * 单端口的一侧（左右各一个出入口，除分镜脚本外都是）**永远取边的正中**：
- * 之前按鼠标落点比例取 Y，多条线接同一个端口就会沿着边散开，视觉上像节点有很多端口。
- * 真正的多端口只存在于分镜脚本的 `row:` 句柄；普通节点始终连接到边缘
- * 垂直中心，避免同一个节点因鼠标落点产生漂移的“伪端口”。
- */
-export function connectionHandleY(node: CanvasNodeData, handleId?: string, scrollTop = 0) {
-    const batchY = batchReferenceHandleY(node, handleId);
-    if (batchY !== undefined) return batchY;
-    if (handleId === "storyboard:context") return node.position.y + node.height - (node.metadata?.storyboardComposerHeight || 104) / 2;
-    if (!handleId?.startsWith("row:")) return node.position.y + node.height / 2;
-    const rowId = handleId.slice(4);
-    const index = (node.metadata?.storyboard?.rows || []).findIndex((row) => row.id === rowId);
-    if (index < 0) return node.position.y + node.height / 2;
-    const tableHeight = storyboardTableHeight(node.height, node.metadata?.storyboardComposerHeight);
-    const localY = Math.min(Math.max(index * STORYBOARD_ROW_HEIGHT + STORYBOARD_ROW_HEIGHT / 2 - scrollTop, 4), tableHeight - 4);
-    return node.position.y + STORYBOARD_HEADER_HEIGHT + localY;
 }

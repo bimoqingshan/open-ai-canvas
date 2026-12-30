@@ -250,6 +250,9 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         next: "Next idea",
     },
     library: {
+        insertText: "Insert text",
+        insertTextCount: "Insert text ({{count}})",
+        selectTeamText: "Select an unarchived text asset from this workspace.",
         unsupportedKind: "This type of asset can't be used as a reference yet",
         imageOnly: "Image creation only accepts reference images",
         audioOnly: "Audio creation only accepts reference audio",
@@ -275,6 +278,19 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         nodeCount: "{{count}} nodes",
         empty: "No canvases yet. Drop your first idea here.",
         loginHint: "Sign in to see your recent canvases here.",
+    },
+    inputChange: {
+        usePrompt: "Use this prompt in {{mode}} mode?",
+        switchMode: "Switch to {{mode}} mode?",
+        replace: "Replace",
+        append: "Append",
+        referenceWarning: "Switching to {{mode}} removes incompatible references, references above the model limit, and their prompt mentions.",
+        busy: "Wait for submission or reference uploads to finish before switching modes or using a new prompt.",
+    },
+    workbenchSearch: {
+        image: "Image workbench",
+        video: "Video workbench",
+        failed: "Some workbench tools could not be loaded.",
     },
     references: {
         targetMissing: "The reference to replace doesn't exist",

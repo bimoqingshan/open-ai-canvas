@@ -13,6 +13,20 @@ function remoteItem(asset: Asset, mode: "text" | "image" | "video" | "audio" = "
 }
 
 describe("creation remote library", () => {
+    test("团队文本创作只允许插入文本，其他模式仍可选各自的媒体", () => {
+        const text: Asset = { ...base, id: "team-text", kind: "text", data: { content: "开场旁白" } };
+        const item = remoteAssetToPickerItem(text, undefined, true, creationLibraryDisabledReason("text", text.kind, undefined, true));
+        expect(item.disabledReason).toBeUndefined();
+        for (const media of [image, video, audio]) {
+            expect(creationLibraryDisabledReason("text", media.kind, undefined, true)).toBeTruthy();
+        }
+        expect(creationLibraryDisabledReason("image", "image", undefined, true)).toBeUndefined();
+        expect(creationLibraryDisabledReason("audio", "audio", undefined, true)).toBeUndefined();
+        const limits = { maxImages: 1, maxVideos: 1, maxAudios: 1 };
+        expect(creationLibraryDisabledReason("video", "video", limits, true)).toBeUndefined();
+        expect(creationLibraryDisabledReason("video", "audio", limits, true)).toBeTruthy();
+    });
+
     test("uncached remote media can be selected and converted without a local asset record", () => {
         const items = [remoteItem(image), remoteItem(video), remoteItem(audio)];
         expect(items.every((item) => !item.disabledReason)).toBe(true);

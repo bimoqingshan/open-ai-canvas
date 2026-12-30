@@ -35,6 +35,58 @@ afterAll(() => {
     }
 });
 
+test("窄屏图片、视频、电商和解析页默认收起，临时切换不改桌面助手偏好", async () => {
+    const { MemoryRouter } = await import("react-router");
+    const { AgentLauncher } = await import("../../src/components/canvas/canvas-agent-launcher");
+    const { canvasThemes } = await import("../../src/lib/canvas-theme");
+    const { useAppearanceStore } = await import("../../src/stores/use-appearance-store");
+    const key = "canvas:agent-launcher-collapsed:v1";
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const mount = async (pathname: string, width: number) => {
+        Object.defineProperty(dom, "innerWidth", { configurable: true, value: width });
+        await act(async () =>
+            root.render(
+                <MemoryRouter key={pathname + width} initialEntries={[pathname]}>
+                    <AgentLauncher theme={canvasThemes.light} statusColor="green" approvalPending={false} reducedMotion status="idle" onOpen={() => {}} />
+                </MemoryRouter>,
+            ),
+        );
+    };
+    const collapsed = () => host.querySelector(".canvas-agent-launcher")!.classList.contains("is-collapsed");
+    const toggle = () => act(async () => host.querySelector<HTMLButtonElement>(".canvas-agent-launcher-toggle")!.click());
+    const previous = useAppearanceStore.getState().resolved;
+    useAppearanceStore.setState({ resolved: true });
+    try {
+        for (const page of ["/ecommerce", "/toolbox/image", "/toolbox/video", "/toolbox/media-parse", "/teams/demo/toolbox/image"]) {
+            await mount(page, 390);
+            expect(collapsed()).toBe(true);
+        }
+        await toggle();
+        expect(collapsed()).toBe(false);
+        await toggle();
+        expect(collapsed()).toBe(true);
+        expect(localStorage.getItem(key)).toBeNull();
+        await mount("/canvas/demo", 390);
+        expect(collapsed()).toBe(false);
+        await mount("/toolbox/image", 768);
+        expect(collapsed()).toBe(false);
+        localStorage.setItem(key, "1");
+        await mount("/toolbox/image", 767);
+        await toggle();
+        expect(collapsed()).toBe(false);
+        expect(localStorage.getItem(key)).toBe("1");
+        await mount("/toolbox/image", 1200);
+        expect(collapsed()).toBe(true);
+    } finally {
+        await act(() => root.unmount());
+        localStorage.removeItem(key);
+        useAppearanceStore.setState({ resolved: previous });
+        host.remove();
+    }
+});
+
 test("breakpoint changes update mounted UI and release old subscriptions", async () => {
     const listeners = new Map<string, Set<() => void>>();
     let width = 1024;

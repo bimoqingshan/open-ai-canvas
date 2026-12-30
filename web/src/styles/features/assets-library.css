@@ -639,6 +639,7 @@
     outline-offset: 2px;
 }
 
+.asset-library-card.is-selecting .assets-select-check,
 .asset-library-card:hover .assets-select-check,
 .asset-library-card:focus-within .assets-select-check {
     opacity: 1;

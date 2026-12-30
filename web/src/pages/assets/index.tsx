@@ -250,7 +250,7 @@ export default function AssetsPage() {
     const visibleAssets = useMemo(() => (useRemotePage ? remotePageAssets : localVisibleAssets), [useRemotePage, remotePageAssets, localVisibleAssets]);
     const visibleAssetIds = useMemo(() => visibleAssets.map((asset) => asset.id), [visibleAssets]);
     const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-    const allFilteredSelected = visibleAssetIds.length > 0 && visibleAssetIds.every((id) => selectedIdSet.has(id));
+    const hasUnselectedOnPage = visibleAssetIds.some((id) => !selectedIdSet.has(id));
     const selectionMode = selecting || selectedIds.length > 0;
     const totalAssets = useRemotePage ? remoteTotal : filteredAssets.length;
     const folderSelectOptions = useMemo(() => [{ label: t("library.assets.uncategorized"), value: "" }, ...folders.map((folder) => ({ label: folder.name, value: folder.id }))], [folders, t]);
@@ -931,7 +931,7 @@ export default function AssetsPage() {
                                         setSelectedIds([]);
                                         selectionAnchor.current = undefined;
                                     }}
-                                    disabled={batchWorking}
+                                    disabled={batchWorking || (!selectionMode && visibleAssetIds.length === 0)}
                                 >
                                     {selectionMode ? t("library.assets.page.exitSelection") : t("library.assets.page.batchSelect")}
                                 </Button>
@@ -1101,7 +1101,7 @@ export default function AssetsPage() {
                                 <AssetsBatchBar
                                     count={selectedIds.length}
                                     isTrash={viewMode === "trash"}
-                                    allSelected={allFilteredSelected}
+                                    allSelected={!hasUnselectedOnPage}
                                     busy={batchWorking}
                                     pageLoading={assetPageQuery.isFetching}
                                     onSelectAll={() => setSelectedIds((current) => Array.from(new Set([...current, ...visibleAssetIds])))}

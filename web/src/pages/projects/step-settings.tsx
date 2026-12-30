@@ -1,17 +1,41 @@
-import { memo, useEffect, useMemo } from "react";
+import { memo, useEffect, useId, useMemo } from "react";
 import { useRecommendedDramaSettingsPreset } from "@/lib/drama/platform-preset";
 import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { useUserStore } from "@/stores/use-user-store";
-import { Button, Select } from "antd";
+import { Button, Select, Switch } from "antd";
 import { TriangleAlert } from "lucide-react";
 
 import { dramaChoiceKey, dramaVideoResolutionTiers, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel, videoResolutionComparisonKey } from "@/lib/video-generation-options";
-import type { DramaAssetSettings, DramaCastKind, DramaModelChoice, DramaModelOption, DramaModelOverride, DramaModels, DramaSkillRef, DramaTextThinking } from "@/services/api/drama";
+import type { DramaAssetSettings, DramaCastKind, DramaModelChoice, DramaModelOption, DramaModelOverride, DramaModels, DramaSettings, DramaSkillRef, DramaTextThinking } from "@/services/api/drama";
 import { THINKING_REQUEST_OPTIONS, type ThinkingRequest } from "@/lib/text-thinking";
 
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { PromptSkillField, type DramaSkillStep } from "./prompt-skill";
+
+export type DramaVideoStrategy = Pick<DramaSettings, "strictCastReferences" | "keyframeFirst">;
+
+export function DramaVideoStrategyFields({ settings, onChange }: { settings: DramaVideoStrategy; onChange: (changes: DramaVideoStrategy) => void }) {
+    const id = useId();
+    return (
+        <>
+            <div className="drama-batch-row">
+                <div className="drama-batch-row-text">
+                    <span>主角参考图失败时等待</span>
+                    <small id={`${id}-cast`}>只暂停引用失败角色的剧情段。重试参考图或上传替代图后继续。</small>
+                </div>
+                <Switch aria-label="主角参考图失败时等待" aria-describedby={`${id}-cast`} checked={!!settings.strictCastReferences} onChange={(strictCastReferences) => onChange({ strictCastReferences })} />
+            </div>
+            <div className="drama-batch-row">
+                <div className="drama-batch-row-text">
+                    <span>关键帧先行</span>
+                    <small id={`${id}-keyframe`}>无需续接上一段尾帧、且模型支持图生视频时，先生成首帧。每个适用段另计一张图片的费用。</small>
+                </div>
+                <Switch aria-label="关键帧先行" aria-describedby={`${id}-keyframe`} checked={!!settings.keyframeFirst} onChange={(keyframeFirst) => onChange({ keyframeFirst })} />
+            </div>
+        </>
+    );
+}
 
 // 制作步骤的模型与技能：每个文字步骤一行（文本模型 + 写作技能），每类参考图一行（图片模型 + 分辨率）。
 // 单独指定的模型为空时沿用“制作模型”里的默认模型，行内显示实际会用哪个。

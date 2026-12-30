@@ -119,15 +119,16 @@ async function loadPendingCanvasMutationJournal(scope = getActiveUserScope()) {
     pendingJournalLoaded = false;
     pendingCanvasMutations.clear();
     const epoch = sessionEpoch;
-    const raw = await localForageStorageForScope(scope).getItem(pendingCanvasMutationKey);
+    const storage = localForageStorageForScope(scope);
+    const raw = await storage.getItem(pendingCanvasMutationKey);
     if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
     if (!raw) {
         pendingJournalLoaded = true;
         return;
     }
+    let repaired = false;
     try {
         const entries = JSON.parse(raw) as PendingCanvasMutation[];
-        let repaired = false;
         if (!Array.isArray(entries)) throw new Error("画布待同步记录格式无效，已保留原记录");
         for (const entry of entries) {
             if (!(entry?.projectId && entry.request?.mutationId && Array.isArray(entry.request.operations))) throw new Error("画布待同步请求格式无效，已保留原记录");
@@ -135,20 +136,20 @@ async function loadPendingCanvasMutationJournal(scope = getActiveUserScope()) {
             repaired ||= request !== entry.request;
             pendingCanvasMutations.set(entry.projectId, request === entry.request ? entry : { ...entry, request });
         }
-        if (repaired) await persistPendingCanvasMutationJournal();
+    } catch {
+        // 同一份记录不能只重放解析成功的前半段。备份未落盘前保留原件。
+        pendingCanvasMutations.clear();
+        await preserveSyncRecovery("journal-corrupt", { raw });
+        if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
+        await storage.removeItem(pendingCanvasMutationKey);
+        if (epoch !== sessionEpoch || scope !== getActiveUserScope()) return;
         pendingJournalLoaded = true;
-    } catch (error) {
-        rememberSyncRecovery(scope, `${pendingCanvasMutationKey}:corrupt`, raw);
-        try {
-            await localForageStorageForScope(scope).removeItem(pendingCanvasMutationKey);
-            pendingJournalLoaded = true;
-            console.warn("画布待同步记录已损坏，已隔离备份并重置待同步队列", error);
-            return;
-        } catch {
-            pendingJournalLoaded = false;
-            throw error;
-        }
+        console.warn("画布待同步记录损坏，已在当前账号的本地恢复副本中保留原文并重置队列");
+        return;
     }
+    // 修复后的写入失败属于存储故障，原请求仍可重试。
+    if (repaired) await persistPendingCanvasMutationJournal();
+    if (epoch === sessionEpoch && scope === getActiveUserScope()) pendingJournalLoaded = true;
 }
 
 /**
@@ -1591,6 +1592,13 @@ export async function saveRemoteUserDataNow(input?: string | readonly string[], 
     await waitForCanvasSync(syncSingleFlight(retry?.missingResources ? `${key}:repair` : key, () => performRemoteUserDataSave(input, retry)));
 }
 
+// 新画布第一次生成可能早于自动保存。已在云端存在过的画布交给任务接口判定，避免重建已删除内容。
+export async function prepareCanvasDraftForTask(id: string) {
+    const local = useCanvasStore.getState().openProject(id);
+    if (local?.revision !== 0 || local.remoteContentHash || acknowledgedProjects.has(id) || knownBaselineIds.has(id) || removedBaselineIds.has(id) || remoteDeletedProjects.has(id)) return;
+    await prepareCanvasForCloudAction(id);
+}
+
 export async function prepareCanvasForCloudAction(id: string) {
     try {
         await waitForBackgroundSessionInit();
@@ -1902,11 +1910,8 @@ async function preserveSyncRecovery(identity: string, value: object) {
         await storage.setItem(syncRecoveryIndexKey, JSON.stringify(index));
         await Promise.all(evicted.map((oldKey) => Promise.resolve(storage.removeItem(oldKey)).catch(() => undefined)));
     });
-    try {
-        await waitForCanvasSync(write, 2_000);
-    } catch {
-        // The copy remains exportable in memory when IndexedDB is full/unavailable.
-    }
+    // 仅有内存副本时刷新会丢失本地编辑，必须等副本落盘后才能替换原件。
+    await waitForCanvasSync(write, 2_000);
 }
 
 async function reconcileCanvasLocalEdits(id: string, rejected?: PendingCanvasMutation) {

@@ -6,6 +6,7 @@
 }
 .admin-workbench-tools-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
 }
@@ -13,6 +14,7 @@
     width: 150px;
 }
 .admin-workbench-tools-toolbar .ant-input-affix-wrapper {
+    flex: 1 1 200px;
     max-width: 360px;
 }
 .admin-workbench-tool-main {
@@ -222,12 +224,9 @@
     }
 }
 @media (max-width: 760px) {
-    .admin-workbench-tools-toolbar {
-        flex-wrap: wrap;
-    }
     .admin-workbench-tools-toolbar .ant-input-affix-wrapper {
         max-width: none;
-        flex: 1;
+        flex-basis: 100%;
     }
     .admin-workbench-tool-grid,
     .admin-workbench-resource-grid {

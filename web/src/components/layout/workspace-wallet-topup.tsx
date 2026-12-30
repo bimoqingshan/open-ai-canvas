@@ -3,7 +3,7 @@ import { Check, CircleAlert, Coins, Crown, FolderOpen, Gift, HardDrive, ShieldCh
 import { MembershipSchedule } from "@/components/payment/membership";
 import type { MembershipStatus } from "@/services/api/membership";
 import { paymentOrderGrantLabel } from "@/lib/payment-order-grant";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import { PaymentBrandIcon } from "@/components/payment-brand-icons";
@@ -224,6 +224,20 @@ function TopupBanner({ kind }: { kind: TopupProductKind }) {
     );
 }
 
+export function navigateWalletTabs(event: KeyboardEvent<HTMLElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    // 兑换入口打开独立弹窗，方向键只在同组的内容页签间移动。
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const current = tabs.findIndex((tab) => tab === event.target);
+    if (current < 0) return;
+    event.preventDefault();
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + step + tabs.length) % tabs.length;
+    if (current === next) return;
+    tabs[next].focus();
+    tabs[next].click();
+}
+
 export function WalletTopupPanel({
     loading,
     products,
@@ -308,10 +322,10 @@ export function WalletTopupPanel({
     return (
         <div className="workspace-wallet-content wallet-topup">
             <TopupBanner kind={activeKind} />
-            <div className="wallet-topup-category-nav" role="tablist" aria-label={t("account.wallet.topupCenter")}>
+            <div className="wallet-topup-category-nav" role="tablist" aria-label={t("account.wallet.topupCenter")} onKeyDown={navigateWalletTabs}>
                 {kinds.map((kind) => {
                     return (
-                        <button key={kind} type="button" role="tab" aria-selected={activeKind === kind} onClick={() => setRequestedKind(kind)}>
+                        <button key={kind} type="button" role="tab" aria-selected={activeKind === kind} tabIndex={activeKind === kind ? 0 : -1} onClick={() => setRequestedKind(kind)}>
                             <span>{t(`${KIND_META[kind].key}.group`)}</span>
                         </button>
                     );
