@@ -75,6 +75,24 @@ func prepareApprovedCreation(t *testing.T, s *Service, id string, guard Creation
 	return item
 }
 
+func TestCreationTextAliasExecutesAsCanvasText(t *testing.T) {
+	s, db, id, guard := creationTestService(t)
+	request := creationTextRequest()
+	request.Type = "text"
+	item, err := s.PrepareCreationSubmission("user", id, CreationRequest{CreationGuard: guard, ItemKey: "legacy-text", Request: request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApproveCreationSubmissions("user", id, CreationRequest{CreationGuard: guard, SubmissionIDs: []string{item.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ExecuteCreationSubmission("user", id, CreationRequest{CreationGuard: guard, SubmissionID: item.ID})
+	if err != nil || task.Type != "canvas_text" || task.Status != model.TaskStatusQueued || task.BillingOrderID == "" {
+		t.Fatalf("unexpected queued text task: %+v, %v", task, err)
+	}
+	assertModelCount(t, db, &model.BillingOrder{}, "task_id = ?", 1, task.ID)
+}
+
 func TestCreationRunOwnershipCASAndFence(t *testing.T) {
 	s, _, id, guard := creationTestService(t)
 	if _, err := s.GetCreationRun("other", id); err == nil {

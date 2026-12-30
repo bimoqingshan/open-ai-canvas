@@ -59,6 +59,10 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if err != nil {
 		return nil, err
 	}
+	replay := isTextReplayTaskRequest(normalizedInput)
+	if taskType == "text" && !replay {
+		return nil, BadAuthRequest(textGenerationTypeMessage)
+	}
 	layeredGeneration, err := taskInputRequestsLayeredGeneration(normalizedInput)
 	if err != nil {
 		return nil, err
@@ -184,7 +188,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 		return nil, BadAuthRequest("参考素材 dataUrl 仅支持 data: 内嵌数据")
 	}
 	// 前端自管的文本持久化任务：直连模型生成、增量上报 text-deltas，不排入 worker 队列生成。
-	if isTextReplayTaskRequest(normalizedInput) {
+	if replay {
 		if req.creationPrepare != nil {
 			return nil, BadAuthRequest("该任务入口不支持文本持久化回放模式")
 		}
@@ -775,8 +779,9 @@ func (s *Service) createTextReplayTask(userID string, req CreateTaskRequest, nor
 	return taskForOutput(task), nil
 }
 
-// validateTaskType 是任务进入队列前的边界校验。视频任务允许携带具体操作后缀，
-// 其他任务类型必须是已实现的执行分支，避免未知类型落入假成功工作流。
+const textGenerationTypeMessage = "文本生成任务必须使用 canvas_text 类型"
+
+// text 仅供前端自管的回放存档，不能进入生成队列。
 func validateTaskType(taskType string) error {
 	switch taskType {
 	case "text", "canvas_text", "canvas_image", "canvas_video", "canvas_audio":

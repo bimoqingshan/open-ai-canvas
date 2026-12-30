@@ -347,10 +347,14 @@ func (s *Service) prepareCreationTask(userID string, req CreateTaskRequest) (*mo
 	if err := validateCreationJSON(req); err != nil {
 		return nil, nil, "", err
 	}
-	if req.Type != "canvas_text" && req.Type != "text" && req.Type != "canvas_image" && req.Type != "canvas_video" {
+	// 智能创作的旧请求和报价快照允许 text，进入生成队列时统一为可执行的类型。
+	if req.Type == "text" {
+		req.Type = "canvas_text"
+	}
+	if req.Type != "canvas_text" && req.Type != "canvas_image" && req.Type != "canvas_video" {
 		return nil, nil, "", BadAuthRequest("智能创作任务类型不受支持")
 	}
-	expectedMode := map[string]string{"text": "text", "canvas_text": "text", "canvas_image": "image", "canvas_video": "video"}[req.Type]
+	expectedMode := map[string]string{"canvas_text": "text", "canvas_image": "image", "canvas_video": "video"}[req.Type]
 	if stringValue(req.Input["mode"]) != expectedMode || strings.TrimSpace(stringValue(req.Input["prompt"])) != strings.TrimSpace(req.Prompt) {
 		return nil, nil, "", BadAuthRequest("任务类型、模式和实际提示词必须一致")
 	}

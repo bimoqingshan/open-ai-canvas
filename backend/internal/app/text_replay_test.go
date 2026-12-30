@@ -1,6 +1,13 @@
 package app
 
-import "testing"
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"yingce/backend/internal/model"
+)
 
 func TestIsTextReplayTaskRequest(t *testing.T) {
 	cases := []struct {
@@ -22,4 +29,36 @@ func TestIsTextReplayTaskRequest(t *testing.T) {
 			t.Errorf("%s: isTextReplayTaskRequest(%v) = %v, want %v", tc.name, tc.input, got, tc.want)
 		}
 	}
+}
+
+func TestTextTaskRequiresReplayBeforeQueueOrBilling(t *testing.T) {
+	s, db, _, _ := creationTestService(t)
+	req := creationTextRequest()
+	req.Type = "text"
+	_, err := s.CreateTask("user", req)
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "canvas_text") {
+		t.Fatalf("non-replay text error = %v", err)
+	}
+	assertModelCount(t, db, &model.Task{}, "user_id = ?", 0, "user")
+	for _, taskType := range []string{"text", "canvas_text"} {
+		req.Type = taskType
+		req.Input["replay"] = true
+		task, err := s.CreateTask("user", req)
+		if err != nil || task.Type != taskType || task.Status != model.TaskStatusTextReplay || task.BillingOrderID != "" {
+			t.Fatalf("unexpected replay task for %s: %+v, %v", taskType, task, err)
+		}
+		if _, err := s.CompleteTextReplayTask("user", task.ID, "已生成正文"); err != nil {
+			t.Fatalf("complete replay for %s: %v", taskType, err)
+		}
+	}
+	legacy := model.Task{ID: "legacy", UserID: "user", Type: "text", Status: model.TaskStatusFailed, InputJSON: "{}"}
+	if err := db.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RetryTask("user", legacy.ID); !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || !strings.Contains(appErr.Message, "canvas_text") {
+		t.Fatalf("invalid legacy task retry error = %v", err)
+	}
+	assertModelCount(t, db, &model.Task{}, "user_id = ? AND status = ?", 0, "user", model.TaskStatusQueued)
+	assertModelCount(t, db, &model.BillingOrder{}, "user_id = ?", 0, "user")
 }
