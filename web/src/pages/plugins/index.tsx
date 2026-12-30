@@ -244,7 +244,7 @@ export default function PluginsPage() {
                             <PageHeader title="插件中心" description="连接模型、素材与工作流，拓展你的创作工具。" />
                         </div>
                         <nav className="plugins-sidebar-nav">
-                            <button type="button" className={`plugins-sidebar-item${categoryFilter === "all" ? " is-active" : ""}`} aria-current={categoryFilter === "all" ? "page" : undefined} onClick={() => selectCategory("all")}>
+                            <button type="button" className={`plugins-sidebar-item${categoryFilter === "all" ? " is-active" : ""}`} aria-pressed={categoryFilter === "all"} onClick={() => selectCategory("all")}>
                                 <span className="plugins-sidebar-item-label">
                                     <PlugZap className="size-4" />
                                     全部插件
@@ -258,7 +258,7 @@ export default function PluginsPage() {
                                         key={section.key}
                                         type="button"
                                         className={`plugins-sidebar-item${categoryFilter === section.key ? " is-active" : ""}`}
-                                        aria-current={categoryFilter === section.key ? "page" : undefined}
+                                        aria-pressed={categoryFilter === section.key}
                                         onClick={() => selectCategory(section.key)}
                                     >
                                         <span className="plugins-sidebar-item-label">
@@ -271,7 +271,7 @@ export default function PluginsPage() {
                             })}
                         </nav>
                     </aside>
-                    <div className="plugins-page-content">
+                    <div className="plugins-page-content" aria-busy={backendPluginsLoading}>
                         <CollectionToolbar
                             label="插件筛选"
                             trailing={
@@ -292,6 +292,7 @@ export default function PluginsPage() {
                                 prefix={<Search className="size-4 text-foreground/38" aria-hidden="true" />}
                                 value={search}
                                 allowClear
+                                aria-label="搜索插件"
                                 placeholder="搜索名称、Provider ID 或协议（如 Seedance、火山视频、/api/v3）"
                                 onChange={(event) => setSearch(event.target.value)}
                             />
@@ -304,7 +305,7 @@ export default function PluginsPage() {
                                     { value: "disabled", label: "已停用" },
                                 ]}
                                 onChange={(value) => setStatusFilter(value as "all" | "enabled" | "disabled")}
-                                aria-label="按状态筛选"
+                                ariaLabel="按状态筛选"
                             />
                             <Select
                                 className="plugins-filter"
@@ -314,7 +315,7 @@ export default function PluginsPage() {
                                     { value: "trusted", label: "可信插件" },
                                 ]}
                                 onChange={(value) => setTrustFilter(value as "all" | "trusted")}
-                                aria-label="按来源筛选"
+                                ariaLabel="按来源筛选"
                             />
                             <Select
                                 className="plugins-filter"
@@ -539,7 +540,7 @@ export default function PluginsPage() {
                                                     </div>
                                                     <Select
                                                         id="eagle-generated-folder"
-                                                        aria-label="生成结果写入文件夹"
+                                                        ariaLabel="生成结果写入文件夹"
                                                         showSearch
                                                         allowClear
                                                         value={eagleGeneratedFolderId || undefined}

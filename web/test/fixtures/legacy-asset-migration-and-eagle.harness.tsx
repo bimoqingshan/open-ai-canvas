@@ -235,6 +235,17 @@ test("Eagle 页面仅在查询成功后显示空目录，批量写入显示文�
         await act(async () => host.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
         expect(host.textContent).toContain("当前 Eagle 文件夹没有文件");
         expect(host.textContent).toContain("Eagle 中还没有文件夹");
+        expect(host.querySelector('input[aria-label="搜索 Eagle 素材"]')).not.toBeNull();
+        const folders = host.querySelector('aside[aria-label="Eagle 文件夹"]')!;
+        const toggle = folders.querySelector<HTMLButtonElement>("button[aria-controls]")!;
+        const folderList = () => document.getElementById(toggle.getAttribute("aria-controls")!);
+        expect(folderList()?.textContent).toContain("Eagle 中还没有文件夹");
+        await act(async () => toggle.click());
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(folderList()?.hidden).toBe(true);
+        await act(async () => toggle.click());
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        expect(folderList()?.hidden).toBe(false);
         const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
         Object.defineProperty(input, "files", { value: ["first.png", "second.png"].map((name) => new dom.File(["abc"], name, { type: "image/png" })) });
         await act(async () => {

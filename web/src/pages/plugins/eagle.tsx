@@ -218,6 +218,7 @@ export default function EagleLibraryPage() {
                             className="w-full sm:w-80"
                             prefix={<Search className="size-4 text-foreground/40" />}
                             value={keyword}
+                            aria-label="搜索 Eagle 素材"
                             placeholder="搜索 Eagle 素材标题、标签或文件夹"
                             onChange={(event) => {
                                 const value = event.target.value;
@@ -244,9 +245,9 @@ export default function EagleLibraryPage() {
                     </div>
                 ) : null}
 
-                <div className="canvas-library-frame assets-library-frame eagle-library-frame mt-4">
+                <div className="canvas-library-frame assets-library-frame eagle-library-frame mt-4" aria-busy={waiting}>
                     <div className="grid min-h-0 gap-4 lg:grid-cols-[176px_minmax(0,1fr)]">
-                        <aside className="eagle-folder-sidebar thin-scrollbar flex gap-2 overflow-x-auto py-3 lg:sticky lg:top-0 lg:block lg:max-h-[calc(100vh-190px)] lg:overflow-y-auto lg:pr-3">
+                        <aside className="eagle-folder-sidebar thin-scrollbar flex gap-2 overflow-x-auto py-3 lg:sticky lg:top-0 lg:block lg:max-h-[calc(100vh-190px)] lg:overflow-y-auto lg:pr-3" aria-label="Eagle 文件夹">
                             <div className="eagle-folder-sidebar-header">
                                 <span className="text-[var(--fs-label)] font-semibold">Eagle 文件夹</span>
                                 <IconButton size="sm" variant="ghost" icon={RefreshCw} aria-label="刷新 Eagle 文件夹" loading={loading} onClick={() => void load()} />
@@ -262,15 +263,13 @@ export default function EagleLibraryPage() {
                                     <span className="sr-only">{foldersExpanded ? "收起文件夹" : "展开文件夹"}</span>
                                 </button>
                             </div>
-                            {foldersExpanded ? (
-                                treeData.length ? (
-                                    <div id="eagle-folder-tree">
-                                        <Tree className="eagle-folder-tree" blockNode selectable selectedKeys={selectedFolder ? [selectedFolder] : []} treeData={treeData} onSelect={(keys) => handleFolderSelect(String(keys[0] || "root"))} />
-                                    </div>
+                            <div id="eagle-folder-tree" hidden={!foldersExpanded}>
+                                {treeData.length ? (
+                                    <Tree className="eagle-folder-tree" blockNode selectable selectedKeys={selectedFolder ? [selectedFolder] : []} treeData={treeData} onSelect={(keys) => handleFolderSelect(String(keys[0] || "root"))} />
                                 ) : waiting || error ? null : (
                                     <div className="eagle-folder-empty">Eagle 中还没有文件夹</div>
-                                )
-                            ) : null}
+                                )}
+                            </div>
                             <Button className="eagle-folder-create" icon={<FolderPlus className="size-3.5" />} onClick={() => setFolderName((value) => (value ? "" : "新文件夹"))}>
                                 新建文件夹
                             </Button>

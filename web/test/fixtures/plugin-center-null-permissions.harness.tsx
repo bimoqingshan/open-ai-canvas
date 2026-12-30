@@ -175,6 +175,44 @@ test("管理后台可进入请求协议工作台，权限为空的插件可从�
     expect(drawer?.textContent).toContain("中转");
 });
 
+test("插件中心向读屏工具提供筛选名称、加载状态和当前分类", async () => {
+    const pending = Promise.withResolvers<void>();
+    request.mockImplementation((async () => {
+        await pending.promise;
+        return { data: { code: 0, data: { plugins: [customProtocolWithNullPermissions], states: {} }, msg: "ok" }, status: 200, headers: {} };
+    }) as typeof apiClient.request);
+    await act(async () =>
+        root.render(
+            <MemoryRouter>
+                <App>
+                    <PluginsPage />
+                </App>
+            </MemoryRouter>,
+        ),
+    );
+    const content = host.querySelector(".plugins-page-content")!;
+    expect(content.getAttribute("aria-busy")).toBe("true");
+    await act(async () => pending.resolve());
+    expect(content.getAttribute("aria-busy")).toBe("false");
+    expect(content.querySelector('input[aria-label="搜索插件"]')).not.toBeNull();
+    for (const label of ["按状态筛选", "按来源筛选", "按协议上游筛选"]) {
+        expect(content.querySelector(`[role="combobox"][aria-label="${label}"]`)).not.toBeNull();
+    }
+
+    const categories = [...host.querySelectorAll<HTMLButtonElement>('aside[aria-label="插件分类"] button')];
+    const pressed = () => categories.filter((button) => button.getAttribute("aria-pressed") === "true");
+    expect(pressed()).toHaveLength(1);
+    expect(pressed()[0]!.textContent).toContain("全部插件");
+    const text = categories.find((button) => button.textContent?.includes("文本协议"))!;
+    await act(async () => text.click());
+    expect(pressed()).toEqual([text]);
+    expect(content.textContent).not.toContain("自定义视频请求协议");
+    const video = categories.find((button) => button.textContent?.includes("视频协议"))!;
+    await act(async () => video.click());
+    expect(pressed()).toEqual([video]);
+    expect(content.textContent).toContain("自定义视频请求协议");
+});
+
 test("插件中心按协议上游筛选，缺省协议归入中转", async () => {
     const official = {
         ...customProtocolWithNullPermissions,
