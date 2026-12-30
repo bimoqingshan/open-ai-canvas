@@ -539,8 +539,11 @@ func sendSMTPMail(setting EmailSettingValue, recipient string, mailItem Outgoing
 	if err := wc.Close(); err != nil {
 		return err
 	}
-	stage = "quit"
-	return client.Quit()
+	// DATA 已收到 250，退出会话失败不能再撤销验证码或将投递记为失败。
+	if err := client.Quit(); err != nil {
+		slog.Warn("smtp quit failed after message accepted", "host", setting.Host, "port", setting.Port, "errorType", fmt.Sprintf("%T", err))
+	}
+	return nil
 }
 
 // buildMIMEMessage 生成 multipart/alternative 邮件。Date 与 Message-ID 是 RFC 5322 必填头，
