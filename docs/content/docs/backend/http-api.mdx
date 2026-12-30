@@ -1368,6 +1368,8 @@ CSV 使用中文表头、UTF-8 BOM、CRLF；金额按整数分精确转换为两
 
 ### 旧版经验接口（保留供历史与导出）
 
+用户列表 `GET /api/agent/memories` 的 `limit` 为 1–500，管理员列表 `GET /api/admin/agent-lessons` 的 `limit` 为 1–200。两个列表省略 `limit` 时均默认返回最多 100 条。显式提供空值、非整数或超出对应范围的值会返回 HTTP 400 和 `invalid_argument`。
+
 Agent 已不再注入、召回或写入下列经验条目，记忆设置页只保留“导出旧版经验”入口。接口暂时保留，计划随旧表一起移除。它们按 `author_user_id` 或提案/版本的 `user_id` 校验归属，其余合同如下。
 
 | 路径 | 请求与结果 |
@@ -1440,6 +1442,8 @@ Agent 已不再注入、召回或写入下列经验条目，记忆设置页只�
 `code === 0` 才是业务成功。HTTP 200 但 `code !== 0` 必须当失败。前端判断类型用 `ApiError.reason` / `ApiError.code`，不要解析 `msg`。
 
 ## 错误码
+
+业务接口通过 `failBind` 处理 JSON 请求体解析失败时，返回 HTTP 400、`code=400`、`reason=invalid_argument` 和“请求参数格式无效”。响应不包含 Go 类型、字段路径或底层解码错误。通过解析后的业务校验仍返回对应的业务提示。
 
 `code` 默认等于 HTTP 状态。需要区分同一状态的不同原因时，使用 `status * 100 + n`。没有单独的 1001/2001 号段，以免和 HTTP 状态、现有 42901 以及重试判断打架。
 

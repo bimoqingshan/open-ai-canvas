@@ -5,6 +5,12 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 素材同步与接口参数校验
+
+- `web/src/services/user-data-sync.ts` 在一次保存结束时检查首错和同批素材的失败记录，统一决定是否退避重试。
+- `backend/internal/handler/bind_error.go` 的 `failBind` 统一处理 JSON 解析失败。`response.go` 的 `logHandlerError` 记录路由、状态和错误类型。
+- `backend/internal/handler/agent_lesson.go` 使用 `query_limit.go` 校验用户和管理员的旧版经验列表条数。具体范围见 [HTTP API 合同](./http-api)。
+
 ## 画布缩放、场景封面与迁移工具
 
 - `web/src/components/canvas/canvas-node.tsx` 按交互状态注册标题。`web/src/lib/canvas/canvas-live-viewport.ts` 逐帧校正活动标题，普通标题在倍率偏差超过 1.6 倍时统一校正。缩放弹窗的定位、滚动与焦点由 `web/src/components/canvas/canvas-zoom-controls.tsx` 管理。
