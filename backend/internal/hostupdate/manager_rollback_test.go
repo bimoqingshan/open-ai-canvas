@@ -86,6 +86,8 @@ func (transport *rollbackHealthTransport) RoundTrip(*http.Request) (*http.Respon
 	}, nil
 }
 
+const rollbackFixtureDump = "PGDMP previous database"
+
 func rollbackFixture(t *testing.T) (*Manager, Backup, *rollbackHealthTransport) {
 	t.Helper()
 	root := t.TempDir()
@@ -124,11 +126,12 @@ func rollbackFixture(t *testing.T) (*Manager, Backup, *rollbackHealthTransport) 
 		runner:     execRunner{dir: installDir},
 		httpClient: &http.Client{Transport: transport},
 	}
+	compose, env := manager.rollbackConfigPaths(false)
 	for path, data := range map[string]string{
-		manager.composePath():         "services: {} # current\n",
-		manager.previousComposePath(): "services: {} # old\n",
-		manager.envPath():             "CANVAS_IMAGE_TAG=2.0.0\nPOSTGRES_DB=canvas\n",
-		manager.previousEnvPath():     "CANVAS_IMAGE_TAG=1.0.0\nPOSTGRES_DB=canvas\n",
+		manager.composePath(): "services: {} # current\n",
+		compose:               "services: {} # old\n",
+		manager.envPath():     "CANVAS_IMAGE_TAG=2.0.0\nPOSTGRES_DB=canvas\n",
+		env:                   "CANVAS_IMAGE_TAG=1.0.0\nPOSTGRES_DB=canvas\n",
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
@@ -151,7 +154,7 @@ func rollbackFixture(t *testing.T) (*Manager, Backup, *rollbackHealthTransport) 
 	if err := tarWriter.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{"metadata.json": []byte(`{"format":1,"version":"v1.0.0"}`), "database.dump": []byte("previous database"), "backend-data.tar": backendData.Bytes()} {
+	for name, data := range map[string][]byte{"metadata.json": []byte(`{"format":1,"version":"v1.0.0"}`), "database.dump": []byte(rollbackFixtureDump), "backend-data.tar": backendData.Bytes()} {
 		if err := writeZipBytes(archive, name, data); err != nil {
 			t.Fatal(err)
 		}
@@ -200,19 +203,20 @@ func TestRollbackStopsAfterPrerequisiteFailure(t *testing.T) {
 	for _, failure := range []string{"stop", "missing-compose", "missing-env", "unreadable-compose", "unreadable-env", "config", "checksum", "system-database", "dropdb", "createdb", "pg_restore", "pg_restore-silent", "restore-data", "restore-data-silent"} {
 		t.Run(failure, func(t *testing.T) {
 			manager, backup, transport := rollbackFixture(t)
+			compose, env := manager.rollbackConfigPaths(false)
 			switch failure {
 			case "missing-compose":
-				if err := os.Remove(manager.previousComposePath()); err != nil {
+				if err := os.Remove(compose); err != nil {
 					t.Fatal(err)
 				}
 			case "missing-env":
-				if err := os.Remove(manager.previousEnvPath()); err != nil {
+				if err := os.Remove(env); err != nil {
 					t.Fatal(err)
 				}
 			case "unreadable-compose", "unreadable-env":
-				path := manager.previousComposePath()
+				path := compose
 				if failure == "unreadable-env" {
-					path = manager.previousEnvPath()
+					path = env
 				}
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
@@ -223,7 +227,7 @@ func TestRollbackStopsAfterPrerequisiteFailure(t *testing.T) {
 			case "checksum":
 				backup.Checksum = "invalid-checksum"
 			case "system-database":
-				if err := setEnvValue(manager.previousEnvPath(), "POSTGRES_DB", "postgres"); err != nil {
+				if err := setEnvValue(env, "POSTGRES_DB", "postgres"); err != nil {
 					t.Fatal(err)
 				}
 			case "pg_restore-silent":
@@ -325,7 +329,7 @@ func TestRollbackKeepsSuccessfulRecoveryContract(t *testing.T) {
 				}
 			}
 			data, err := os.ReadFile(os.Getenv("HOSTUPDATE_RESTORED_DATABASE"))
-			if err != nil || string(data) != "previous database" {
+			if err != nil || string(data) != rollbackFixtureDump {
 				t.Fatalf("database restore input was lost: %q, %v", data, err)
 			}
 			restoredTar, err := os.ReadFile(os.Getenv("HOSTUPDATE_RESTORED_DATA"))

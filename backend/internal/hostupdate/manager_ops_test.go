@@ -22,7 +22,7 @@ type recordingRunner struct {
 func (r *recordingRunner) Run(_ context.Context, _ string, args, _ []string, stdout, _ io.Writer) error {
 	r.calls = append(r.calls, append([]string(nil), args...))
 	if stdout != nil {
-		_, _ = io.WriteString(stdout, "backup-fixture")
+		_, _ = io.WriteString(stdout, rollbackFixtureDump)
 	}
 	return nil
 }
@@ -62,7 +62,7 @@ func TestVerifyZipBackupRejectsCorruption(t *testing.T) {
 	archive := zip.NewWriter(file)
 	for name, content := range map[string]string{
 		"metadata.json":    "{}",
-		"database.dump":    "database",
+		"database.dump":    rollbackFixtureDump,
 		"backend-data.tar": "data",
 	} {
 		entry, createErr := archive.Create(name)

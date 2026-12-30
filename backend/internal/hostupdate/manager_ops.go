@@ -330,11 +330,39 @@ func releaseChecksum(data []byte, asset string) (string, error) {
 	return "", fmt.Errorf("目标 Release 的 SHA256SUMS 缺少有效的 %s 校验值", asset)
 }
 
-func (m *Manager) restartSelf() {
-	time.Sleep(time.Second)
+func (m *Manager) installUpdaterBinary(next string) error {
+	previous := filepath.Join(m.config.StateDir, "host-updater.previous")
+	if err := replaceFile(m.config.BinaryPath, previous, 0o700); err != nil {
+		return fmt.Errorf("保留旧 Host Updater 二进制：%w", err)
+	}
+	if err := replaceFile(next, m.config.BinaryPath, 0o755); err != nil {
+		return fmt.Errorf("安装新 Host Updater 二进制：%w", err)
+	}
+	if m.config.ServiceName == "" {
+		return nil
+	}
+	if err := m.restartSelf(); err != nil {
+		if restoreErr := replaceFile(previous, m.config.BinaryPath, 0o755); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复旧 Host Updater 二进制：%w", restoreErr))
+		}
+		return fmt.Errorf("%w，已恢复旧更新器二进制", err)
+	}
+	return nil
+}
+
+func (m *Manager) restartSelf() error {
+	// 由独立的 systemd 定时单元执行重启，避免等候当前服务退出时阻塞更新任务。
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = m.runner.Run(ctx, "systemctl", []string{"restart", m.config.ServiceName}, nil, io.Discard, io.Discard)
+	var stderr bytes.Buffer
+	args := []string{"--on-active=1s", "--collect", "--unit", "open-ai-canvas-updater-self-restart", "systemctl", "restart", m.config.ServiceName}
+	if err := m.runner.Run(ctx, "systemd-run", args, nil, io.Discard, &stderr); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("调度 Host Updater 重启失败：%s：%w", detail, err)
+		}
+		return fmt.Errorf("调度 Host Updater 重启失败：%w", err)
+	}
+	return nil
 }
 
 type deploymentImages struct {
@@ -638,18 +666,18 @@ func (m *Manager) createBackup(version string) (Backup, error) {
 	if err := file.Close(); err != nil {
 		return Backup{}, err
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		return Backup{}, fmt.Errorf("提交 ZIP 备份：%w", err)
-	}
-	removeTemporary = false
-	stat, err := os.Stat(path)
+	stat, err := os.Stat(temporary)
 	if err != nil {
 		return Backup{}, err
 	}
 	checksum := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
-	if err := verifyZipBackup(path, checksum); err != nil {
+	if err := verifyZipBackup(temporary, checksum); err != nil {
 		return Backup{}, err
 	}
+	if err := os.Rename(temporary, path); err != nil {
+		return Backup{}, fmt.Errorf("提交 ZIP 备份：%w", err)
+	}
+	removeTemporary = false
 	return Backup{ID: id, Path: path, Checksum: checksum, Size: stat.Size(), CreatedAt: now, Version: version}, nil
 }
 
@@ -686,6 +714,11 @@ func verifyZipBackup(path, expected string) error {
 	defer archive.Close()
 	required := map[string]bool{"metadata.json": false, "database.dump": false, "backend-data.tar": false}
 	for _, entry := range archive.File {
+		if entry.Name == "database.dump" && entry.UncompressedSize64 > 0 {
+			if err := validateDatabaseDump(entry); err != nil {
+				return fmt.Errorf("备份数据库校验失败：%w", err)
+			}
+		}
 		if _, ok := required[entry.Name]; ok && entry.UncompressedSize64 > 0 {
 			required[entry.Name] = true
 		}
@@ -694,6 +727,32 @@ func verifyZipBackup(path, expected string) error {
 		if !present {
 			return fmt.Errorf("ZIP 备份缺少有效文件 %s", name)
 		}
+	}
+	return nil
+}
+
+const pgDumpCustomHeader = "PGDMP"
+
+// 迁移前和回退删库前均校验 database.dump。pg_dump -Fc 归档
+// 以 "PGDMP" 开头，并且整个条目必须能完整读出（zip 读取器在结尾校验 CRC）。
+func validateDatabaseDump(dump *zip.File) error {
+	if dump.UncompressedSize64 < uint64(len(pgDumpCustomHeader)) {
+		return errors.New("备份中的 database.dump 为空或过小")
+	}
+	reader, err := dump.Open()
+	if err != nil {
+		return fmt.Errorf("打开备份数据库：%w", err)
+	}
+	defer reader.Close()
+	header := make([]byte, len(pgDumpCustomHeader))
+	if _, err := io.ReadFull(reader, header); err != nil {
+		return fmt.Errorf("读取备份数据库头：%w", err)
+	}
+	if string(header) != pgDumpCustomHeader {
+		return errors.New("备份中的 database.dump 不是 pg_dump 自定义格式归档")
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		return fmt.Errorf("备份数据库无法完整读取：%w", err)
 	}
 	return nil
 }
@@ -935,7 +994,10 @@ func (m *Manager) healthURL() string {
 func (m *Manager) checkHealthOnce(healthURL, targetVersion string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return fmt.Errorf("构造健康检查请求：%w", err)
+	}
 	response, err := m.httpClient.Do(request)
 	if err != nil {
 		return err
