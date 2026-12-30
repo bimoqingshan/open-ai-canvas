@@ -2339,7 +2339,7 @@ func (r *dramaRun) segmentPromptPreview(draft dramaSegmentDraft, segment *model.
 		videoProfile: func(DramaModelChoice) (dramaVideoProfile, error) { return profile, nil },
 		speakerIndex: dramaSpeakerIndex(casts),
 		resource: func(id string) (*model.Resource, error) {
-			resource, err := r.s.repo.Resource(id)
+			resource, err := r.s.repo.ResourceForUser(r.project.UserID, id)
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				// 查询故障会让预演只返回部分参考图，不能据此清空编号、付费撰写。
 				return nil, &dramaSyncDeferred{err: err}
@@ -2350,11 +2350,8 @@ func (r *dramaRun) segmentPromptPreview(draft dramaSegmentDraft, segment *model.
 	request, _, _, err := preparation.prepare(r.settings, draft, *segment, previous, casts)
 	if err != nil {
 		var deferred *dramaSyncDeferred
-		if errors.As(err, &deferred) {
+		if errors.As(err, &deferred) || errors.Is(err, errDramaReferenceImageUnavailable) {
 			return request, err
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return request, errors.New("参考素材已不存在，请重新指定后重试")
 		}
 		// 画幅等确定性问题在提交视频时会再次校验，不阻止撰写。
 		request.Warning = err.Error()
@@ -2856,7 +2853,7 @@ func (r *dramaRun) submitCastImage(job *model.DramaJob) (*model.Task, bool, erro
 	request.apply(config)
 	input := map[string]any{"config": config, "metadata": metadata}
 	if baseImage != nil {
-		ref, refErr := r.s.dramaResourceReference(baseImage.ImageResourceID, "参考图1", "reference_image")
+		ref, refErr := r.referenceImage(baseImage.ImageResourceID, "参考图1", "reference_image")
 		if refErr != nil {
 			return nil, false, refErr
 		}

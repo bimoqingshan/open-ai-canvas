@@ -25,11 +25,7 @@ func (r *dramaRun) submitSegmentKeyframe(job *model.DramaJob, payload *dramaRevi
 		if !ok || cast.ImageStatus != model.DramaMediaReady || cast.ImageResourceID == "" {
 			continue
 		}
-		resource, err := r.s.repo.ResourceForUser(r.project.UserID, cast.ImageResourceID)
-		if err != nil {
-			return nil, err
-		}
-		item, err := dramaImageReference(resource, fmt.Sprintf("参考图%d", len(refs)+1), "reference_image")
+		item, err := r.referenceImage(cast.ImageResourceID, fmt.Sprintf("参考图%d", len(refs)+1), "reference_image")
 		if err != nil {
 			return nil, err
 		}

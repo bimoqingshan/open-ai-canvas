@@ -205,6 +205,88 @@ func TestDramaCorruptSettingsHoldScopedPromptCondensation(t *testing.T) {
 	}
 }
 
+func TestDramaLookDispatchUsesCurrentProjectOwner(t *testing.T) {
+	for _, owner := range []string{"usr-drama", model.TeamContentKey("studio")} {
+		t.Run(owner, func(t *testing.T) {
+			svc, fake := newDramaTestService(t)
+			project := model.Project{ID: newID(), UserID: owner}
+			base := model.DramaCast{ID: newID(), ProjectID: project.ID, Kind: "character", Name: "小雨", ImageStatus: model.DramaMediaReady, ImageResourceID: "missing"}
+			look := model.DramaCast{ID: newID(), ProjectID: project.ID, ParentID: base.ID, Kind: "character", Name: base.Name, LookName: "冬装", Appearance: "棉衣"}
+			for _, row := range []any{&project, &base, &look} {
+				if err := fake.db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := dramaRun{s: svc, project: &project, settings: parseDramaSettings(encodeDramaSettings(DramaSettings{Models: fakeDramaModels}))}
+			job := &model.DramaJob{ID: newID(), ProjectID: project.ID, CastID: look.ID, Kind: model.DramaJobCastImage}
+			for _, id := range []string{"missing", fake.resource("other", "image", "image/png"), fake.resource(model.TeamContentKey("other"), "image", "image/png")} {
+				if err := fake.db.Model(&base).Update("image_resource_id", id).Error; err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := run.submitCastImage(job); !errors.Is(err, errDramaReferenceImageUnavailable) || len(fake.requests) != 0 {
+					t.Fatalf("missing or foreign image submitted: requests=%d, err=%v", len(fake.requests), err)
+				}
+			}
+			id := fake.resource(owner, "image", "image/png")
+			if err := fake.db.Model(&base).Update("image_resource_id", id).Error; err != nil {
+				t.Fatal(err)
+			}
+			fault := errors.New("resource query failed")
+			if err := fake.db.Callback().Query().Before("gorm:query").Register("look_reference_read", func(tx *gorm.DB) {
+				if tx.Statement.Table == "resources" {
+					tx.AddError(fault)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := run.submitCastImage(job); !errors.Is(err, fault) || len(fake.requests) != 0 {
+				t.Fatalf("storage error mistaken for a missing image: %v", err)
+			}
+			if err := fake.db.Callback().Query().Remove("look_reference_read"); err != nil {
+				t.Fatal(err)
+			}
+			task, skipped, err := run.submitCastImage(job)
+			if err != nil || skipped || task == nil || task.UserID != owner || !strings.Contains(task.InputJSON, "resource:"+id) || len(fake.requests) != 1 {
+				t.Fatalf("valid base image was not submitted for %q: %+v, %v", owner, task, err)
+			}
+		})
+	}
+}
+
+func TestDramaVideoAndPromptPreviewExplainUnavailableImages(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	project := createTestDramaWithMedia(t, svc, DramaReviewAuto, DramaMediaManual).Project
+	runDramaTicks(t, svc, project.ID, 20)
+	row := mustDramaProduction(t, svc, project.ID)
+	casts, err := svc.repo.DramaCasts(project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := dramaRun{s: svc, project: &project, production: row, settings: parseDramaSettings(row.SettingsJSON), casts: casts}
+	var segment model.DramaSegment
+	if err := fake.db.Where("project_id = ? AND segment_index = 0", project.ID).First(&segment).Error; err != nil {
+		t.Fatal(err)
+	}
+	before := len(fake.requests)
+	for _, id := range []string{"missing", fake.resource("other", "image", "image/png")} {
+		images, err := json.Marshal([]model.DramaReferenceImage{{ResourceID: id, Name: "旧图"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.repo.UpdateDramaSegmentFields(segment.ID, map[string]any{"video_status": model.DramaMediaQueued, "reference_images_json": string(images)}); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := svc.DramaEpisodeDetail(project.UserID, project.ID, segment.EpisodeID)
+		if err != nil || !strings.Contains(detail.Segments[0].Request.Warning, "请重新选择") {
+			t.Fatalf("preview did not explain the missing image: %+v, %v", detail, err)
+		}
+		job := model.DramaJob{ProjectID: project.ID, EpisodeID: segment.EpisodeID, ShotID: segment.ID, Kind: model.DramaJobSegmentVideo}
+		if _, _, err := run.submitSegmentVideo(&job); err == nil || !strings.Contains(err.Error(), "请重新选择") || len(fake.requests) != before {
+			t.Fatalf("video submitted with unavailable image %q or missing actionable error: %v", id, err)
+		}
+	}
+}
+
 func TestDramaSegmentPromptPreviewLookupFailureKeepsLabelsOnRetry(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	project := createTestDramaWithMedia(t, svc, DramaReviewEvery, DramaMediaManual).Project.ID

@@ -422,8 +422,8 @@ func (r *dramaRun) redrawImagePlan(job *model.DramaJob, source *model.Task) (*dr
 		if base.ImageStatus != model.DramaMediaReady || base.ImageResourceID == "" || original.References[0].StorageKey != "resource:"+base.ImageResourceID {
 			return nil, nil
 		}
-		ref, err := r.s.dramaResourceReference(base.ImageResourceID, "参考图1", "reference_image")
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		ref, err := r.referenceImage(base.ImageResourceID, "参考图1", "reference_image")
+		if errors.Is(err, errDramaReferenceImageUnavailable) {
 			return nil, nil
 		}
 		if err != nil {

@@ -186,6 +186,8 @@ func segmentVideoChoice(segment model.DramaSegment, fallback DramaModelChoice) D
 
 type dramaResourceLookup func(string) (*model.Resource, error)
 
+var errDramaReferenceImageUnavailable = errors.New("参考图片不存在或无权使用，请重新选择")
+
 type dramaSegmentPreparation struct {
 	referencesOnly bool
 	videoProfile   func(DramaModelChoice) (dramaVideoProfile, error)
@@ -320,7 +322,7 @@ func (preparation dramaSegmentPreparation) prepare(settings DramaSettings, draft
 			headerLine = "随附参考图：" + reference.Name
 		}
 		if reference.CastID == "" {
-			resource, err := preparation.resource(reference.ResourceID)
+			resource, err := preparation.resource.image(reference.ResourceID)
 			if err != nil {
 				return request, nil, nil, err
 			}
@@ -600,13 +602,23 @@ func dramaCastImageState(cast model.DramaCast) string {
 	return "未生成"
 }
 
-func (s *Service) dramaResourceReference(id, name, role string) (map[string]any, error) {
-	// The caller has already verified the project owner; check resource ownership at submission too.
-	return dramaResourceLookup(s.repo.Resource).imageReference(id, name, role)
+func (r *dramaRun) referenceImage(id, name, role string) (map[string]any, error) {
+	lookup := dramaResourceLookup(func(id string) (*model.Resource, error) {
+		return r.s.repo.ResourceForUser(r.project.UserID, id)
+	})
+	return lookup.imageReference(id, name, role)
+}
+
+func (lookup dramaResourceLookup) image(id string) (*model.Resource, error) {
+	resource, err := lookup(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errDramaReferenceImageUnavailable
+	}
+	return resource, err
 }
 
 func (lookup dramaResourceLookup) imageReference(id, name, role string) (map[string]any, error) {
-	resource, err := lookup(id)
+	resource, err := lookup.image(id)
 	if err != nil {
 		return nil, err
 	}
@@ -740,6 +752,9 @@ func (r *dramaRun) submitSegmentVideo(job *model.DramaJob) (*model.Task, bool, e
 			m := ref.(map[string]any)
 			id := strings.TrimPrefix(m["storageKey"].(string), "resource:")
 			if _, err := r.s.repo.ResourceForUser(r.project.UserID, id); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, false, errors.New("视频引用素材不存在或无权使用，请重新选择")
+				}
 				return nil, false, err
 			}
 		}
