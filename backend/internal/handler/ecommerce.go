@@ -170,7 +170,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Enabled *bool `json:"enabled"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if req.Enabled == nil {
@@ -196,7 +196,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 		var req service.CreateTaskRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		req.TraceID, req.RequestID = TraceID(c), RequestID(c)
@@ -246,7 +246,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 		var req service.EcommerceOrchestrationSetting
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateEcommerceOrchestrationSetting(user, req)
@@ -271,7 +271,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.EcommerceCreativeDirectionsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		response, err := svc.RecommendEcommerceCreativeDirectionsContext(c.Request.Context(), user.ID, req)
@@ -296,7 +296,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 		var req service.EcommerceStyleChoice
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		selection, err := svc.SelectEcommerceCreativeStyle(c.Request.Context(), user.ID, c.Param("id"), req)
@@ -386,7 +386,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Status string `json:"status"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.ReviewEcommerceKnowledgeEntry(user, c.Param("id"), req.Status); err != nil {
@@ -406,7 +406,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			SkillIDs []string `json:"skillIds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		prompt, err := svc.EcommerceSkillPrompt(user.ID, req.SkillIDs)
@@ -444,7 +444,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 80<<10)
 		var req service.DeleteEcommerceProjectsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		deleted, err := svc.DeleteEcommerceProjects(user.ID, req)
@@ -554,7 +554,7 @@ func RegisterEcommerceRoutes(r *gin.RouterGroup, svc *service.Service) {
 				fail(c, http.StatusRequestEntityTooLarge, service.BadAuthRequest("保存内容超过 4 MiB 上限，请减少当前轮图片或参数后重试"))
 				return
 			}
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		project, err := svc.SaveEcommerceProject(user.ID, c.Param("id"), req)

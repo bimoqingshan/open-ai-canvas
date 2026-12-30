@@ -23,7 +23,7 @@ func RegisterDiagnosticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
 		var req service.DiagnosticExportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		preview, err := svc.PreviewDiagnosticBundle(user.ID, req)
@@ -46,7 +46,7 @@ func RegisterDiagnosticsRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
 		var req service.DiagnosticExportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		bundle, err := svc.ExportDiagnosticBundle(user.ID, req)

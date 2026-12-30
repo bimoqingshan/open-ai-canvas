@@ -59,7 +59,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Available bool `json:"available"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		state, err := svc.SetPluginPlatformAvailability(user, c.Param("id"), request.Available)
@@ -199,7 +199,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Enabled bool `json:"enabled"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		state, err := svc.SetUserPluginEnabled(user, c.Param("id"), request.Enabled)
@@ -295,7 +295,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 160<<20)
 		var request service.EagleAddItemRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		item, err := svc.AddEagleItem(c.Query("baseUrl"), request)
@@ -315,7 +315,7 @@ func RegisterPluginRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ParentID string `json:"parentId"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.CreateEagleFolder(c.Query("baseUrl"), request.Name, request.ParentID); err != nil {

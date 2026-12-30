@@ -204,16 +204,9 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.AgentProfileRequest
-		decoder := json.NewDecoder(c.Request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			fail(c, http.StatusBadRequest, errors.New("请求必须只包含一个 JSON 对象"))
+		if err := decodeStrictJSON(c, &req, 64<<10); err != nil {
+			failBind(c, err)
 			return
 		}
 		view, err := svc.UpdateCloudAgentProfile(user.ID, req)
@@ -233,16 +226,9 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !available || !enforceRateLimit(c, "tasks:"+user.ID, policy.Request.TaskCreatePerMinute, time.Minute) {
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
 		var req service.CloudAgentRequest
-		decoder := json.NewDecoder(c.Request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			fail(c, http.StatusBadRequest, errors.New("请求必须只包含一个 JSON 对象"))
+		if err := decodeStrictJSON(c, &req, 128<<10); err != nil {
+			failBind(c, err)
 			return
 		}
 		run, err := svc.CreateCloudAgentRun(user.ID, req, c.Param("id"))
@@ -277,7 +263,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		decoder := json.NewDecoder(c.Request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if req.Text != "" && (!utf8.ValidString(req.Text) || utf8.RuneCountInString(req.Text) > 4000 || strings.ContainsRune(req.Text, 0)) {
@@ -309,16 +295,9 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
 		var req service.CloudAgentPageObservationRequest
-		decoder := json.NewDecoder(c.Request.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			fail(c, http.StatusBadRequest, errors.New("请求必须只包含一个 JSON 对象"))
+		if err := decodeStrictJSON(c, &req, 128<<10); err != nil {
+			failBind(c, err)
 			return
 		}
 		if err := svc.ObserveCloudAgentPage(user.ID, c.Param("id"), req); err != nil {
@@ -387,7 +366,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		decoder := json.NewDecoder(c.Request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if req.StepID != "" && (!utf8.ValidString(req.StepID) || strings.TrimSpace(req.StepID) != req.StepID || utf8.RuneCountInString(req.StepID) > 160) {
@@ -428,7 +407,7 @@ func RegisterAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		decoder := json.NewDecoder(c.Request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if req.Decision != "approve" && req.Decision != "reject" {

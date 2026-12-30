@@ -160,7 +160,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		quote, err := svc.QuoteEcommerceAgent(user.ID, req)
@@ -185,7 +185,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.AnalyzeEcommerceAgent(c.Request.Context(), user.ID, req)
@@ -210,7 +210,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.AnalyzeEcommerceAgent(c.Request.Context(), user.ID, req)
@@ -239,7 +239,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Language string `json:"language"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.HelpWriteEcommerceAgent(c.Request.Context(), user.ID, req.Text, req.Platform, req.Language)
@@ -261,7 +261,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.GenerateEcommerceAgent(c.Request.Context(), user.ID, req, func(ecommerceagent.Event) error { return nil })
@@ -293,7 +293,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req ecommerceagent.Request
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
@@ -367,7 +367,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			AspectRatio string `json:"aspectRatio"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		count := req.Count
@@ -396,7 +396,7 @@ func RegisterEcommerceAgentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ExpectedVersion *int                        `json:"expectedVersion"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		var expected []int

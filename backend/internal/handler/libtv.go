@@ -50,7 +50,7 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.LibTVSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateLibTVSetting(user, req)
@@ -69,7 +69,7 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.LibTVImportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.TestLibTV(user, strings.TrimSpace(req.UUID)); err != nil {
@@ -88,7 +88,7 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req service.LibTVConnectStartRequest
 		if c.Request.ContentLength != 0 {
 			if err := c.ShouldBindJSON(&req); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 		}
@@ -133,7 +133,7 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.LibTVConnectCompleteRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.CompleteLibTVOAuth(user, req)
@@ -172,7 +172,7 @@ func RegisterLibTVRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.LibTVImportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ImportLibTV(user.ID, c.Param("id"), strings.TrimSpace(req.UUID))

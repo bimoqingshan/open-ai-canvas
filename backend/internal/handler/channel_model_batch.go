@@ -26,7 +26,7 @@ func registerChannelModelBatchRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Models []service.BatchChannelModelUpdate `json:"models"`
 		}
 		if err := decoder.Decode(&req); err != nil {
-			fail(c, http.StatusBadRequest, service.BadAuthRequest("批量修改请求格式无效："+err.Error()))
+			failBind(c, err)
 			return
 		}
 		if err := decoder.Decode(new(any)); err != io.EOF {

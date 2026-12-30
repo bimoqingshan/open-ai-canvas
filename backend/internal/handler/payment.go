@@ -78,7 +78,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var request service.CreatePaymentOrderRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		order, err := svc.CreatePaymentOrder(c.Request.Context(), user, request)
@@ -295,7 +295,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var request service.PaymentSettings
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		settings, err := svc.UpdatePaymentSettings(user, request)
@@ -326,7 +326,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var request service.UpdatePaymentProviderConfigRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		provider, err := svc.UpdatePaymentProviderConfig(user, c.Param("id"), request)
@@ -357,7 +357,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var request service.TopupProductRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		product, err := svc.CreateTopupProduct(user, request)
@@ -375,7 +375,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var request service.TopupProductRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		product, err := svc.UpdateTopupProduct(user, c.Param("id"), request)
@@ -437,7 +437,7 @@ func RegisterPaymentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var request service.RunPaymentReconciliationRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		run, err := svc.RunPaymentReconciliation(c.Request.Context(), user, request)

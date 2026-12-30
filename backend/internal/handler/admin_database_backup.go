@@ -46,7 +46,7 @@ func RegisterAdminDatabaseBackupRoutes(r *gin.RouterGroup, svc *service.Service)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req service.DatabaseBackupSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.UpdateDatabaseBackupSettings(c.Request.Context(), actor, req)
@@ -66,7 +66,7 @@ func RegisterAdminDatabaseBackupRoutes(r *gin.RouterGroup, svc *service.Service)
 			Storage service.BackupStorageRequest `json:"storage"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.TestDatabaseBackupStorage(c.Request.Context(), actor, req.Storage); err != nil {

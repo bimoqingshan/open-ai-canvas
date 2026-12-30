@@ -48,7 +48,7 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 			LearningSquare service.LearningSquareConfig `json:"learningSquare"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		config, err := svc.UpdateAdminLearningSquareConfig(user, request.LearningSquare)
@@ -94,7 +94,7 @@ func RegisterHomeCarouselRoutes(r *gin.RouterGroup, svc *service.Service) {
 			HomeCarousel service.HomeCarouselConfig `json:"homeCarousel"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		config, err := svc.UpdateAdminHomeCarousel(user, request.HomeCarousel)

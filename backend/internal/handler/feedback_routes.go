@@ -24,7 +24,7 @@ func RegisterFeedbackRoutes(r *gin.RouterGroup, svc *service.Service) {
 
 		var req service.SubmitFeedbackRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 
@@ -136,7 +136,7 @@ func RegisterFeedbackRoutes(r *gin.RouterGroup, svc *service.Service) {
 
 		var req service.AdminUpdateFeedbackRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 

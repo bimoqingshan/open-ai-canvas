@@ -31,7 +31,7 @@ func registerModelGroupOrderRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var request service.ModelGroupOrderRequest
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		order, err := svc.SaveModelGroupOrder(user, request)

@@ -105,7 +105,7 @@ func saveModelPricing(c *gin.Context, svc *service.Service, id string) {
 	}
 	var req service.ModelPricingRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		fail(c, http.StatusBadRequest, err)
+		failBind(c, err)
 		return
 	}
 	pricing, err := svc.SaveModelPricing(user, id, req)

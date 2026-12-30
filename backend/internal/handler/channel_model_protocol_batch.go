@@ -23,7 +23,7 @@ func handleChannelModelBatchProtocol(c *gin.Context, svc *service.Service) {
 	decoder.DisallowUnknownFields()
 	var req service.ChannelModelBatchProtocolRequest
 	if err := decoder.Decode(&req); err != nil {
-		fail(c, http.StatusBadRequest, err)
+		failBind(c, err)
 		return
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {

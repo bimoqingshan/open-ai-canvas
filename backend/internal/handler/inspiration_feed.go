@@ -44,7 +44,7 @@ func RegisterInspirationFeedRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
 		var input service.InspirationFeedSettingsUpdate
 		if err := c.ShouldBindJSON(&input); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		status, err := svc.UpdateInspirationFeedSettings(user, input)

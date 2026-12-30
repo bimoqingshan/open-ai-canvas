@@ -22,7 +22,7 @@ func RegisterAdminUpdateRoutes(r *gin.RouterGroup, svc *service.Service) {
 		decoder := json.NewDecoder(c.Request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&sources); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		status, err := svc.AdminSaveUpdateSources(c.Request.Context(), actor, sources)
@@ -82,7 +82,7 @@ func RegisterAdminUpdateRoutes(r *gin.RouterGroup, svc *service.Service) {
 			TargetVersion string `json:"targetVersion" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		status, err := svc.AdminStartUpdate(c.Request.Context(), actor, request.TargetVersion)
@@ -103,7 +103,7 @@ func RegisterAdminUpdateRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Reason string `json:"reason" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		status, err := svc.AdminRollbackUpdate(c.Request.Context(), actor, request.Reason)

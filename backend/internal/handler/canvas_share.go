@@ -34,7 +34,7 @@ func RegisterCanvasShareRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 		var req service.CanvasShareRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		share, err := svc.CreateCanvasShare(user.ID, c.Param("id"), req)

@@ -54,7 +54,7 @@ func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req []service.ResourceAccessRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ResourceAccessBatch(ownerKey, req)
@@ -73,7 +73,7 @@ func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
 		var ids []string
 		if err := c.ShouldBindJSON(&ids); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.DeleteWorkspaceAssets(actor.ID, c.Param("teamId"), ids); err != nil {
@@ -93,7 +93,7 @@ func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service)
 			IDs []string `json:"ids"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		assets, err := svc.UserAssetsByIDs(ownerKey, req.IDs)
@@ -128,7 +128,7 @@ func registerAccountDataRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.UserPromptCustomizationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		customization, err := svc.UpdateUserPromptCustomization(user, c.Param("operation"), req)
@@ -172,7 +172,7 @@ func registerAccountDataRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.OSSSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateUserOSSSetting(user, req)
@@ -194,7 +194,7 @@ func registerAccountDataRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.OSSSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.TestUserOSSSetting(user, req)
@@ -331,7 +331,7 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 			DurationMs int64  `json:"durationMs"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		resource, err := svc.ImportResourceURLContext(c.Request.Context(), ownerKey, req.URL, req.Kind, req.Width, req.Height, req.DurationMs, c.GetHeader("X-Idempotency-Key"))
@@ -471,7 +471,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.CreateAssetFolderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		folder, err := svc.CreateAssetFolder(ownerKey, req)
@@ -490,7 +490,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.UpdateAssetFolderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		folder, err := svc.UpdateAssetFolder(ownerKey, c.Param("id"), req)
@@ -521,7 +521,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
 		var req service.MoveUserAssetsRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.MoveUserAssetsToFolder(ownerKey, req); err != nil {
@@ -579,7 +579,7 @@ func registerWorkspaceContentRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Asset json.RawMessage `json:"asset"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		var identity struct {

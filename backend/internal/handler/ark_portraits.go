@@ -436,7 +436,7 @@ func registerAdminArkPortraitRoutes(r *gin.RouterGroup, svc *service.Service) {
 func bindArkJSON(c *gin.Context, target any) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(target); err != nil {
-		fail(c, http.StatusBadRequest, err)
+		failBind(c, err)
 		return false
 	}
 	return true

@@ -46,7 +46,7 @@ func RegisterNavigationMenuRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Items []service.NavigationMenuItemInput `json:"items"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		items, err := svc.SaveAdminNavigationMenu(user, request.Items)
@@ -65,7 +65,7 @@ func RegisterNavigationMenuRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var request service.NavigationMenuItemInput
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		request.ID = c.Param("id")
@@ -85,7 +85,7 @@ func RegisterNavigationMenuRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		var request service.NavigationMenuItemInput
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		item, err := svc.SaveAdminNavigationMenuItem(user, request)

@@ -80,7 +80,7 @@ func RegisterReferralRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ReferralSetting
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateReferralSetting(user, req)

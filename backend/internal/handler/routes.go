@@ -78,7 +78,7 @@ func registerTaskSubmissionRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<20)
 		var req service.CreateTaskRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		req.TraceID = TraceID(c)
@@ -169,7 +169,7 @@ func registerPersonalTaskActions(r *gin.RouterGroup, svc *service.Service) {
 			Content string `json:"content"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		item, err := svc.AppendTaskTextDelta(user.ID, c.Param("id"), req.Content)
@@ -303,7 +303,7 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 			Text string `json:"text"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		task, err := svc.CompleteTextReplayTask(user.ID, c.Param("id"), req.Text)

@@ -136,7 +136,7 @@ func importOfficialAssetToProjectHandler(svc *service.Service) gin.HandlerFunc {
 		}
 		var req importOfficialAssetToProjectRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if strings.TrimSpace(req.ProjectID) == "" {
@@ -224,7 +224,7 @@ func createOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 		}
 		var req service.CreateOfficialAssetRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		detail, err := svc.CreateOfficialAsset(user, req)
@@ -261,11 +261,11 @@ func updateOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 		}
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(body, &raw); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		// tags 字段是否出现过要区分“没传”和“传了空数组”：
@@ -296,7 +296,7 @@ func sortOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 		}
 		var req sortOfficialAssetRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.UpdateOfficialAssetSortOrder(user, strings.TrimSpace(c.Param("id")), req.SortOrder); err != nil {

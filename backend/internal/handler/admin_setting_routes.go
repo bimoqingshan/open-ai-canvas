@@ -35,7 +35,7 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.OSSSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateOSSSetting(user, req)
@@ -57,7 +57,7 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.OSSSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.TestAdminOSSSetting(user, req)
@@ -88,7 +88,7 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ArkPrivateAssetSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateArkPrivateAssetSetting(user, req)
@@ -119,7 +119,7 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.DrawingEngineSetting
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateDrawingEngineSetting(user, req)
@@ -164,7 +164,7 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.RuntimePolicySetting
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateRuntimePolicySetting(user, req)

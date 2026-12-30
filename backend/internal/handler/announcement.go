@@ -56,7 +56,7 @@ func RegisterAnnouncementRoutes(r *gin.RouterGroup, svc *service.Service) {
 			AnnouncementIDs []string `json:"announcementIds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		unreadCount, err := svc.MarkAnnouncementsRead(user, req.AnnouncementIDs)
@@ -94,7 +94,7 @@ func RegisterAnnouncementRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.CreateAnnouncementRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		announcement, err := svc.CreateAnnouncement(user, req)
@@ -151,7 +151,7 @@ func RegisterAnnouncementRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.UpdateAnnouncementRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		announcement, err := svc.UpdateAnnouncement(user, c.Param("id"), req)
@@ -208,7 +208,7 @@ func RegisterAnnouncementRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.CreateBannerAnnouncementRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		banner, err := svc.CreateBannerAnnouncement(user, req)
@@ -227,7 +227,7 @@ func RegisterAnnouncementRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.UpdateBannerAnnouncementRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		banner, err := svc.UpdateBannerAnnouncement(user, c.Param("id"), req)

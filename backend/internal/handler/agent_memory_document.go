@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -33,7 +32,7 @@ func registerAgentMemoryDocumentRoutes(r *gin.RouterGroup, svc *service.Service)
 		}
 		var req service.AgentMemoryDocUpdateRequest
 		if err := decodeAgentJSON(c, &req, 128<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.UpdateAgentMemoryDocument(user.ID, req)
@@ -51,7 +50,7 @@ func registerAgentMemoryDocumentRoutes(r *gin.RouterGroup, svc *service.Service)
 		}
 		var req service.AgentMemoryDocSettingsRequest
 		if err := decodeAgentJSON(c, &req, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.UpdateAgentMemoryDocumentSettings(user.ID, req)
@@ -96,7 +95,7 @@ func registerAgentMemoryDocumentRoutes(r *gin.RouterGroup, svc *service.Service)
 		}
 		var req service.AgentMemoryDocDecisionRequest
 		if err := decodeAgentJSON(c, &req, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.DecideAgentMemoryRevision(user.ID, c.Param("revisionId"), req)

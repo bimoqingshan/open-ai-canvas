@@ -38,7 +38,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ChannelRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		channel, err := svc.CreateSystemChannel(user, req)
@@ -69,7 +69,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ChannelRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		channel, err := svc.UpdateSystemChannel(user, c.Param("id"), req)
@@ -104,7 +104,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		if c.Request.ContentLength != 0 {
 			if err := c.ShouldBindJSON(&req); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 		}
@@ -124,7 +124,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
 		var req service.SystemChannelExport
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ImportSystemChannels(user, req)
@@ -169,7 +169,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.ProviderCatalogVerifyRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.VerifyProviderCatalogKey(c.Request.Context(), user, c.Param("id"), req)
@@ -188,7 +188,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.ProviderCatalogInstallRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		channel, err := svc.InstallProviderCatalog(c.Request.Context(), user, c.Param("id"), req)
@@ -220,7 +220,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.PromptTemplateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		template, err := svc.CreatePromptTemplate(user, req)
@@ -239,7 +239,7 @@ func registerAdminChannelRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.PromptTemplateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		template, err := svc.UpdatePromptTemplate(user, c.Param("id"), req)

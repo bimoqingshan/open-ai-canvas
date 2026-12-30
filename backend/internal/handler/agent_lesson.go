@@ -38,7 +38,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.AgentMemoryRequest
 		if err := decodeAgentJSON(c, &req, 64<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.CreateUserAgentMemory(user.ID, req)
@@ -69,7 +69,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var bundle service.AgentMemoryBundle
 		if err := decodeAgentJSON(c, &bundle, 512<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ImportUserAgentMemories(user.ID, bundle)
@@ -100,7 +100,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.AgentMemorySettingRequest
 		if err := decodeAgentJSON(c, &req, 8<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.UpdateUserAgentMemorySetting(user.ID, req)
@@ -118,7 +118,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.AgentMemoryCompactRequest
 		if err := decodeAgentJSON(c, &req, 8<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.CompactUserAgentMemories(user.ID, req)
@@ -136,7 +136,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.AgentMemoryRequest
 		if err := decodeAgentJSON(c, &req, 64<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.UpdateUserAgentMemory(user.ID, c.Param("id"), req)
@@ -156,7 +156,7 @@ func RegisterAgentMemoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Decision string `json:"decision"`
 		}
 		if err := decodeAgentJSON(c, &request, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.DecideUserAgentMemory(user.ID, c.Param("id"), request.Decision); err != nil {

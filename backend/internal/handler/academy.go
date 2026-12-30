@@ -56,7 +56,7 @@ func RegisterAcademyRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
 		var config service.AcademyConfig
 		if err := c.ShouldBindJSON(&config); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		saved, err := svc.UpdateAcademyConfig(actor, config)

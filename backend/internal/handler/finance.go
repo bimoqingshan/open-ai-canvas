@@ -44,7 +44,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Code string `json:"code"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		account, err := svc.RedeemCredits(user, req.Code, c.ClientIP())
@@ -94,7 +94,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.CaptchaSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateCaptchaSetting(user, req)
@@ -126,7 +126,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.LinuxDOSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateLinuxDOSetting(user, req)
@@ -157,7 +157,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.RegistrationSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateRegistrationSetting(user, req)
@@ -188,7 +188,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.CreditPolicy
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		policy, err := svc.UpdateCreditPolicy(user, req)
@@ -219,7 +219,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.BillingAutoRefundSetting
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateBillingAutoRefundSetting(user, req)
@@ -250,7 +250,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.EmailSettingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		setting, err := svc.UpdateEmailSetting(user, req)
@@ -358,7 +358,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.AdminChannelModelImportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ImportAdminChannelModels(c.Request.Context(), user, c.Param("id"), req.Models)
@@ -380,7 +380,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.ChannelModelRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.TestAdminChannelModel(c.Request.Context(), user, c.Param("id"), req)
@@ -404,7 +404,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ModelIDs []string `json:"modelIds"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		deleted, err := svc.DeleteAdminChannelModels(user, c.Param("id"), req.ModelIDs)
@@ -425,7 +425,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Models []service.ChannelModelRepriceRequest `json:"models" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		updated, err := svc.RepriceAdminChannelModels(user, c.Param("id"), req.Models)
@@ -454,7 +454,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Models []service.ChannelModelRepriceRequest `json:"models" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		updated, err := svc.RepriceAdminAllChannelModels(user, req.Models)
@@ -475,7 +475,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ChannelModelSortRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.UpdateAdminChannelModelSort(user, c.Param("id"), c.Param("modelId"), req); err != nil {
@@ -527,7 +527,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.CreateRedeemBatchRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.AdminCreateRedeemBatch(user, req)
@@ -590,7 +590,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.AdminCreditAdjustmentRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		account, err := svc.AdminAdjustCredits(user, c.Param("id"), req)
@@ -627,7 +627,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.ResolveBillingBatchRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ResolveBillingOrders(user, req)
@@ -645,7 +645,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ResolveBillingRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		order, err := svc.ResolveBillingOrder(user, c.Param("id"), req)
@@ -665,7 +665,7 @@ func saveChannelModel(c *gin.Context, svc *service.Service, id string) {
 	}
 	var req service.ChannelModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		fail(c, http.StatusBadRequest, err)
+		failBind(c, err)
 		return
 	}
 	item, err := svc.SaveAdminChannelModel(user, c.Param("id"), id, req)

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"net/http"
 	"strconv"
 
 	"yingce/backend/internal/service"
@@ -32,7 +31,7 @@ func registerAgentMemoryProposalRoutes(r *gin.RouterGroup, svc *service.Service)
 		}
 		var req service.AgentMemoryProposalDecision
 		if err := decodeAgentJSON(c, &req, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.DecideUserAgentMemoryProposal(user.ID, c.Param("proposalId"), req)
@@ -64,7 +63,7 @@ func registerAgentMemoryProposalRoutes(r *gin.RouterGroup, svc *service.Service)
 		}
 		var req service.AgentMemoryRevisionRestore
 		if err := decodeAgentJSON(c, &req, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.RestoreUserAgentMemoryRevision(user.ID, c.Param("revisionId"), req)

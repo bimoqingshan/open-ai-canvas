@@ -44,7 +44,7 @@ func RegisterStorageGrantRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.AdminStorageGrantRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		grant, err := svc.AdminGrantUserStorage(user, c.Param("id"), req)
@@ -63,7 +63,7 @@ func RegisterStorageGrantRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.RevokeStorageGrantRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		grant, err := svc.AdminRevokeUserStorageGrant(user, c.Param("id"), req)

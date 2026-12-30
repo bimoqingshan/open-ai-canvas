@@ -62,7 +62,7 @@ func RegisterFeishuFeedbackRoutes(api *gin.RouterGroup, svc *service.Service) {
 		}
 		var input service.FeishuFeedbackSettingsInput
 		if err := decodeAgentJSON(c, &input, 32<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		view, err := svc.SaveFeishuFeedbackSettings(actor, input)

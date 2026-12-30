@@ -27,7 +27,7 @@ func RegisterJimengRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.JimengImportRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ImportJimeng(user.ID, c.Param("id"), strings.TrimSpace(req.ProjectID))
@@ -55,7 +55,7 @@ func RegisterJimengRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.JimengMediaRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.StoreJimengImportMedia(c.Request.Context(), user.ID, c.Param("id"), service.JimengMediaRequest{

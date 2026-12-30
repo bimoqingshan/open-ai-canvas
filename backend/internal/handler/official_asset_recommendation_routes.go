@@ -59,7 +59,7 @@ func resubmitOfficialAssetRecommendationHandler(svc *service.Service) gin.Handle
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req resubmitOfficialAssetRecommendationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.ResubmitOfficialAssetRecommendation(user, c.Param("id"), req.Note, req.ConsentVersion)
@@ -97,7 +97,7 @@ func createOfficialAssetRecommendationHandler(svc *service.Service) gin.HandlerF
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req createOfficialAssetRecommendationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.CreateOfficialAssetRecommendation(user, req.AssetID, req.Note, req.ConsentVersion)
@@ -139,7 +139,7 @@ func reviewOfficialAssetRecommendationHandler(svc *service.Service) gin.HandlerF
 		}
 		var req reviewOfficialAssetRecommendationRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		metadata := &service.OfficialAssetRecommendationReviewMetadata{Title: req.Title, Description: req.Description, Category: req.Category, Tags: req.Tags, SourceName: req.SourceName, SourceURL: req.SourceURL, LicenseNote: req.LicenseNote, UsageNote: req.UsageNote}

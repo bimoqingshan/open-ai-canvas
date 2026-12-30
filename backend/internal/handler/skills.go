@@ -184,7 +184,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.SkillRecommendationInstallRequest
 		if err := decodeAgentJSON(c, &req, 8<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.InstallSkillRecommendations(user.ID, c.Param("industryId"), req)
@@ -428,7 +428,7 @@ func RegisterSkillRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Mode string `json:"mode"`
 		}
 		if err := decodeAgentJSON(c, &req, 4<<10); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		skill, err := svc.SetSkillAgentMode(user.ID, c.Param("id"), req.Mode)

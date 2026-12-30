@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
@@ -42,7 +40,7 @@ func registerChannelWebsiteRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.ChannelWebsiteRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		site, err := svc.SaveAdminChannelWebsite(user, c.Param("id"), req)

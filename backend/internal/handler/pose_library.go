@@ -52,7 +52,7 @@ func RegisterPoseLibraryRoutes(r *gin.RouterGroup, svc *service.Service) {
 			IDs []string `json:"ids"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		items, err := svc.UsePoseLibraryItems(user, req.IDs)
@@ -118,7 +118,7 @@ func RegisterPoseLibraryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.PoseLibrarySyncRequest
 		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.SyncPoseLibraryImages(c.Request.Context(), user, req)
@@ -158,7 +158,7 @@ func RegisterPoseLibraryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.PoseLibraryUpdateItemRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		item, err := svc.UpdatePoseLibraryItem(user, c.Param("id"), req)
@@ -188,7 +188,7 @@ func RegisterPoseLibraryRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		var req service.PoseLibraryBulkRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.BulkPoseLibraryItems(user, req)

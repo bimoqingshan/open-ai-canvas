@@ -2,7 +2,6 @@ package handler
 
 import (
 	"fmt"
-	"net/http"
 	"sync"
 	"time"
 
@@ -88,7 +87,7 @@ func RegisterMCPRoutes(api *gin.RouterGroup, svc *service.Service) {
 			}
 			var input service.MCPConnectionInput
 			if err := decodeAgentJSON(c, &input, 128<<10); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 			view, err := svc.SaveMCPConnection(actor, c.Param("id"), admin, input)
@@ -139,7 +138,7 @@ func RegisterMCPRoutes(api *gin.RouterGroup, svc *service.Service) {
 			}
 			var input service.MCPTemplateInput
 			if err := decodeAgentJSON(c, &input, 64<<10); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 			view, err := svc.SaveMCPTemplate(actor, c.Param("id"), input)

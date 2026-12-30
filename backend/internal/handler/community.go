@@ -160,7 +160,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req service.CommunityWorkSubmission
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		work, err := svc.SubmitCommunityWorkContext(c.Request.Context(), user, req)
@@ -199,7 +199,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.CommunityWorkReviewRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		work, err := svc.ReviewCommunityWork(user, c.Param("id"), req)
@@ -233,7 +233,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req service.CommunityCategoryRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		category, err := svc.SaveCommunityCategory(user, req)
@@ -253,7 +253,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req service.CommunityWorkCategoryRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.AssignCommunityWorksCategory(user, req); err != nil {
@@ -272,7 +272,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 		var req service.CommunityWorkReorderRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		moved, err := svc.MoveCommunityWork(user, req)
@@ -306,7 +306,7 @@ func RegisterCommunityRoutes(r *gin.RouterGroup, svc *service.Service) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		var req service.CreatorChallengeRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		challenge, err := svc.SaveCreatorChallenge(user, req)
@@ -377,7 +377,7 @@ func registerCommunityActivityRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Token string `json:"token" binding:"required,max=256"`
 		}
 		if err := c.ShouldBindJSON(&request); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.RecordCommunityProcessView(user, c.Param("id"), request.Token); err != nil {

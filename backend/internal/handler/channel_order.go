@@ -20,7 +20,7 @@ func registerChannelOrderRoutes(r *gin.RouterGroup, svc *service.Service) {
 			Expected map[string]int `json:"expected"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		if err := svc.SaveDisplayGroupModelOrder(user, req.Group, req.IDs, req.Expected); err != nil {
@@ -52,7 +52,7 @@ func registerChannelOrderRoutes(r *gin.RouterGroup, svc *service.Service) {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 			var req service.ChannelOrderRequest
 			if err := c.ShouldBindJSON(&req); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 			if err := svc.SaveAdminChannelOrder(user, c.Param("id"), req); err != nil {

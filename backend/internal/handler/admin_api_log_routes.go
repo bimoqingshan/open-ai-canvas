@@ -98,7 +98,7 @@ func registerAdminAPILogRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		if c.Request.ContentLength != 0 {
 			if err := c.ShouldBindJSON(&req); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 		}
@@ -120,7 +120,7 @@ func registerAdminAPILogRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ProviderRequestID string `json:"providerRequestId"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.AdminRecoverVideoByURL(c.Request.Context(), user, c.Param("id"), req.URL, req.ProviderRequestID)
@@ -142,7 +142,7 @@ func registerAdminAPILogRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		if c.Request.ContentLength != 0 {
 			if err := c.ShouldBindJSON(&req); err != nil {
-				fail(c, http.StatusBadRequest, err)
+				failBind(c, err)
 				return
 			}
 		}
@@ -163,7 +163,7 @@ func registerAdminAPILogRoutes(r *gin.RouterGroup, svc *service.Service) {
 			IDs []string `json:"ids"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+			failBind(c, err)
 			return
 		}
 		result, err := svc.AdminBatchQueryFailedVideoTasks(c.Request.Context(), user, req.IDs)
