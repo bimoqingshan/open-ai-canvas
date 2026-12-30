@@ -12,3 +12,39 @@
     font-weight: 500;
     letter-spacing: var(--ls-caps, 0.04em);
 }
+
+/* 独立设置页和账户弹窗共用这两个面板，侧栏占用的宽度不同。 */
+.diagnostics-page,
+.settings-prompt-pane {
+    container: settings-content / inline-size;
+}
+
+.settings-diagnostic-summary,
+.settings-diagnostic-range,
+.settings-prompt-columns {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-diagnostic-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
+}
+
+@container settings-content (min-width: 660px) {
+    .settings-diagnostic-summary {
+        grid-template-columns: minmax(0, 1fr) minmax(240px, 0.72fr);
+        align-items: end;
+        gap: var(--space-10);
+    }
+
+    .settings-diagnostic-range {
+        grid-template-columns: minmax(0, 230px) minmax(0, 1fr);
+        align-items: end;
+    }
+}
+
+@container settings-content (min-width: 800px) {
+    .settings-prompt-columns {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+        gap: var(--space-6);
+    }
+}
