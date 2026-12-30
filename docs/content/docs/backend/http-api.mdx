@@ -754,6 +754,8 @@ Agent 流式工具调用失败时，任务的 `diagnostic.agentToolStream` 可�
 
 ## 资源访问与 OSS/CDN 分发
 
+`GET /api/resources/:id`、`GET /api/assets/:id` 和 `GET /api/canvas-projects/:id` 在记录不存在或不属于当前空间时返回 404。数据库读取异常、已绑定的存储对象记录缺失或已保存的画布正文损坏时返回 500，响应不含底层错误详情。客户端仅对资源详情的 404 缓存缺失状态。画布元数据的 ETag 命中时仍返回 304，跳过正文读取。
+
 普通上传、分片合并及 URL 导入按内容签名识别 MIME，不以客户端声明或文件扩展名决定媒体类型；无法识别的内容仍可作为附件上传。上传标识对应的 ready/failed 重试均先读取内容，并核对检测后的 MIME、资源类型与大小；不一致返回 409，不覆盖原对象。这是内容判型与元数据一致性校验，不是完整格式解码或内容摘要去重。
 
 非媒体文件（包括可执行脚本的 SVG）通过平台本地读取或代理交付，强制 `Content-Disposition: attachment` 与 `Content-Security-Policy: sandbox; default-src 'none'`，不向浏览器或访问描述返回其 OSS/CDN 直链。普通图片、音频及视频保持原有媒体分发规则。历史资源不在本次变更中批量重新判型。

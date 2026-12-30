@@ -59,18 +59,20 @@ Selected post-change upstream references for this integration
   Wallet storage usage and task model names 0827434d8, 1b98973f0
   Agent panel movement and tablet focus     fe50c0aa2, 78995a43e
   Group selection and list navigation       8f671ea2c, 588c4d3c7, 9db1d6e65
+  Drama source import and keyboard selection cef5600a0, 9db1d6e65
+  Plugin, Eagle and wallet accessibility     b20123dfe, 0827434d8
 
 Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
 51e5f98ea (dependency ordering for fan and ring layouts),
-934669839 (provider error handling, payments, plugin retries, video playback,
+934669839 (resource lookup, provider error handling, payments, plugin retries, video playback,
 task admission and results, Ark asset response fields, generation modes,
 drama, Agent root recovery, compaction, interjections and previs
 node binding), 759b4e197 (project activity checks, drama revisions and workbench
 updates), b444217fb (canvas, asset sync retries, skill market loading, model
 channels, Agent queues, drama import and e-commerce drafts), ed03e63da
-(JSON binding errors and Agent lesson list limits), cf59e0225 (provider
+(read errors, JSON binding errors and Agent lesson list limits), cf59e0225 (provider
 adapters), 3dcf8e6c5, 5c0ad65d8 and 0cad55158 (storage checks),
-d173f8cfd (Agent panel keyboard resizing), 3c7e3fa78 (price tier
+d173f8cfd (Agent panel keyboard resizing), 3c7e3fa78 (asset and canvas reads, price tier
 and SQLite to PostgreSQL migrations), 81b86bce5, 3c7e3fa78, 3bea4f7c4,
 d07bf9889 and b8ab98843 (canvas), 7ab0e098c (media), 205e4e9a5 (referral codes),
 047b73c2c (drama), 752ce97a5 (e-commerce preview) and 32d9ce31a (New API video).

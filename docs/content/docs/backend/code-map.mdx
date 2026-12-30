@@ -5,6 +5,12 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 资源读取、短剧导入与读屏操作
+
+- `backend/internal/app/resource.go` 和 `backend/internal/canvas/user_data.go` 区分记录缺失与读取失败。`backend/internal/handler/user_data.go` 负责返回错误响应并处理画布 ETag。
+- `web/src/pages/projects/create.tsx` 管理文件选择、拖放及换回粘贴稿。`drama-shared.tsx` 的 `navigateDramaRadios` 供素材类型和作品列表状态筛选复用。
+- 插件筛选和 Eagle 文件夹的读屏状态位于 `web/src/pages/plugins/index.tsx` 和 `eagle.tsx`。积分中心页签与内容面板在 `web/src/components/layout/workspace-wallet-modal.tsx` 关联。
+
 ## 素材同步与接口参数校验
 
 - `web/src/services/user-data-sync.ts` 在一次保存结束时检查首错和同批素材的失败记录，统一决定是否退避重试。
