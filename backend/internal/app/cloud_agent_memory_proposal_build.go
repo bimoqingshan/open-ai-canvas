@@ -4,9 +4,40 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"yingce/backend/internal/model"
 )
+
+// 旧版经验保留多行排版。先检查原始控制字符，仅在匹配记忆文档的拦截规则时规范空白。
+func agentMemoryProposalFieldsSafe(req AgentMemoryRequest) bool {
+	safe := func(text string) bool {
+		if !utf8.ValidString(text) {
+			return false
+		}
+		for _, r := range text {
+			if agentMemoryInvisibleRune(r) && r != '\n' && r != '\r' && r != '\t' {
+				return false
+			}
+		}
+		text = agentMemoryNormalizeText(text)
+		for _, entry := range agentMemoryBlockedPatterns {
+			if entry.pattern.MatchString(text) {
+				return false
+			}
+		}
+		return true
+	}
+	if !safe(req.Topic) || !safe(req.Situation) || !safe(req.Lesson) {
+		return false
+	}
+	for _, step := range req.Steps {
+		if !safe(step.Tool) || !safe(step.Action) || !safe(step.Note) {
+			return false
+		}
+	}
+	return true
+}
 
 // Turn model output into a frozen proposal, restricted to the exact input batch.
 // Ownership and content versions are checked again inside the approval transaction.
@@ -33,7 +64,7 @@ func (s *Service) buildAgentMemoryProposalChanges(userID string, input []model.A
 			sources = append(sources, current)
 		}
 		next, err := s.buildUserAgentMemory(userID, req, model.AgentLessonStatusApproved)
-		if err != nil {
+		if err != nil || !agentMemoryProposalFieldsSafe(req) {
 			return false
 		}
 		after := sources[0]
