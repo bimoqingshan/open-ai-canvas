@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { App, Button, Modal } from "antd";
 import { onlineManager, skipToken, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AudioLines, FileText, Images, Plus, RefreshCw } from "lucide-react";
+import { AudioLines, FileText, Images, Plus, RefreshCw, RotateCcw } from "lucide-react";
 import { CachedResourceImage } from "@/components/cached-resource-image";
-import { WorkspaceState } from "@/components/layout/workspace-state";
-import { ASSET_CATEGORY_LABELS, defaultAssetCategoryForKind, type AssetCategory } from "@/lib/asset-category";
+import { WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
+import { ARK_ASSET_CATEGORY, ASSET_CATEGORIES, ASSET_CATEGORY_LABELS, defaultAssetCategoryForKind, type AssetCategory } from "@/lib/asset-category";
 import { assertCurrentUserSession, captureUserSession, isUserSessionInvalidated } from "@/lib/user-scope";
 import { workspaceTeamId } from "@/lib/workspace-routes";
 import { ApiError } from "@/services/api/request";
@@ -24,7 +24,7 @@ import { Select } from "@/components/ui/base/select";
 import { CanvasWorkspacePersonalAssetPreview, personalAssetIcon } from "./canvas-workspace-personal-asset-preview";
 import { CanvasWorkspaceVideoThumbnail } from "./canvas-workspace-video-thumbnail";
 
-const categories: AssetCategory[] = ["material", "character", "environment", "prop", "other"];
+const categories: AssetCategory[] = ["material", ...ASSET_CATEGORIES.filter((id) => id !== "material" && (id !== ARK_ASSET_CATEGORY || !workspaceTeamId))];
 
 function OfficialAssetPreview({ asset, scope, onClose }: { asset: OfficialAsset; scope: string; onClose: () => void }) {
     const reference = useQuery({
@@ -126,6 +126,8 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
     const [kind, setKind] = useState<"all" | Exclude<AssetKind, "model">>("all");
     const [input, setInput] = useState("");
     const [search, setSearch] = useState("");
+    const [composing, setComposing] = useState(false);
+    const searchRef = useRef<HTMLInputElement>(null);
     const [previewId, setPreviewId] = useState<string | null>(null);
     const [inserting, setInserting] = useState<string | null>(null);
     const personal = source === "personal";
@@ -134,9 +136,10 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
     const blockedKey = ["canvas-workspace-assets-blocked", scope];
     const { data: blocked } = useQuery<boolean>({ queryKey: blockedKey, queryFn: skipToken, gcTime: Infinity });
     useEffect(() => {
+        if (composing || input.trim() === search) return;
         const timer = window.setTimeout(() => setSearch(input.trim()), 250);
         return () => window.clearTimeout(timer);
-    }, [input]);
+    }, [input, search, composing]);
     const query = useInfiniteQuery({
         queryKey: ["canvas-workspace-assets", scope, category, kind, search],
         initialPageParam: 1,
@@ -230,6 +233,14 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
         }
     };
     const displayedTotal = denied || disconnected ? activeItems.length : (active.data?.pages[0]?.total ?? 0);
+    const filtered = Boolean(search) || kind !== "all";
+    const canReset = filtered || Boolean(input);
+    const clearFilters = () => {
+        setInput("");
+        setSearch("");
+        setKind("all");
+        searchRef.current?.focus({ preventScroll: true });
+    };
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
@@ -241,27 +252,51 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
                 <button type="button" className={source === "personal" ? "active" : ""} aria-selected={source === "personal"} role="tab" onClick={() => setSource("personal")}>
                     个人资产
                 </button>
-                <button
-                    type="button"
-                    className={source === "official" ? "active" : ""}
-                    aria-selected={source === "official"}
-                    role="tab"
-                    onClick={() => {
-                        if (kind === "text") setKind("all");
-                        setSource("official");
-                    }}
-                >
-                    官方素材
-                </button>
+                {category !== ARK_ASSET_CATEGORY ? (
+                    <button
+                        type="button"
+                        className={source === "official" ? "active" : ""}
+                        aria-selected={source === "official"}
+                        role="tab"
+                        onClick={() => {
+                            if (kind === "text") setKind("all");
+                            setSource("official");
+                        }}
+                    >
+                        官方素材
+                    </button>
+                ) : null}
             </div>
-            <div className="sidebar-subtabs border-b border-border p-2">
+            <div className="sidebar-subtabs shrink-0 border-b border-border p-2" role="group" aria-label={t("library.assets.page.filters")}>
                 {categories.map((id) => (
-                    <button key={id} type="button" className={category === id ? "active" : ""} aria-pressed={category === id} onClick={() => setCategory(id)}>
+                    <button
+                        key={id}
+                        type="button"
+                        className={category === id ? "active whitespace-nowrap" : "whitespace-nowrap"}
+                        aria-pressed={category === id}
+                        onClick={() => {
+                            setCategory(id);
+                            if (id === ARK_ASSET_CATEGORY) setSource("personal");
+                        }}
+                    >
                         {ASSET_CATEGORY_LABELS[id]}
                     </button>
                 ))}
             </div>
-            <div className="space-y-2 border-b border-border p-3">
+            <div
+                className="space-y-2 border-b border-border p-3"
+                onKeyDown={(event) => {
+                    if (event.key !== "Escape" || event.defaultPrevented) return;
+                    if (composing || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat || (event.target as HTMLElement).getAttribute("aria-expanded") === "true") {
+                        event.stopPropagation();
+                        return;
+                    }
+                    if (!canReset) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clearFilters();
+                }}
+            >
                 <div className="flex items-center justify-between gap-2">
                     <Select
                         ariaLabel="素材类型"
@@ -276,9 +311,21 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
                             ...(personal ? [{ value: "text", label: "文本" }] : []),
                         ]}
                     />
-                    <Button type="text" aria-label="刷新资产" loading={active.isFetching} icon={<RefreshCw className="size-4" />} onClick={() => void active.refetch()} />
+                    <div className="flex shrink-0 items-center">
+                        {canReset ? <Button type="text" aria-label={t("account.layout.state.clearFilters")} title={t("account.layout.state.clearFilters")} icon={<RotateCcw className="size-4" />} onClick={clearFilters} /> : null}
+                        <Button type="text" aria-label="刷新资产" loading={active.isFetching} icon={<RefreshCw className="size-4" />} onClick={() => void active.refetch()} />
+                    </div>
                 </div>
-                <input className="w-full rounded-md border border-border bg-transparent px-2 py-2 text-sm" aria-label="搜索资产名称或标签" placeholder="搜索名称/标签" value={input} onChange={(event) => setInput(event.target.value)} />
+                <input
+                    ref={searchRef}
+                    className="w-full rounded-md border border-border bg-transparent px-2 py-2 text-sm"
+                    aria-label="搜索资产名称或标签"
+                    placeholder="搜索名称/标签"
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    onCompositionStart={() => setComposing(true)}
+                    onCompositionEnd={() => setComposing(false)}
+                />
             </div>
             <div ref={listScrollRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
                 {denied || disconnected || active.isError ? (
@@ -381,7 +428,15 @@ function AssetGallery({ onInsert, onManage, onProjectAssets, scope, userId }: Pa
                         })}
                     </div>
                 ) : null}
-                {!denied && !disconnected && active.isSuccess && !activeItems.length ? <WorkspaceState icon="canvas" compact title="没有匹配的资产" description="换个分类或搜索条件试试。" /> : null}
+                {!denied && !disconnected && active.isSuccess && !activeItems.length ? (
+                    filtered ? (
+                        <div className="wrap-anywhere">
+                            <WorkspaceNoResultsState icon="canvas" compact query={search} onClear={clearFilters} />
+                        </div>
+                    ) : (
+                        <WorkspaceState icon="canvas" compact title={t("library.picker.emptyTitle")} description={t("library.picker.emptyDescription")} />
+                    )
+                ) : null}
                 {!denied && !disconnected && active.hasNextPage ? (
                     <Button block loading={active.isFetchingNextPage} onClick={() => void active.fetchNextPage()}>
                         加载更多

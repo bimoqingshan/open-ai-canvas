@@ -60,6 +60,7 @@ const stamp = "2026-01-01T00:00:00.000Z";
 const base = { coverUrl: "", tags: ["剧本"], createdAt: stamp, updatedAt: stamp };
 const cached: Asset = { ...base, id: "cached", kind: "text", category: "material", title: "缓存台词", data: { content: "缓存内容" } };
 const character: Asset = { ...base, id: "actor", kind: "entity", category: "character", title: "阿岚", data: { definition: {} } };
+const certified: Asset = { ...base, id: "portrait", kind: "image", category: "ark", title: "认证形象", data: { dataUrl: "data:image/png;base64,iVBORw0KGgo=", width: 100, height: 100, bytes: 8, mimeType: "image/png" } };
 const official = { id: "voice", title: "旁白", mediaType: "audio" as const, category: "material" as const, durationMs: 4600, size: 4096, tags: [], coverStorageKey: "resource:cover" };
 const inserted: InsertAssetPayload[] = [];
 const onInsert = async (payloads: InsertAssetPayload[]) => {
@@ -77,7 +78,7 @@ function switchUser(id: string, assets: Asset[]) {
 }
 
 beforeEach(() => {
-    switchUser("first", [cached, { ...cached, id: "archive", title: "已归档", status: "archived" }, character]);
+    switchUser("first", [cached, { ...cached, id: "archive", title: "已归档", status: "archived" }, character, certified]);
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -98,7 +99,7 @@ afterAll(async () => {
     await dom.happyDOM.abort();
 });
 
-async function renderPanel(nodes?: CanvasNodeData[]) {
+async function renderPanel(nodes?: CanvasNodeData[], onClose = noop) {
     await act(async () =>
         root.render(
             <MemoryRouter>
@@ -113,7 +114,7 @@ async function renderPanel(nodes?: CanvasNodeData[]) {
                                 selectedNodeIds={new Set()}
                                 open
                                 onOpen={noop}
-                                onClose={noop}
+                                onClose={onClose}
                                 onInsertAssets={onInsert}
                                 onFocus={noop}
                                 onAssets={noop}
@@ -150,6 +151,12 @@ async function select(label: string, title: string) {
     await act(async () => option!.click());
     await settle();
 }
+async function enterSearch(input: HTMLInputElement, text: string) {
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+}
 
 test("离线浏览只使用已恢复的个人空间缓存，切号清空旧列表", async () => {
     onlineManager.setOnline(false);
@@ -157,12 +164,23 @@ test("离线浏览只使用已恢复的个人空间缓存，切号清空旧列�
     if (team) {
         expect(host.textContent).toContain("连接中断，请联网后重试");
         expect(host.textContent).not.toContain(cached.title);
+        expect(host.textContent).not.toContain("方舟认证");
         return;
     }
     expect(host.textContent).toContain("本账号缓存");
     expect(host.textContent).toContain(cached.title);
     expect(host.textContent).not.toContain("已归档");
     expect(host.textContent).not.toContain(character.title);
+    expect(host.textContent).not.toContain(certified.title);
+    await click("方舟认证");
+    expect(host.textContent).toContain(certified.title);
+    expect(host.textContent).not.toContain(cached.title);
+    await select("素材类型", "音频");
+    expect(host.textContent).not.toContain(certified.title);
+    expect(host.querySelector('[data-kind="no-results"]')).toBeNull();
+    await click("清除筛选");
+    expect(host.textContent).toContain(certified.title);
+    await click("素材");
     await click("预览素材：缓存台词");
     expect(document.body.textContent).toContain("缓存内容");
     await act(async () => switchUser("second", [{ ...cached, id: "other", title: "另一段台词" }]));
@@ -174,6 +192,86 @@ test("离线浏览只使用已恢复的个人空间缓存，切号清空旧列�
 });
 
 if (!team) {
+    test("从官方素材切到方舟认证只请求个人素材，可直接插入且切回普通分类恢复来源选项", async () => {
+        const requests: string[] = [];
+        apiClient.defaults.adapter = async (config) => {
+            requests.push(`${config.url}:${config.params.category}`);
+            const assets = config.params.category === "ark" ? [certified] : [];
+            return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { items: [], assets, total: assets.length }, msg: "ok" } };
+        };
+        await renderPanel();
+        await click("官方素材");
+        await click("方舟认证");
+        expect(host.querySelector('[aria-label="资产来源"] [aria-selected="true"]')?.textContent).toBe("个人资产");
+        expect(host.textContent).not.toContain("官方素材");
+        await click("插入画布：认证形象");
+        expect(requests.filter((request) => request.endsWith(":ark"))).toEqual(["/assets:ark"]);
+        expect(inserted).toHaveLength(1);
+        expect(inserted[0]).toMatchObject({ kind: "image", assetId: certified.id, title: certified.title, dataUrl: certified.data.dataUrl });
+        await click("道具");
+        await settle(() => Boolean(host.querySelector('[data-kind="first-use"]')));
+        expect(host.textContent).toContain("官方素材");
+        expect(host.textContent).toContain("这个分类还没有素材");
+        expect(host.querySelector('[data-kind="no-results"]')).toBeNull();
+    });
+
+    test("筛空状态可同时清除关键词和类型，保留当前来源和分类并回到搜索框", async () => {
+        const requests: { category: string; q?: string; mediaType?: string }[] = [];
+        apiClient.defaults.adapter = async (config) => {
+            if (config.url === "/official-assets") requests.push(config.params);
+            const items = config.params.q ? [] : [official];
+            return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { items, assets: [], total: items.length }, msg: "ok" } };
+        };
+        await renderPanel();
+        await click("道具");
+        await click("官方素材");
+        await select("素材类型", "音频");
+        const input = host.querySelector<HTMLInputElement>('input[aria-label="搜索资产名称或标签"]')!;
+        await enterSearch(input, "  雨声  ");
+        await settle(() => Boolean(host.querySelector('[data-kind="no-results"]')?.textContent?.includes("雨声")));
+        expect(requests.at(-1)).toMatchObject({ category: "prop", q: "雨声", mediaType: "audio" });
+        const count = requests.length;
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="no-results"] button')!.click());
+        await settle(() => requests.length > count && Boolean(host.textContent?.includes(official.title)));
+        expect(requests).toHaveLength(count + 1);
+        expect(requests.at(-1)?.category).toBe("prop");
+        expect(requests.at(-1)?.q).toBeUndefined();
+        expect(requests.at(-1)?.mediaType).toBeUndefined();
+        expect(input.value).toBe("");
+        expect(document.activeElement).toBe(input);
+    });
+
+    test("输入法取消不关闭资产栏，Esc 先清除未提交的关键词和类型，再关闭侧栏", async () => {
+        let closed = 0;
+        apiClient.defaults.adapter = async (config) => {
+            const assets = config.params.kind ? [] : [cached];
+            return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { assets, total: assets.length }, msg: "ok" } };
+        };
+        await renderPanel(undefined, () => {
+            closed++;
+        });
+        await select("素材类型", "图片");
+        await settle(() => Boolean(host.querySelector('[data-kind="no-results"]')));
+        const input = host.querySelector<HTMLInputElement>('input[aria-label="搜索资产名称或标签"]')!;
+        const escape = async (isComposing = false) => {
+            const event = new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing });
+            await act(async () => {
+                input.dispatchEvent(event as unknown as KeyboardEvent);
+            });
+            return event.defaultPrevented;
+        };
+        await enterSearch(input, "yu");
+        expect(await escape(true)).toBe(false);
+        expect(input.value).toBe("yu");
+        expect(closed).toBe(0);
+        expect(await escape()).toBe(true);
+        await settle(() => Boolean(host.textContent?.includes(cached.title)));
+        expect(input.value).toBe("");
+        expect(closed).toBe(0);
+        await escape();
+        expect(closed).toBe(1);
+    });
+
     test("工作台不请求不能直引的官方素材，画布仍可直接引用", async () => {
         const { WorkbenchAssetPicker } = await import("@/pages/workbench/workbench-asset-picker");
         const { AssetPickerModal } = await import("@/components/canvas/asset-picker-modal");
@@ -334,6 +432,10 @@ if (!team) {
         await click("角色");
         expect(host.textContent).not.toContain(character.title);
         expect(host.textContent).toContain("暂无权限");
+        await click("方舟认证");
+        expect(host.textContent).not.toContain(certified.title);
+        expect(host.textContent).toContain("暂无权限");
+        await click("素材");
         denied = false;
         await act(async () => onlineManager.setOnline(true));
         await click("刷新资产");
