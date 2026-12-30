@@ -50,6 +50,12 @@ export function isCanvasControlTarget(target: Element | null) {
     return Boolean(target?.closest(INTERACTIVE_TARGET_SELECTOR));
 }
 
+export function isCanvasNodeBodyTarget(target: EventTarget, shell: Element) {
+    if (!(target instanceof Element) || !shell.contains(target)) return false;
+    const control = target.closest(`${INTERACTIVE_TARGET_SELECTOR},label,[data-canvas-node-toolbar]`);
+    return !control || !shell.contains(control);
+}
+
 export function belongsToCanvas(target: Element | null, viewport: HTMLElement | null) {
     if (!viewport?.isConnected) return false;
     const doc = viewport.ownerDocument;

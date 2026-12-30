@@ -91,6 +91,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
     });
     const suppressNextContextMenuRef = useRef(false);
     const viewportRef = useRef(viewport);
+    const gestureStartRef = useRef(viewport);
     const scaleRef = useRef(viewport.k);
     const containerRectRef = useRef<DOMRect | null>(null);
     const frameRef = useRef<number | null>(null);
@@ -109,13 +110,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
     }, []);
-    useEffect(() => {
-        window.addEventListener("blur", cancelLongPress);
-        return () => {
-            window.removeEventListener("blur", cancelLongPress);
-            cancelLongPress();
-        };
-    }, [cancelLongPress]);
+    useEffect(() => cancelLongPress, [cancelLongPress]);
 
     const cancelPending = useCallback(() => {
         idle.cancel();
@@ -140,22 +135,45 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         commitRef.current(next);
     }, [cancelPending, containerRef, interactive]);
 
-    const cancelActiveGestures = useCallback(() => {
+    const releasePointers = useCallback(() => {
         cancelLongPress();
         const container = containerRef.current;
-        for (const id of [panState.current.pointerId, ...touchPointsRef.current.keys()]) {
-            if (container?.hasPointerCapture(id)) container.releasePointerCapture(id);
-        }
+        const ids = new Set(touchPointsRef.current.keys());
+        if (panState.current.isPanning) ids.add(panState.current.pointerId);
+        // 先清除指针归属，避免主动释放带来的 lostpointercapture 再次提交。
         panState.current.isPanning = false;
         panState.current.pointerId = -1;
         panState.current.button = -1;
-        suppressNextContextMenuRef.current = false;
         pinchStateRef.current.active = false;
         touchPointsRef.current.clear();
         setIsPanning(false);
+        for (const id of ids) {
+            if (container?.hasPointerCapture(id)) container.releasePointerCapture(id);
+        }
+    }, [cancelLongPress, containerRef]);
+
+    const cancelPointerGesture = useCallback(() => {
+        const restore = pinchStateRef.current.active || (panState.current.isPanning && panState.current.hasMoved);
+        releasePointers();
+        interactingRef.current = false;
+        suppressNextContextMenuRef.current = false;
+        if (!restore) return;
+        cancelPending();
+        const initial = gestureStartRef.current;
+        viewportRef.current = initial;
+        scaleRef.current = initial.k;
+        setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
+        onViewportPreviewChange?.(initial);
+        applyCanvasLiveViewport(containerRef.current, initial);
+    }, [cancelPending, containerRef, onViewportPreviewChange, releasePointers]);
+
+    const cancelActiveGestures = useCallback(() => {
+        wheelIntentRef.current.reset();
+        spacePressedRef.current = false;
         setIsSpacePressed(false);
-        if (interactingRef.current) syncViewport();
-    }, [cancelLongPress, containerRef, syncViewport]);
+        if (idle.active()) syncViewport();
+        cancelPointerGesture();
+    }, [cancelPointerGesture, idle, syncViewport]);
 
     useLayoutEffect(() => {
         if (interactive) return;
@@ -237,19 +255,21 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             setIsSpacePressed(false);
         };
 
-        const handleBlur = () => {
-            wheelIntentRef.current.reset();
-            spacePressedRef.current = false;
-            cancelActiveGestures();
+        const handleVisibilityChange = () => {
+            if (document.hidden) cancelActiveGestures();
         };
 
         window.addEventListener("keydown", handleKeyDown, true);
         window.addEventListener("keyup", handleKeyUp, true);
-        window.addEventListener("blur", handleBlur);
+        window.addEventListener("blur", cancelActiveGestures);
+        window.addEventListener("pagehide", cancelActiveGestures);
+        document.addEventListener("visibilitychange", handleVisibilityChange);
         return () => {
             window.removeEventListener("keydown", handleKeyDown, true);
             window.removeEventListener("keyup", handleKeyUp, true);
-            window.removeEventListener("blur", handleBlur);
+            window.removeEventListener("blur", cancelActiveGestures);
+            window.removeEventListener("pagehide", cancelActiveGestures);
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
         };
     }, [cancelActiveGestures, containerRef, idle, interactive, syncViewport]);
 
@@ -282,6 +302,7 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             }
 
             event.preventDefault();
+            if (panState.current.isPanning || pinchStateRef.current.active) return;
             interactingRef.current = true;
             const current = viewportRef.current;
             const looksLikeMouseWheel = isDiscreteCanvasWheel(event.deltaY, event.deltaMode);
@@ -326,6 +347,12 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         const target = canvasPointerTarget(event);
         if (!target) return;
         if (idle.active()) syncViewport();
+        const pan = panState.current;
+        if (pinchStateRef.current.active || (pan.isPanning && (event.pointerType !== "touch" || !touchPointsRef.current.has(pan.pointerId)))) {
+            event.stopPropagation();
+            return;
+        }
+        if (!pan.isPanning) gestureStartRef.current = viewportRef.current;
         if (event.pointerType !== "touch") return;
         cancelLongPress();
         if (target.closest("input,textarea,select,button,a[href],[contenteditable='true']")) return;
@@ -476,15 +503,13 @@ export const CanvasViewport = React.memo(function CanvasViewport({
         };
 
         const handlePointerEnd = (event: PointerEvent) => {
+            if (event.type === "lostpointercapture" && (event.target !== containerRef.current || event.buttons !== 0)) return;
+            if (event.pointerId !== panState.current.pointerId && !touchPointsRef.current.has(event.pointerId)) return;
+            if (event.type === "pointercancel") return cancelPointerGesture();
             cancelLongPress();
             if (event.pointerType === "touch" && pinchStateRef.current.active && pinchStateRef.current.pointerIds.includes(event.pointerId)) {
-                pinchStateRef.current.active = false;
-                touchPointsRef.current.clear();
-                panState.current.isPanning = false;
-                panState.current.pointerId = -1;
-                panState.current.button = -1;
+                releasePointers();
                 syncViewport();
-                setIsPanning(false);
                 return;
             }
 
@@ -498,24 +523,23 @@ export const CanvasViewport = React.memo(function CanvasViewport({
             if (event.type === "pointerup" && button !== 2 && !hasMoved) {
                 onCanvasDeselect?.();
             }
-            panState.current.isPanning = false;
-            panState.current.pointerId = -1;
-            panState.current.button = -1;
+            releasePointers();
             // Edge 等浏览器可能先派发 contextmenu；单击不能提交视口并关闭刚打开的菜单。
             if (hasMoved || nextViewportRef.current) syncViewport();
             else interactingRef.current = false;
-            setIsPanning(false);
         };
 
         window.addEventListener("pointermove", handlePointerMove);
         window.addEventListener("pointerup", handlePointerEnd);
         window.addEventListener("pointercancel", handlePointerEnd);
+        window.addEventListener("lostpointercapture", handlePointerEnd);
         return () => {
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerEnd);
             window.removeEventListener("pointercancel", handlePointerEnd);
+            window.removeEventListener("lostpointercapture", handlePointerEnd);
         };
-    }, [interactive, containerRef, onCanvasDeselect, scheduleViewportChange, syncViewport, cancelLongPress]);
+    }, [interactive, containerRef, onCanvasDeselect, scheduleViewportChange, syncViewport, cancelLongPress, cancelPointerGesture, releasePointers]);
 
     useEffect(() => {
         const container = containerRef.current;

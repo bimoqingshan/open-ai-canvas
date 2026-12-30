@@ -9,6 +9,7 @@ import "./canvas-video-preview-play.css";
 import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCanvasNodeActions } from "./canvas-node-action-context";
 import { effectiveCanvasImageDpr } from "@/lib/canvas/canvas-device-profile";
+import { isCanvasNodeBodyTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import { CANVAS_MEDIA_THUMBNAIL_EDGE, canvasImagePreviewVariant, canvasNodeVideoPreviewReference, canvasUsesBoundedImagePreview } from "@/lib/canvas/canvas-media-preview";
 import { CANVAS_BATCH_PREVIEW_LIMIT } from "@/lib/canvas/canvas-node-lod";
 import { canvasImageObserverRootMargin } from "@/lib/canvas/canvas-render-budget";
@@ -1073,6 +1074,7 @@ export function BatchFrame({
             onDoubleClick={
                 isBatchRoot
                     ? (event) => {
+                          if (!isCanvasNodeBodyTarget(event.target, event.currentTarget)) return;
                           event.stopPropagation();
                           onToggleBatch?.();
                       }

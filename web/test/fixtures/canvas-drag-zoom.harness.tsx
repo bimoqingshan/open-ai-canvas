@@ -130,6 +130,162 @@ function flushFrames(now = performance.now()) {
     pending.forEach((callback) => callback(now));
 }
 
+test.each(["pointercancel", "blur", "pagehide", "visibilitychange"])("平移转双指捏合时隔离滚轮，%s 恢复手势前的视口且不提交", async (interruption) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const containerRef = { current: null as HTMLDivElement | null };
+    const initial = { x: 40, y: 20, k: 1.2 };
+    const commits: ViewportTransform[] = [];
+    const previews: ViewportTransform[] = [];
+    try {
+        await act(() =>
+            root.render(
+                <CanvasViewport containerRef={containerRef} viewport={initial} onViewportChange={(value) => commits.push(value)} onViewportPreviewChange={(value) => previews.push(value)}>
+                    <div />
+                </CanvasViewport>,
+            ),
+        );
+        const surface = containerRef.current!;
+        const world = surface.querySelector<HTMLElement>("[data-canvas-world-layer]")!;
+        const original = world.style.transform;
+        const first = { x: 200, y: 100 };
+        const second = { x: 300, y: 100 };
+        act(() => {
+            surface.dispatchEvent(touchPointer("pointerdown", { x: 160, y: 100 }));
+            window.dispatchEvent(touchPointer("pointermove", first));
+            surface.dispatchEvent(wheelAt(first, -120));
+            flushFrames();
+        });
+        expect(previews).toEqual([{ x: 80, y: 20, k: 1.2 }]);
+        expect(world.style.transform).not.toBe(original);
+        act(() => {
+            surface.dispatchEvent(touchPointer("pointerdown", second, 2));
+            window.dispatchEvent(touchPointer("pointermove", { x: 400, y: 100 }, 2));
+            surface.dispatchEvent(wheelAt(first, 120));
+            window.dispatchEvent(touchPointer("pointercancel", second, 3));
+        });
+        expect(previews).toHaveLength(2);
+        expect(previews.at(-1)?.k).toBeCloseTo(2.4);
+        act(() => {
+            if (interruption === "pointercancel") window.dispatchEvent(touchPointer("pointercancel", second, 2));
+            else if (interruption === "visibilitychange") {
+                const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+                Object.defineProperty(document, "hidden", { configurable: true, value: true });
+                try {
+                    document.dispatchEvent(new Event("visibilitychange"));
+                } finally {
+                    if (hidden) Object.defineProperty(document, "hidden", hidden);
+                    else Reflect.deleteProperty(document, "hidden");
+                }
+            } else window.dispatchEvent(new Event(interruption));
+            window.dispatchEvent(touchPointer("pointerup", first));
+            flushFrames();
+        });
+        expect(commits).toHaveLength(0);
+        expect(previews.at(-1)).toEqual(initial);
+        expect(world.style.transform).toBe(original);
+        expect(surface.dataset.canvasViewportInteracting).toBeUndefined();
+        expect(surface.hasPointerCapture(1) || surface.hasPointerCapture(2)).toBe(false);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
+test("平移取消后可重新拖动，丢失指针捕获只结算本视口已松手的指针一次", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const containerRef = { current: null as HTMLDivElement | null };
+    const commits: ViewportTransform[] = [];
+    try {
+        await act(() =>
+            root.render(
+                <CanvasViewport containerRef={containerRef} viewport={{ x: 10, y: 20, k: 1 }} onViewportChange={(value) => commits.push(value)}>
+                    <div />
+                </CanvasViewport>,
+            ),
+        );
+        const surface = containerRef.current!;
+        const pointer = (type: string, x: number, buttons = 0) => new dom.PointerEvent(type, { bubbles: true, button: 0, buttons, clientX: x, clientY: 50, pointerId: 5, pointerType: "mouse" });
+        act(() => {
+            surface.dispatchEvent(pointer("pointerdown", 100, 1));
+            surface.dispatchEvent(pointer("pointermove", 160, 1));
+            surface.dispatchEvent(pointer("pointercancel", 160));
+            surface.dispatchEvent(pointer("pointerdown", 200, 1));
+            surface.dispatchEvent(pointer("pointermove", 220, 1));
+            surface.dispatchEvent(pointer("lostpointercapture", 220, 1));
+            surface.firstElementChild!.dispatchEvent(pointer("lostpointercapture", 220));
+        });
+        expect(commits).toHaveLength(0);
+        act(() => {
+            surface.dispatchEvent(pointer("pointermove", 230, 1));
+            surface.dispatchEvent(pointer("lostpointercapture", 230));
+            surface.dispatchEvent(pointer("pointerup", 230));
+        });
+        expect(commits).toEqual([{ x: 40, y: 20, k: 1 }]);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
+test("双击批图操作按钮不切组、不打开图片，双击卡片主体仍可切组和预览", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const photo: CanvasNodeData = { id: "photo", type: CanvasNodeType.Image, title: "图", position: { x: 0, y: 0 }, width: 300, height: 200, metadata: { batchRootId: "batch", content: "/photo.png" } };
+    const batch: CanvasNodeData = { ...photo, id: "batch", metadata: { isBatchRoot: true, status: "error" } };
+    const opened: string[] = [];
+    const props = {
+        scale: 1,
+        isSelected: true,
+        isRelated: false,
+        isFocusRelated: false,
+        isConnectionTarget: false,
+        showImageInfo: false,
+        onMouseDown: noop,
+        onHoverStart: noop,
+        onHoverEnd: noop,
+        onConnectStart: noop,
+        onResize: noop,
+        onContentChange: noop,
+        onContextMenu: noop,
+        onRetry: noop,
+        onViewImage: (node: CanvasNodeData) => opened.push(node.id),
+        onToggleBatch: (id: string) => opened.push(id),
+    };
+    try {
+        await act(() =>
+            root.render(
+                <>
+                    <CanvasNode {...props} data={photo} />
+                    <CanvasNode {...props} data={batch} batchCount={3} />
+                </>,
+            ),
+        );
+        const doubleClick = (selector: string) => host.querySelector(selector)!.dispatchEvent(new dom.MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+        act(() => {
+            doubleClick('[aria-label="下载图片"] svg');
+            doubleClick('[aria-label="展开图片组"]');
+            doubleClick('[data-node-id="batch"] .canvas-gen-action');
+        });
+        expect(opened).toEqual([]);
+        act(() => {
+            doubleClick('[data-node-id="photo"] .canvas-node-shell');
+            doubleClick('[data-node-id="batch"] .canvas-node-shell');
+        });
+        expect(opened).toEqual(["photo", "batch"]);
+    } finally {
+        await act(() => root.unmount());
+        host.remove();
+        frames.clear();
+    }
+});
+
 test.each(["节点", "框选"])("%s拖到边缘，静止指针持续平移并在抬手时一次提交", async (kind) => {
     const source = { id: "source", title: "起点", type: CanvasNodeType.Text, position: { x: 60, y: 60 }, width: 100, height: 100 };
     const target = { ...source, id: "target", position: { x: 1010, y: 100 }, width: 50 };
@@ -1936,6 +2092,7 @@ test("媒体缩放回到完整控件时按中心距离分帧，操作中的节�
     const nodes = Array.from({ length: 16 }, (_, i) => ({
         ...moving,
         type: CanvasNodeType.Image,
+        width: 128,
         id: String(i),
         position: { x: 50 + i * 50, y: 250 },
         metadata: { content: "data:image/svg+xml,%3Csvg/%3E", ...(i === 1 ? { status: "loading" as const } : {}) },
@@ -1966,6 +2123,8 @@ test("媒体缩放回到完整控件时按中心距离分帧，操作中的节�
         await world.render(focused);
         for (let i = 0; i < nodes.length; i++) act(() => flushFrames());
         expect(full()).toHaveLength(nodes.length);
+        await world.render({ viewportScale: 0.99 });
+        expect(full()).toEqual(["1"]);
         await world.render({ viewportScale: 0.2 });
         expect(full()).toHaveLength(0);
     } finally {

@@ -38,6 +38,7 @@ import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
 import { canvasConnectionTilt } from "@/lib/canvas/canvas-connection-tilt";
+import { isCanvasNodeBodyTarget } from "@/lib/canvas/canvas-keyboard-boundary";
 import { effectiveCanvasImageDpr, isMobileCanvasEnvironment } from "@/lib/canvas/canvas-device-profile";
 import { CANVAS_SCREEN_CONTROL_SCALE, registerCanvasScreenControl } from "@/lib/canvas/canvas-live-viewport";
 import { storyboardMinNodeHeight } from "@/lib/canvas/canvas-storyboard-layout";
@@ -339,6 +340,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     onMouseDown(event, data.id);
                 }}
                 onDoubleClick={(event) => {
+                    if (!isCanvasNodeBodyTarget(event.target, event.currentTarget)) return;
                     if (isBatchRoot) {
                         event.stopPropagation();
                         onToggleBatch?.(data.id);
