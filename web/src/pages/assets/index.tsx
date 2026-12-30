@@ -1088,7 +1088,7 @@ export default function AssetsPage() {
                                 </button>
                             </div>
                         </aside>
-                        <section className="min-w-0">
+                        <section className="min-w-0" aria-busy={assetPageQuery.isFetching}>
                             {viewMode === "trash" ? (
                                 <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-600 dark:text-amber-300">
                                     <div className="flex items-center gap-2">

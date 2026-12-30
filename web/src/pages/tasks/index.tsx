@@ -642,6 +642,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         />
                         <Select
                             className="task-center-filter is-wide"
+                            ariaLabel={t("library.tasks.detail.canvas")}
                             value={projectFilter}
                             onChange={(value) => {
                                 setProjectFilter(value);
@@ -651,6 +652,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         />
                         <Select
                             className="task-center-filter"
+                            ariaLabel={t("library.tasks.detail.kind")}
                             value={kindFilter}
                             onChange={(value) => {
                                 setKindFilter(value as TaskKindFilter);
@@ -665,6 +667,7 @@ export default function TasksPage({ embedded = false }: { embedded?: boolean } =
                         />
                         <Select
                             className="task-center-filter is-wide"
+                            ariaLabel={t("library.tasks.detail.model")}
                             value={modelFilter}
                             onChange={(value) => {
                                 setModelFilter(value);
