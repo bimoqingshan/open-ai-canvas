@@ -23,6 +23,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func externalCLIProcess(t *testing.T, origin, token string) (string, func(...string) string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping live CLI execution check")
+	}
+	home := t.TempDir()
+	script := filepath.Join(home, "linghua.mjs")
+	if err := os.WriteFile(script, renderExternalCLIScript(origin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(node, append([]string{script}, args...)...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "LINGHUA_URL=", "LINGHUA_TOKEN="+token)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("cli %s failed: %v\noutput:\n%s", args[0], err, out)
+		}
+		return string(out)
+	}
+}
+
 func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()
@@ -222,28 +245,9 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	}
 
 	// 10. End-to-end Node.js CLI execution against a live HTTP test server.
-	nodeBin, lookErr := exec.LookPath("node")
-	if lookErr != nil {
-		t.Skip("node not installed; skipping live CLI execution check")
-	}
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
-
-	fakeHome := t.TempDir()
-	cliPath := filepath.Join(fakeHome, "linghua.mjs")
-	if err := os.WriteFile(cliPath, renderExternalCLIScript(srv.URL), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runCLI := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command(nodeBin, append([]string{cliPath}, args...)...)
-		cmd.Env = append(os.Environ(), "HOME="+fakeHome, "LINGHUA_URL=", "LINGHUA_TOKEN=")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("cli %v failed: %v\noutput:\n%s", args, err, string(out))
-		}
-		return string(out)
-	}
+	fakeHome, runCLI := externalCLIProcess(t, srv.URL, "")
 
 	loginOut := runCLI("auth", "login", "--url", srv.URL, "--token", fullToken, "--json")
 	var loginJSON map[string]any
@@ -280,6 +284,47 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 	skillBytes, err := os.ReadFile(installedSkillPath)
 	if err != nil || !strings.Contains(string(skillBytes), "name: linghua-tv") {
 		t.Fatalf("installed SKILL.md invalid: err=%v content=%q", err, string(skillBytes))
+	}
+	checkSkill := func(want string, flags ...string) {
+		t.Helper()
+		out := runCLI(append([]string{"skill", "status", "--target", "agents", "--json"}, flags...)...)
+		var report struct {
+			SiteVersion string `json:"siteVersion"`
+			Targets     []struct {
+				Target string `json:"target"`
+				Status string `json:"status"`
+			} `json:"targets"`
+		}
+		if err := json.Unmarshal([]byte(out), &report); err != nil || len(report.Targets) != 1 || report.Targets[0].Target != "agents" || report.Targets[0].Status != want {
+			t.Fatalf("skill status: want %s, got %s (err=%v)", want, out, err)
+		}
+		if (report.SiteVersion == "") != (want == "unchecked") {
+			t.Fatalf("unexpected site version: %s", out)
+		}
+	}
+	checkSkill("current")
+	checkSkill("unchecked", "--offline", "--url", "http://127.0.0.1:1")
+	for status, content := range map[string]string{
+		"unversioned": "---\nname: linghua-tv\n---\n",
+		"outdated":    "---\nmetadata:\n  version: \"0.1.0\"\n---\n",
+		"newer":       "---\nmetadata:\n  version: \"100.0.0\"\n---\n",
+		"modified":    string(skillBytes) + "\nLocal edit\n",
+	} {
+		if err := os.WriteFile(installedSkillPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkSkill(status)
+		if got, err := os.ReadFile(installedSkillPath); err != nil || string(got) != content {
+			t.Fatalf("status modified the local skill: %v", err)
+		}
+	}
+	if err := os.Remove(installedSkillPath); err != nil {
+		t.Fatal(err)
+	}
+	checkSkill("missing")
+	runCLI("skill", "install-self", "--target", "all", "--json")
+	if out := runCLI("skill", "status", "--json"); strings.Count(out, `"status": "current"`) != 4 {
+		t.Fatalf("all should cover four installation targets: %s", out)
 	}
 
 	// 11. Canvas create / add-node / edit-node / connect / delete-node via real Node.js CLI.
@@ -432,8 +477,8 @@ func TestExternalCLITokensAuthScopesAndDownloads(t *testing.T) {
 		t.Fatalf("mcp tools/list failed: %d %s", listRec.Code, listRec.Body.String())
 	}
 	mcpTools := listRes["result"].(map[string]any)["tools"].([]any)
-	if len(mcpTools) != 29 {
-		t.Fatalf("expected 29 MCP tools for all-scopes token, got %d", len(mcpTools))
+	if len(mcpTools) != 30 {
+		t.Fatalf("expected 30 MCP tools for all-scopes token, got %d", len(mcpTools))
 	}
 
 	// tools/list filters out unauthorized tools for narrower token (fullToken has no drama scope!)
@@ -669,6 +714,62 @@ func TestExternalCLIAndMCPModelPricing(t *testing.T) {
 		t.Fatalf("parse linghua://models resource json failed: %v", err)
 	}
 	assertPricingPayload("MCP linghua://models", resourcePayload)
+
+	t.Run("search and detail", func(t *testing.T) {
+		assertDetail := func(data map[string]any) {
+			t.Helper()
+			item := data["model"].(map[string]any)
+			if item["id"] != "cm-img-1" || item["channelId"] != "ch-1" || item["modelKey"] != "seedream-4" || item["capabilityConfig"] == nil || item["priceLabel"] != "0.2-0.5 积分/次" || len(item["priceTiers"].([]any)) != 2 {
+				t.Fatalf("model detail lost catalog information: %#v", item)
+			}
+		}
+		for _, route := range []string{"cm-img-1?channelId=wrong", "seedream-4", "cm-img"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/models/"+route, nil)
+			req.Header.Set("Authorization", "Bearer "+plainToken)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("unexpected model match for %s: HTTP %d", route, rec.Code)
+			}
+		}
+		mcp := func(name, arguments string) map[string]any {
+			t.Helper()
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, arguments)
+			req := httptest.NewRequest(http.MethodPost, "/api/linghua/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+plainToken)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var response map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("MCP %s failed: %v, HTTP %d", name, err, rec.Code)
+			}
+			return response["result"].(map[string]any)["structuredContent"].(map[string]any)
+		}
+		assertPricingPayload("MCP model search", mcp("linghua_list_models", `{"q":"DREAM 4","channelId":"ch-1"}`))
+		if response := mcp("linghua_list_models", `{"q":"seedream","channelId":"wrong"}`); response["total"] != float64(0) {
+			t.Fatalf("unexpected results for another channel: %#v", response)
+		}
+		assertDetail(mcp("linghua_get_model", `{"modelId":"cm-img-1","channelId":"ch-1"}`))
+
+		srv := httptest.NewServer(router)
+		defer srv.Close()
+		_, runCLI := externalCLIProcess(t, srv.URL, plainToken)
+		runModels := func(args ...string) map[string]any {
+			t.Helper()
+			output := runCLI(append(append([]string{"models"}, args...), "--json")...)
+			var result map[string]any
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatalf("models %v failed: %v, %s", args, err, output)
+			}
+			return result
+		}
+		assertPricingPayload("CLI model search", runModels("--q", "DREAM-4", "--type", "image", "--channel", "ch-1"))
+		if result := runModels("--q", "absent"); result["total"] != float64(0) {
+			t.Fatalf("unexpected search results: %#v", result)
+		}
+		assertDetail(runModels("get", "cm-img-1", "--channel", "ch-1"))
+	})
 
 	// 4. GET /api/linghua/cli/whoami defaults to including modelCounts, while includeModelCounts=0 skips catalog evaluation.
 	whoamiDefaultReq := httptest.NewRequest(http.MethodGet, "/api/linghua/cli/whoami", nil)

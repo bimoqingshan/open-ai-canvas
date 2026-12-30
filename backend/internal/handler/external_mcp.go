@@ -350,7 +350,7 @@ func readExternalMCPResource(c *gin.Context, svc *service.Service, user *model.U
 
 func isExternalMCPWriteTool(name string, rawArgs json.RawMessage) bool {
 	switch name {
-	case "linghua_whoami", "linghua_list_models", "linghua_list_tasks", "linghua_get_task",
+	case "linghua_whoami", "linghua_list_models", "linghua_get_model", "linghua_list_tasks", "linghua_get_task",
 		"linghua_cancel_task", "linghua_list_assets", "linghua_list_canvases", "linghua_get_canvas",
 		"linghua_list_dramas", "linghua_get_drama", "linghua_get_drama_episode",
 		"linghua_list_drama_cast", "linghua_list_skills", "linghua_get_skill":
@@ -402,12 +402,31 @@ func dispatchExternalMCPTool(c *gin.Context, svc *service.Service, user *model.U
 			return nil, err
 		}
 		var args struct {
-			Type string `json:"type"`
+			Type      string `json:"type"`
+			Query     string `json:"q"`
+			ChannelID string `json:"channelId"`
 		}
 		if err := decode(&args); err != nil {
 			return nil, err
 		}
-		return svc.ExternalCLIModels(user, args.Type)
+		return svc.ExternalCLISearchModels(user, args.Type, args.Query, args.ChannelID)
+
+	case "linghua_get_model":
+		if err := requireScope(service.ExternalScopeRead); err != nil {
+			return nil, err
+		}
+		var args struct {
+			ModelID   string `json:"modelId"`
+			ChannelID string `json:"channelId"`
+		}
+		if err := decode(&args); err != nil {
+			return nil, err
+		}
+		item, err := svc.ExternalCLIModel(user, args.ModelID, args.ChannelID)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"model": item}, nil
 
 	case "linghua_generate_media":
 		if err := requireScope(service.ExternalScopeGenerate); err != nil {
@@ -912,10 +931,21 @@ func externalMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "linghua_list_models",
-			Description: "List available AI models for image, video, text, or audio generation, including credit pricing labels and per-spec price tiers.",
+			Description: "Search the account's models by name, key or ID. Returns channel-specific capability and pricing information.",
 			InputSchema: mcpObjSchema(map[string]any{
-				"type": map[string]any{"type": "string", "enum": []string{"image", "video", "text", "audio"}, "description": "Optional capability filter."},
+				"type":      map[string]any{"type": "string", "enum": []string{"image", "video", "text", "audio"}, "description": "Optional capability filter."},
+				"q":         map[string]any{"type": "string", "description": "Case-insensitive substring of the model's display name, modelKey or ID."},
+				"channelId": map[string]any{"type": "string", "description": "Restrict results to this channel."},
 			}),
+			scope: service.ExternalScopeRead,
+		},
+		{
+			Name:        "linghua_get_model",
+			Description: "Read one model's supported options, defaults, availability and price tiers for the current account.",
+			InputSchema: mcpObjSchema(map[string]any{
+				"modelId":   map[string]any{"type": "string", "description": "Exact id returned by linghua_list_models."},
+				"channelId": map[string]any{"type": "string", "description": "Require a match on this channel."},
+			}, "modelId"),
 			scope: service.ExternalScopeRead,
 		},
 		{

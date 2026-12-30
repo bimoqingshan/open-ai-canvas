@@ -44,7 +44,7 @@ export function CodeSnippet({ label, code, onCopy }: { label: string; code: stri
 const MCP_TOOL_GROUPS = [
     {
         group: "账号、模型与任务 (read / generate)",
-        tools: "linghua_whoami, linghua_list_models, linghua_generate_media, linghua_list_tasks, linghua_get_task, linghua_cancel_task",
+        tools: "linghua_whoami, linghua_list_models, linghua_get_model, linghua_generate_media, linghua_list_tasks, linghua_get_task, linghua_cancel_task",
     },
     {
         group: "素材管理 (read / assets)",
@@ -340,6 +340,7 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 ))}
                             </div>
                             <CodeSnippet label={`${currentClient.title} Skill 安装命令`} code={currentClient.installCmd} />
+                            <CodeSnippet label="检查各客户端已安装的 SKILL.md 与站点版本（只读）" code={`linghua skill status\n\n# 离线时仅查看本地版本\nlinghua skill status --offline`} />
                             <CodeSnippet label={`在 ${currentClient.title} 中可以直接这样对话`} code={currentClient.promptExample} />
                         </div>
                     </div>
@@ -355,6 +356,10 @@ export function CliSkillGuideSection({ origin, brandName, sampleToken, sampleIma
                                 所有命令均可追加 <code>--json</code> 输出标准 JSON，适合 Agent 自动编排或批处理脚本。
                             </p>
                             <div className="cli-skill-command-grid">
+                                <CodeSnippet
+                                    label="按名称或 ID 搜索模型，核对渠道、默认参数和计价"
+                                    code={`linghua models --type image --q "${imageModel}" --json\n\n# 使用同一条结果的 id 和 channelId\nlinghua models get <id> --channel <channelId> --json`}
+                                />
                                 <CodeSnippet
                                     label="图片 / 视频生成（支持本地参考图直传）"
                                     code={`# 查看可用模型\nlinghua models --type image\n\n# 文生图并下载\nlinghua image "赛博雨夜街头，宽银幕电影感" \\\n  --model ${imageModel} --ratio 16:9 --out ./scene.png\n\n# 图生视频并等待下载\nlinghua video "镜头缓慢推进，微风拂过发丝" \\\n  --model ${videoModel} --ref ./scene.png \\\n  --duration 5 --quality 1080p --out ./clip.mp4`}

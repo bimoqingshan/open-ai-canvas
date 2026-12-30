@@ -436,6 +436,10 @@ func (s *Service) ExternalCLIWhoAmIWithOptions(user *model.User, token *External
 }
 
 func (s *Service) ExternalCLIModels(user *model.User, capabilityFilter string) (*ExternalCLIModelsResponse, error) {
+	return s.ExternalCLISearchModels(user, capabilityFilter, "", "")
+}
+
+func (s *Service) ExternalCLISearchModels(user *model.User, capabilityFilter, query, channelID string) (*ExternalCLIModelsResponse, error) {
 	if user == nil {
 		return nil, Unauthorized("请先登录")
 	}
@@ -444,14 +448,22 @@ func (s *Service) ExternalCLIModels(user *model.User, capabilityFilter string) (
 		return nil, err
 	}
 	filter := normalizeExternalCapability(capabilityFilter)
+	query = strings.ToLower(strings.TrimSpace(query))
+	channelID = strings.TrimSpace(channelID)
 	counts := map[string]int{"image": 0, "video": 0, "text": 0, "audio": 0}
 	items := make([]ExternalCLIModelItem, 0)
 	for _, ch := range catalog.Channels {
+		if channelID != "" && channelID != ch.ID {
+			continue
+		}
 		channelName := strings.TrimSpace(ch.DisplayName)
 		if channelName == "" {
 			channelName = strings.TrimSpace(ch.Name)
 		}
 		for _, m := range ch.Models {
+			if query != "" && !strings.Contains(strings.ToLower(m.ID), query) && !strings.Contains(strings.ToLower(m.ModelKey), query) && !strings.Contains(strings.ToLower(m.DisplayName), query) {
+				continue
+			}
 			capName := strings.ToLower(strings.TrimSpace(m.Capability))
 			if capName != "" {
 				counts[capName]++
@@ -501,6 +513,23 @@ func (s *Service) ExternalCLIModels(user *model.User, capabilityFilter string) (
 		PricingGuidance: "所有 *Microcredits 字段单位为微积分，1 积分 = 1,000,000 微积分；价格已按当前账号所属用户组换算为实扣积分。请优先使用 priceLabel 与 priceTiers 中已换算好的 *Credits 字段（priceCredits / inputPriceCredits / outputPriceCredits 等）。",
 		Models:          items,
 	}, nil
+}
+
+func (s *Service) ExternalCLIModel(user *model.User, id, channelID string) (*ExternalCLIModelItem, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, BadAuthRequest("缺少模型 ID")
+	}
+	result, err := s.ExternalCLISearchModels(user, "", id, channelID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range result.Models {
+		if result.Models[i].ID == id {
+			return &result.Models[i], nil
+		}
+	}
+	return nil, NotFound("未找到该模型，请从当前账号的模型列表中选择 ID")
 }
 
 func (s *Service) ExternalCLIGenerate(user *model.User, req ExternalCLIGenerateRequest) (*ExternalCLITaskView, error) {

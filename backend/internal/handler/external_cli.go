@@ -202,12 +202,26 @@ func RegisterExternalCLIRoutes(r *gin.RouterGroup, svc *service.Service) {
 			failService(c, err)
 			return
 		}
-		result, err := svc.ExternalCLIModels(user, c.Query("type"))
+		result, err := svc.ExternalCLISearchModels(user, c.Query("type"), c.Query("q"), c.Query("channelId"))
 		if err != nil {
 			failService(c, err)
 			return
 		}
 		ok(c, result)
+	})
+
+	group.GET("/models/:id", func(c *gin.Context) {
+		user, _, err := currentExternalCLIActor(c, svc, service.ExternalScopeRead)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		item, err := svc.ExternalCLIModel(user, c.Param("id"), c.Query("channelId"))
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"model": item})
 	})
 
 	group.POST("/generate", func(c *gin.Context) {

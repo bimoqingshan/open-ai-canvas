@@ -141,6 +141,8 @@ func renderExternalSkillMarkdown(origin string, brandName string) string {
 	}
 	return fmt.Sprintf(`---
 name: linghua-tv
+metadata:
+  version: "1.1.0"
 description: Operate %s creative workspace via the linghua CLI to list available AI models, generate images, videos, text, and audio, upload/download assets, inspect canvas projects, and pull platform skills. Use whenever the user asks to generate visual/video/audio media with %s, check credits/models, upload reference images, or inspect their %s assets, canvases, or skills.
 ---
 
@@ -176,9 +178,13 @@ linghua models --type image --json
 linghua models --type video --json
 linghua models --type text --json
 linghua models --type audio --json
+linghua models --type image --q "<name-or-key>" --json
+linghua models get <modelId> --channel <channelId> --json
 `+"```"+`
 
-Pick a model where `+"`available: true`"+` and use its `+"`modelKey`"+` (and optionally `+"`channelId`"+`). Each model includes `+"`priceLabel`"+` and `+"`priceTiers`"+` (with `+"`priceCredits`"+` / `+"`inputPriceCredits`"+` / `+"`outputPriceCredits`"+` already converted to the current user's credit pricing).
+Use the exact `+"`id`"+` from a search result to inspect a single model's defaults, capabilities and price tiers. The equivalent MCP tools are `+"`linghua_list_models`"+` (optional type, q, channelId) and `+"`linghua_get_model`"+` (modelId and optional channelId).
+
+Pick a model where `+"`available: true`"+` and pass both `+"`--model <modelKey>`"+` and `+"`--channel <channelId>`"+` when generating. Each model includes `+"`priceLabel`"+` and `+"`priceTiers`"+` (with `+"`priceCredits`"+` / `+"`inputPriceCredits`"+` / `+"`outputPriceCredits`"+` already converted to the current user's credit pricing).
 
 ### 2. Image Generation (Text-to-Image & Image-to-Image)
 
@@ -290,7 +296,12 @@ linghua asset download <resourceId> --out ./downloaded.png
 linghua skill list --scope public --q "分镜" --json
 linghua skill get <skillId> --json
 linghua skill pull <skillId> --dir ~/.agents/skills/<skill-slug> --json
+
+# Check this built-in skill without writing files. Add --offline for local inspection only.
+linghua skill status --json
 `+"```"+`
+
+Compare installed versions before updating. An explicit `+"`linghua skill install-self --target <target>`"+` replaces the selected SKILL.md. Review local edits first if the status is `+"`modified`"+`.
 
 ### 8. MCP Server Endpoint (No Local CLI Needed)
 
@@ -332,7 +343,8 @@ Response envelope:
 | Method | Path | Scope | Description |
 | --- | --- | --- | --- |
 | GET | `+"`/api/linghua/cli/whoami`"+` | `+"`read`"+` | Verify token, user profile, credits balance, and model counts |
-| GET | `+"`/api/linghua/cli/models?type=image|video|text|audio`"+` | `+"`read`"+` | List available models with credit pricing labels and per-spec price tiers |
+| GET | `+"`/api/linghua/cli/models?type=image&q=keyword&channelId=channel`"+` | `+"`read`"+` | Search by name, model key or ID, optionally filtered by type and channel |
+| GET | `+"`/api/linghua/cli/models/:id?channelId=channel`"+` | `+"`read`"+` | Use the exact catalog ID to inspect a model's capabilities, defaults and pricing. The channel filter is optional. |
 | POST | `+"`/api/linghua/cli/generate`"+` | `+"`generate`"+` | Create an image, video, text, or audio generation task |
 | GET | `+"`/api/linghua/cli/tasks?limit=20&activeOnly=false`"+` | `+"`read`"+` | List recent generation tasks |
 | GET | `+"`/api/linghua/cli/tasks/:id`"+` | `+"`read`"+` | Poll task status, progress, text output, and downloadable outputs |

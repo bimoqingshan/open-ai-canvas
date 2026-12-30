@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const CLI_VERSION = "1.0.0";
+const CLI_VERSION = "1.1.0";
 const DEFAULT_ORIGIN = "__LINGHUA_DEFAULT_ORIGIN__";
 const CONFIG_DIR = path.join(os.homedir(), ".config", "linghua");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
@@ -388,20 +388,40 @@ function formatPriceTierCost(tier, capability, referenceVideoBilling) {
     return tier.billingMode || "按规格计费";
 }
 
-async function handleModels(flags) {
+async function handleModels(sub, positionals, flags) {
     const auth = resolveAuth(flags);
     const asJson = Boolean(flags.json);
-    const query = flags.type ? `?type=${encodeURIComponent(String(flags.type))}` : "";
-    const data = await apiRequest(auth, `/api/linghua/cli/models${query}`);
+    const detail = sub === "get";
+    const id = positionals[0];
+    if (detail && (!id || positionals.length !== 1 || flags.q || flags.type)) {
+        throw new Error("用法: linghua models get <modelId> [--channel <channelId>]");
+    }
+    if (!detail && ((sub && sub !== "list") || positionals.length)) {
+        throw new Error("用法: linghua models [--type <type>] [--q <词>] [--channel <channelId>]");
+    }
+    const params = new URLSearchParams();
+    if (flags.type) params.set("type", flags.type);
+    if (flags.q) params.set("q", flags.q);
+    if (flags.channel) params.set("channelId", flags.channel);
+    const query = params.toString();
+    const suffix = detail ? "/" + encodeURIComponent(id) : "";
+    const data = await apiRequest(auth, `/api/linghua/cli/models${suffix}${query ? "?" + query : ""}`);
     printOutput(data, asJson, (resp) => {
-        if (!resp.models || resp.models.length === 0) {
+        const models = detail ? [resp.model] : resp.models;
+        if (models.length === 0) {
             process.stdout.write("暂无可用模型。\n");
             return;
         }
-        for (const item of resp.models) {
+        for (const item of models) {
             const status = item.available ? "可用" : "不可用";
             const price = item.priceLabel ? ` | ${item.priceLabel}` : "";
-            process.stdout.write(`[${item.capability}] ${item.displayName} (model=${item.modelKey}, channelId=${item.channelId}) [${status}]${price}\n`);
+            process.stdout.write(`[${item.capability}] ${item.displayName} (id=${item.id}, model=${item.modelKey}, channelId=${item.channelId}) [${status}]${price}\n`);
+            if (detail) {
+                if (item.channelName) process.stdout.write(`    渠道: ${item.channelName}\n`);
+                if (item.description) process.stdout.write(`    ${item.description}\n`);
+                if (item.defaultOptions) process.stdout.write(`    默认参数: ${JSON.stringify(item.defaultOptions)}\n`);
+                if (item.capabilityConfig) process.stdout.write(`    能力配置: ${JSON.stringify(item.capabilityConfig)}\n`);
+            }
             const tiers = Array.isArray(item.priceTiers) ? item.priceTiers : [];
             const showTiers =
                 tiers.length > 1 ||
@@ -1049,31 +1069,88 @@ function safeJoinUnder(baseDir, relPath) {
     return target;
 }
 
+const SKILL_TARGETS = ["agents", "claude", "codex", "cursor"];
+
+function skillDestinations(target, checking) {
+    const selected = String(target || "").toLowerCase();
+    if (selected && selected !== "all" && !SKILL_TARGETS.includes(selected)) {
+        throw new Error("不支持的 target，可选 all、agents、claude、codex 或 cursor");
+    }
+    let names = SKILL_TARGETS;
+    if (selected && selected !== "all") names = [selected];
+    if (!selected && !checking) names = ["agents", "claude"];
+    return names.map((name) => ({
+        target: name,
+        path: path.join(os.homedir(), "." + name, "skills", "linghua-tv", "SKILL.md"),
+    }));
+}
+
+function skillVersion(text) {
+    const header = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text);
+    return header?.[1].match(/^  version: "(\d+\.\d+\.\d+)"$/m)?.[1] || null;
+}
+
+async function downloadBuiltinSkill(url) {
+    const res = await apiRequest({ url }, "/api/linghua/cli/download/skill.md", { raw: true, allowAnonymous: true });
+    const text = (await res.text()).replace(/\r\n/g, "\n");
+    const version = skillVersion(text);
+    if (!version) throw new Error("站点提供的内置 Skill 缺少版本信息");
+    return { text, version };
+}
+
+function inspectSkill(dest, site) {
+    let text;
+    try {
+        text = fs.readFileSync(dest.path, "utf8").replace(/\r\n/g, "\n");
+    } catch (err) {
+        if (err.code === "ENOENT") return { ...dest, installedVersion: null, status: "missing" };
+        throw err;
+    }
+    const installedVersion = skillVersion(text);
+    let status;
+    if (!installedVersion) status = "unversioned";
+    else if (!site) status = "unchecked";
+    else if (installedVersion === site.version) status = text === site.text ? "current" : "modified";
+    else status = installedVersion.localeCompare(site.version, "en", { numeric: true }) < 0 ? "outdated" : "newer";
+    return { ...dest, installedVersion, status };
+}
+
 async function handleSkill(sub, positionals, flags) {
     const auth = resolveAuth(flags);
     const asJson = Boolean(flags.json);
+    if (sub === "status") {
+        const destinations = skillDestinations(flags.target, true);
+        let site;
+        if (!flags.offline) {
+            try {
+                site = await downloadBuiltinSkill(auth.url);
+            } catch (err) {
+                throw new Error(`无法检查站点版本：${err.message}。可用 --offline 仅查看本地安装。`);
+            }
+        }
+        const targets = destinations.map((dest) => inspectSkill(dest, site));
+        printOutput({ cliVersion: CLI_VERSION, siteVersion: site?.version || null, targets }, asJson, (report) => {
+            const labels = {
+                current: "与站点一致", outdated: "可更新", newer: "高于站点版本", modified: "与站点同版本但内容不同",
+                missing: "未安装", unversioned: "缺少版本信息", unchecked: "离线，未比对版本",
+            };
+            process.stdout.write(`CLI ${report.cliVersion} · 站点 Skill ${report.siteVersion || "未查询"}\n`);
+            for (const row of report.targets) {
+                process.stdout.write(`${row.target}: ${labels[row.status]} ${row.installedVersion || ""} (${row.path})\n`);
+            }
+        });
+        return;
+    }
     if (sub === "install-self") {
-        if (!auth.url) throw new Error("缺少站点地址，请先运行 linghua auth login 或传入 --url");
-        const res = await apiRequest(auth, "/api/linghua/cli/download/skill.md", { raw: true, allowAnonymous: true });
-        const content = await res.text();
-        const target = String(flags.target || "all").toLowerCase();
-        const home = os.homedir();
-        const destMap = {
-            claude: path.join(home, ".claude", "skills", "linghua-tv", "SKILL.md"),
-            agents: path.join(home, ".agents", "skills", "linghua-tv", "SKILL.md"),
-            codex: path.join(home, ".codex", "skills", "linghua-tv", "SKILL.md"),
-            cursor: path.join(home, ".cursor", "skills", "linghua-tv", "SKILL.md"),
-        };
-        const selectedKeys = target === "all" ? ["agents", "claude"] : [target];
+        const destinations = skillDestinations(flags.target, false);
+        const site = await downloadBuiltinSkill(auth.url);
         const installed = [];
-        for (const key of selectedKeys) {
-            const dest = destMap[key];
-            if (!dest) throw new Error(`不支持的 target: ${key}（可选: all, claude, agents, codex, cursor）`);
+        for (const { path: dest } of destinations) {
             fs.mkdirSync(path.dirname(dest), { recursive: true });
-            fs.writeFileSync(dest, content, "utf8");
+            fs.writeFileSync(dest, site.text, "utf8");
             installed.push(dest);
         }
-        printOutput({ installed }, asJson, ({ installed: files }) => {
+        printOutput({ installed, version: site.version }, asJson, ({ installed: files }) => {
             for (const f of files) {
                 process.stdout.write(`已安装 Agent Skill: ${f}\n`);
             }
@@ -1161,7 +1238,8 @@ function printHelp() {
   linghua auth logout                                    清除本地凭证
 
 模型与生成:
-  linghua models [--type image|video|text|audio]         列出当前账号可用模型
+  linghua models [--type image|video|text|audio] [--q <词>] [--channel <channelId>]
+  linghua models get <modelId> [--channel <channelId>]   查看指定模型的参数、能力与计价
   linghua image "<prompt>" [--model <key>] [--ratio 16:9] [--resolution 2K] [--ref <file|resId>] [--out <file>]
   linghua video "<prompt>" [--model <key>] [--ratio 16:9] [--duration 5] [--quality 1080p] [--audio] [--ref <file|resId>] [--out <file>]
   linghua text "<prompt>" [--model <key>] [--system "..."]
@@ -1199,6 +1277,7 @@ function printHelp() {
   linghua skill get <skillId>                            读取平台技能 SKILL.md
   linghua skill pull <skillId> [--dir <dir>]             拉取平台技能包到本地目录
   linghua skill install-self [--target all|claude|agents|codex|cursor]
+  linghua skill status [--target all|claude|agents|codex|cursor] [--offline]   只读检查内置 Skill 安装与版本
 
 全局参数:
   --json                 输出标准 JSON（供 Claude Code / Codex / Cursor 等 Agent 解析）
@@ -1227,7 +1306,7 @@ async function main() {
             await handleAuth("status", flags);
             break;
         case "models":
-            await handleModels(flags);
+            await handleModels(sub, rest, flags);
             break;
         case "image":
         case "video":

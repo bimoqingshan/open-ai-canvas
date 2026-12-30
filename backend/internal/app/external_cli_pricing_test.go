@@ -7,6 +7,53 @@ import (
 	"yingce/backend/internal/model"
 )
 
+func TestExternalCLIModelSearchPreservesChannelVisibilityAndPricing(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	user, err := svc.repo.User("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var duplicate model.ChannelModel
+	if err := db.First(&duplicate, "id = ?", "cm").Error; err != nil {
+		t.Fatal(err)
+	}
+	duplicate.ID, duplicate.ChannelID, duplicate.DisplayName = "second-id", "second", "同名模型"
+	for _, row := range []any{
+		&model.ModelChannel{ID: "second", Scope: model.ChannelScopeSystem, Name: "第二渠道", Enabled: true},
+		&duplicate,
+		&model.ChannelModelPriceTier{ID: "second-tier", ChannelModelID: "second-id", SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "fixed_request", UnitPriceMicrocredits: 200, PriceConfigured: true, Enabled: true},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := svc.ExternalCLISearchModels(user, "text", "TEXT-TEST", "")
+	if err != nil || all.Total != 2 {
+		t.Fatalf("same-key channels must stay distinct: %+v, %v", all, err)
+	}
+	selected, err := svc.ExternalCLISearchModels(user, "text", "同名", "second")
+	if err != nil || selected.Total != 1 || selected.Models[0].ID != "second-id" {
+		t.Fatalf("unexpected model search results: %+v, %v", selected, err)
+	}
+	group, err := svc.repo.UserGroupByCode(model.DefaultUserGroupCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	if _, err := svc.UpdateUserGroup(admin, group.ID, UserGroupRequest{
+		Name: "默认分组", ChannelIDs: []string{"second"}, RatioBasisPoints: 8_000, PointsPerUSD: 7 * CreditScale, PointsPerCNY: CreditScale,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ExternalCLIModel(user, "cm", "channel"); err == nil {
+		t.Fatal("an exact ID must not expose a hidden channel")
+	}
+	detail, err := svc.ExternalCLIModel(user, "second-id", "second")
+	if err != nil || len(detail.PriceTiers) != 1 || detail.PriceTiers[0].UnitPriceMicrocredits != 160 || detail.ChannelName != "" {
+		t.Fatalf("model must use public group pricing and redacted channel names: %+v, %v", detail, err)
+	}
+}
+
 func TestExternalCLIModelsIncludesPricingDetails(t *testing.T) {
 	svc, db, _, _ := creationTestService(t)
 	user := &model.User{ID: "pricing-user", Username: "pricing-user", DisplayName: "价格测试用户", Role: model.UserRoleUser, Status: model.UserStatusActive}

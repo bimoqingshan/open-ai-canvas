@@ -64,6 +64,11 @@ func TestExternalMCPErrorsReturnStructuredAppError(t *testing.T) {
 	_, err = dispatchExternalMCPTool(c, svc, user, token, "linghua_list_models", json.RawMessage(`{}`))
 	assertAppError("missing tool scope", err, http.StatusForbidden)
 
+	_, err = dispatchExternalMCPTool(c, svc, user, token, "linghua_get_model", json.RawMessage(`{"modelId":"not-visible"}`))
+	assertAppError("model detail requires read", err, http.StatusForbidden)
+	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_get_model", json.RawMessage(`{}`))
+	assertAppError("model detail requires an ID", err, http.StatusBadRequest)
+
 	_, err = dispatchExternalMCPTool(c, svc, user, nil, "linghua_list_dramas", json.RawMessage(`{bad`))
 	assertAppError("invalid json args", err, http.StatusBadRequest)
 
