@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { request as httpRequest } from "node:http";
 import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -266,7 +267,7 @@ test("streaming /v1/runs emits runtime_error and releases slot when runtime exit
   }
 });
 
-test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin streaming", async () => {
+test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin streaming", async t => {
   const root = await mkdtemp(join(tmpdir(), "yingce-agent-early-exit-"));
   const runtimePath = join(root, "early-exit-runtime.mjs");
   await writeFile(runtimePath, 'process.stdout.write(\'{"event":"settled"}\\n\', () => process.exit(0));\n');
@@ -278,13 +279,22 @@ test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin
     allowedBridgeHosts: ["backend"],
     bodyTimeout: 1000,
   });
+  const children = channel("child_process");
+  let runtimeExitCode;
+  const watchRuntime = ({ process: child }) => {
+    child.once("exit", code => {
+      if (child.spawnargs.includes(runtimePath)) runtimeExitCode = code;
+    });
+  };
+  children.subscribe(watchRuntime);
+  t.after(() => children.unsubscribe(watchRuntime));
   const originalCreate = agent.directories.create.bind(agent.directories);
   agent.directories.create = async () => {
     const entry = await originalCreate();
     const originalChildStarted = entry.childStarted.bind(entry);
     entry.childStarted = async (...args) => {
       await originalChildStarted(...args);
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await t.waitFor(() => assert.equal(runtimeExitCode, 0));
     };
     return entry;
   };
@@ -316,8 +326,7 @@ test("streaming /v1/runs ends response cleanly when runtime exits 0 before stdin
     });
     assert.equal(result.status, 200);
     assert.equal(result.connection, "close");
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(agent.gate.active, 0);
+    await t.waitFor(() => assert.equal(agent.gate.active, 0));
   } finally {
     await agent.close();
     await rm(root, { recursive: true, force: true });
@@ -543,7 +552,7 @@ test("streaming /v1/runs formats signal exit without code null", async () => {
   }
 });
 
-test("streaming /v1/runs does not deadlock when child writes >=64 lines and exits early before headers", async () => {
+test("streaming /v1/runs does not deadlock when child writes >=64 lines and exits early before headers", async t => {
   const token = "test-token-123456789012345678901234";
   const root = await mkdtemp(join(tmpdir(), "yingce-agent-early-burst-"));
   const scriptPath = join(root, "early-burst-runtime.mjs");
@@ -602,15 +611,14 @@ test("streaming /v1/runs does not deadlock when child writes >=64 lines and exit
     assert.equal(seqs.length, 120);
     for (let i = 0; i < 120; i++) assert.equal(seqs[i], i);
     assert.equal(events.at(-1).event, "settled");
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(agent.gate.active, 0);
+    await t.waitFor(() => assert.equal(agent.gate.active, 0));
   } finally {
     await agent.close();
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("schedulePostExitClose terminates grandchild holding stderr open after child exits", async () => {
+test("schedulePostExitClose terminates grandchild holding stderr open after child exits", async t => {
   const token = "test-token-123456789012345678901234";
   const root = await mkdtemp(join(tmpdir(), "yingce-agent-grandchild-stderr-"));
   const scriptPath = join(root, "grandchild-stderr-runtime.mjs");
@@ -669,8 +677,7 @@ test("schedulePostExitClose terminates grandchild holding stderr open after chil
     assert.equal(result.status, 200);
     assert.match(result.body, /"event":"done"/);
     assert.ok(elapsedMs < 3000, `expected prompt termination via schedulePostExitClose, took ${elapsedMs}ms`);
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(agent.gate.active, 0);
+    await t.waitFor(() => assert.equal(agent.gate.active, 0));
   } finally {
     await agent.close();
     await rm(root, { recursive: true, force: true });
