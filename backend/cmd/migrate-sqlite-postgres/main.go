@@ -17,6 +17,7 @@ import (
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
@@ -150,55 +151,137 @@ func validateTargetTableNames(actual []string) error {
 	return nil
 }
 
+const (
+	migrationBatchSize = 1000
+	insertBatchSize    = 100
+)
+
 func migrateTable[T any](name string) tableMigration {
 	return tableMigration{
 		name: name,
 		run: func(source *gorm.DB, target *gorm.DB, copyRows bool) (int, error) {
-			primaryKey, err := primaryKeyColumn[T](source)
-			if err != nil {
+			statement := &gorm.Statement{DB: source}
+			if err := statement.Parse(new(T)); err != nil {
 				return 0, err
 			}
-			var sourceRows []T
-			if err := source.Order(primaryKey).Find(&sourceRows).Error; err != nil {
-				return 0, err
+			table := statement.Schema
+			if len(table.PrimaryFields) == 0 {
+				return 0, fmt.Errorf("表 %s 必须有主键", name)
 			}
-			if err := validateExplicitStringLengths(source, name, sourceRows); err != nil {
-				return 0, err
+			columns := make([]string, len(table.PrimaryFields))
+			for i, field := range table.PrimaryFields {
+				columns[i] = statement.Quote(field.DBName)
 			}
-			if copyRows && len(sourceRows) > 0 {
-				if err := target.CreateInBatches(&sourceRows, 100).Error; err != nil {
+			primaryKey := strings.Join(columns, ", ")
+			if copyRows {
+				_, err := eachMigrationBatch(source, table, primaryKey, func(rows []T, offset int) error {
+					if err := validateExplicitStringLengths(table, name, rows, offset); err != nil {
+						return err
+					}
+					return target.CreateInBatches(&rows, insertBatchSize).Error
+				})
+				if err != nil {
 					return 0, err
 				}
 			}
 
-			var targetRows []T
-			if err := target.Order(primaryKey).Find(&targetRows).Error; err != nil {
+			// 写入钩子可能改动传入的对象，核验必须重新读取源数据。
+			total, err := eachMigrationBatch(source, table, primaryKey, func(rows []T, offset int) error {
+				if !copyRows {
+					if err := validateExplicitStringLengths(table, name, rows, offset); err != nil {
+						return err
+					}
+				}
+				return verifyMigrationBatch(target, table, rows)
+			})
+			if err != nil {
 				return 0, err
 			}
-			if !equivalent(reflect.ValueOf(sourceRows), reflect.ValueOf(targetRows)) {
-				return 0, errors.New("源数据与目标数据逐字段核对不一致")
+			var sourceCount, targetCount int64
+			if err := source.Model(new(T)).Count(&sourceCount).Error; err != nil {
+				return 0, err
 			}
-			return len(sourceRows), nil
+			if err := target.Model(new(T)).Count(&targetCount).Error; err != nil {
+				return 0, err
+			}
+			if int64(total) != sourceCount || sourceCount != targetCount {
+				return 0, fmt.Errorf("源数据与目标数据行数不一致：源 %d 行，已核对 %d 行，目标 %d 行", sourceCount, total, targetCount)
+			}
+			return total, nil
 		},
 	}
 }
 
-// validateExplicitStringLengths catches values that SQLite accepts but
-// PostgreSQL would reject for a GORM size:N column. SQLite does not enforce
-// VARCHAR(N), so this check must happen before the first target insert.
-func validateExplicitStringLengths[T any](db *gorm.DB, tableName string, rows []T) error {
-	statement := &gorm.Statement{DB: db}
-	if err := statement.Parse(new(T)); err != nil {
+func eachMigrationBatch[T any](source *gorm.DB, table *schema.Schema, primaryKey string, visit func([]T, int) error) (int, error) {
+	total := 0
+	var cursor []any
+	for {
+		query := source.Order(primaryKey).Limit(migrationBatchSize)
+		if cursor != nil {
+			query = query.Where("("+primaryKey+") > ?", cursor)
+		}
+		var rows []T
+		if err := query.Find(&rows).Error; err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return total, nil
+		}
+		cursor = migrationKey(table.PrimaryFields, reflect.ValueOf(rows[len(rows)-1]))
+		if err := visit(rows, total); err != nil {
+			return 0, err
+		}
+		total += len(rows)
+		if len(rows) < migrationBatchSize {
+			return total, nil
+		}
+	}
+}
+
+func migrationKey(fields []*schema.Field, row reflect.Value) []any {
+	key := make([]any, len(fields))
+	for i, field := range fields {
+		key[i], _ = field.ValueOf(context.Background(), row)
+	}
+	return key
+}
+
+// SQLite 与 PostgreSQL 的文本排序规则可能不同，目标库只能按本批主键查找，
+// 不能沿用源库游标或依赖目标库返回顺序。
+func verifyMigrationBatch[T any](target *gorm.DB, table *schema.Schema, rows []T) error {
+	keys := make([][]any, len(rows))
+	positions := make(map[string]int, len(rows))
+	for i := range rows {
+		keys[i] = migrationKey(table.PrimaryFields, reflect.ValueOf(rows[i]))
+		positions[fmt.Sprintf("%#v", keys[i])] = i
+	}
+	columns, values := schema.ToQueryValues("", table.PrimaryFieldDBNames, keys)
+	var matched []T
+	if err := target.Where(clause.IN{Column: columns, Values: values}).Limit(migrationBatchSize).Find(&matched).Error; err != nil {
 		return err
 	}
-	if statement.Schema == nil {
-		return fmt.Errorf("表 %s 缺少 GORM schema", tableName)
+	if len(matched) != len(rows) {
+		return errors.New("源数据与目标数据主键不一致")
 	}
+	for i := range matched {
+		row := reflect.ValueOf(matched[i])
+		key := fmt.Sprintf("%#v", migrationKey(table.PrimaryFields, row))
+		index, ok := positions[key]
+		if !ok || !equivalent(reflect.ValueOf(rows[index]), row) {
+			return fmt.Errorf("源数据与目标数据逐字段核对不一致（主键 %s）", primaryKeyValue(table.PrimaryFields, row))
+		}
+		delete(positions, key)
+	}
+	return nil
+}
 
+// validateExplicitStringLengths catches values that SQLite accepts but
+// PostgreSQL would reject for a GORM size:N column. SQLite does not enforce
+// VARCHAR(N), so this check must happen before inserting each batch.
+func validateExplicitStringLengths[T any](table *schema.Schema, tableName string, rows []T, offset int) error {
 	for rowIndex := range rows {
 		rowValue := reflect.ValueOf(rows[rowIndex])
-		key := primaryKeyValue(statement.Schema.PrimaryFields, rowValue)
-		for _, field := range statement.Schema.Fields {
+		for _, field := range table.Fields {
 			limit, ok := explicitStringSize(field)
 			if !ok || field.Serializer != nil || !field.Creatable || !field.Readable {
 				continue
@@ -215,7 +298,8 @@ func validateExplicitStringLengths[T any](db *gorm.DB, tableName string, rows []
 			if actual <= limit {
 				continue
 			}
-			return fmt.Errorf("表 %s 第 %d 行（主键 %s）列 %s 长度 %d，超过 size:%d", tableName, rowIndex+1, key, field.DBName, actual, limit)
+			key := primaryKeyValue(table.PrimaryFields, rowValue)
+			return fmt.Errorf("表 %s 第 %d 行（主键 %s）列 %s 长度 %d，超过 size:%d", tableName, offset+rowIndex+1, key, field.DBName, actual, limit)
 		}
 	}
 	return nil
@@ -277,21 +361,6 @@ func primaryKeyValue(fields []*schema.Field, rowValue reflect.Value) string {
 		parts = append(parts, field.DBName+"="+fmt.Sprint(value))
 	}
 	return strings.Join(parts, ",")
-}
-
-func primaryKeyColumn[T any](db *gorm.DB) (string, error) {
-	statement := &gorm.Statement{DB: db}
-	if err := statement.Parse(new(T)); err != nil {
-		return "", err
-	}
-	if len(statement.Schema.PrimaryFields) == 0 {
-		return "", fmt.Errorf("表 %s 必须有主键", statement.Schema.Table)
-	}
-	columns := make([]string, 0, len(statement.Schema.PrimaryFields))
-	for _, field := range statement.Schema.PrimaryFields {
-		columns = append(columns, field.DBName)
-	}
-	return strings.Join(columns, ", "), nil
 }
 
 var timeType = reflect.TypeOf(time.Time{})
