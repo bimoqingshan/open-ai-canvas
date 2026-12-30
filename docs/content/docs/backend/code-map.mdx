@@ -5,6 +5,14 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 节点尺寸、任务恢复与素材校验
+
+- `web/src/lib/canvas/canvas-node-size.ts` 在重开画布时恢复媒体框。`web/src/components/canvas/canvas-node-media-content.tsx` 在图片解码、视频元数据和首帧返回时沿用同一尺寸规则。专注模式默认值在 `web/src/hooks/use-focus-mode.ts`，浮窗位置和起拖判定分别在 `agent-panel-layout.ts` 与 `use-agent-panel-layout.ts`。
+- `backend/internal/app/cloud_agent_runtime_scheduler.go` 的旧调度器通过 `CloudAgentRootsAfter` 每次扫描 50 条待补建的根任务，按 ID 推进，到尾部后回到开头。当前 Pi 调度器在 `cloud_agent_pi_coordinator.go` 独立分页恢复已有执行记录。
+- `backend/internal/app/drama_segment_video.go`、`drama_keyframe.go` 和 `drama_orchestrator.go` 按项目归属读取参考素材。`drama_job_recovery.go` 排除底图已失效的重绘候选。
+- `backend/internal/app/task_creation.go` 和 `task_lifecycle.go` 共用 `validateTaskGenerationModes`。`provider_ark_private_assets.go` 从方舟返回的嵌套字段中读取字符串和整数，跳过对象、数组、布尔值及无法准确表示的数字。
+- `web/src/components/layout/workspace-wallet-modal.tsx` 将容量查询状态与重试操作传入 `workspace-wallet-topup.tsx`。创作历史的模型名称在 `web/src/pages/tasks/task-grid-card.tsx` 和 `task-detail-modal.tsx` 中显示。
+
 ## 搜索入口、并发编辑与任务等待
 
 - `web/src/components/layout/workspace-command-palette.tsx` 根据个人工作区的开放配置展示电商入口，复用 `AppModal` 处理弹窗焦点。`web/src/pages/ecommerce/index.tsx` 恢复项目和草稿后消费单次 `scene` 参数。

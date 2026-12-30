@@ -7,6 +7,9 @@ description: 信封、错误码与 OpenAPI
 
 ## 任务创建、详情与画布分享
 
+- 创建任务和手动重试时，在选价前检查输入中的模式设置。`metadata.videoDraft` 应为布尔值，`layering` 应为对象。没有顶层 `layering` 时，旧版 `metadata.layeredGeneration` 对象必须包含布尔值 `enabled`。省略设置或传 `null` 沿用原行为，显式传入错误格式时返回 400。
+- 短剧按项目所属个人或团队核对参考素材。素材不存在或当前项目不可用时，提示重新选择。数据库读取异常仍按原有故障流程处理。
+
 - `POST /api/tasks` 的服务端文本生成使用 `type=canvas_text`。个人任务传 `type=text` 时仅接受 `input.replay=true` 的回放存档。其他 `text` 请求在入队和预扣前返回 400，历史 `text` 任务也不能直接重试为生成任务。智能创作入口会将原有文本生成别名转换为 `canvas_text`。
 
 - `GET /api/tasks/{id}` 及团队工作区的同名路由在当前空间找不到任务时返回 404。查询失败时返回 500，前端在原轮询次数和超时限制内继续查询同一个任务，不重新提交生成请求。
