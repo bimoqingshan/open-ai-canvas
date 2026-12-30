@@ -149,6 +149,13 @@ async function navigate(group: string, key: string, expectedIndex: number) {
     expect(document.activeElement).toBe(tabs[expectedIndex]);
     expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[expectedIndex]!]);
     expect(tabs[expectedIndex]!.getAttribute("aria-selected")).toBe("true");
+    if (group === ".wallet-topup-nav") {
+        const panel = document.getElementById(tabs[expectedIndex]!.getAttribute("aria-controls")!)!;
+        expect(panel.getAttribute("role")).toBe("tabpanel");
+        expect(panel.querySelector(".workspace-wallet-content")).not.toBeNull();
+        expect(document.getElementById(panel.getAttribute("aria-labelledby")!)).toBe(tabs[expectedIndex]);
+        for (const tab of tabs) expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+    }
 }
 
 test("wallet keyboard navigation wraps within each tab list and skips the redeem dialog", async () => {

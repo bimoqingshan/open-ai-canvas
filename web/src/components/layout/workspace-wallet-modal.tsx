@@ -2,7 +2,7 @@ import "@/styles/features/workspace-wallet-modal.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Skeleton } from "antd";
 import { ChevronLeft, ChevronRight, CircleAlert, CircleUserRound, Coins, History, RefreshCw, TicketCheck } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -54,6 +54,7 @@ export function WorkspaceWalletModal({
     const { message } = App.useApp();
     const navigate = useNavigate();
     const queryClient = useQueryClient();
+    const panelId = useId();
     const redeemPurchaseUrl = useAppearanceStore((state) => state.appearance.redeemPurchaseUrl);
     const [tab, setTab] = useState<WalletModalTab>("topup");
     const [focusKind, setFocusKind] = useState<TopupProductKind | undefined>();
@@ -275,6 +276,8 @@ export function WorkspaceWalletModal({
                             <button
                                 type="button"
                                 role="tab"
+                                id={`${panelId}-topup`}
+                                aria-controls={panelId}
                                 aria-selected={activeTab === "topup"}
                                 tabIndex={activeTab === "topup" ? 0 : -1}
                                 onClick={() => {
@@ -285,7 +288,7 @@ export function WorkspaceWalletModal({
                             >
                                 {t("account.wallet.tabTopup")}
                             </button>
-                            <button type="button" role="tab" aria-selected={activeTab === "orders"} tabIndex={activeTab === "orders" ? 0 : -1} onClick={() => setTab("orders")}>
+                            <button type="button" role="tab" id={`${panelId}-orders`} aria-controls={panelId} aria-selected={activeTab === "orders"} tabIndex={activeTab === "orders" ? 0 : -1} onClick={() => setTab("orders")}>
                                 {t("account.payment.ordersTitle")}
                             </button>
                             {creditsEnabled ? (
@@ -293,10 +296,10 @@ export function WorkspaceWalletModal({
                                     <button type="button" aria-haspopup="dialog" aria-expanded={redeemOpen} onClick={() => setRedeemOpen(true)}>
                                         {t("account.wallet.tabRedeem")}
                                     </button>
-                                    <button type="button" role="tab" aria-selected={activeTab === "income"} tabIndex={activeTab === "income" ? 0 : -1} onClick={() => openHistory("income")}>
+                                    <button type="button" role="tab" id={`${panelId}-income`} aria-controls={panelId} aria-selected={activeTab === "income"} tabIndex={activeTab === "income" ? 0 : -1} onClick={() => openHistory("income")}>
                                         {t("account.wallet.tabIncome")}
                                     </button>
-                                    <button type="button" role="tab" aria-selected={activeTab === "history"} tabIndex={activeTab === "history" ? 0 : -1} onClick={() => openHistory("history")}>
+                                    <button type="button" role="tab" id={`${panelId}-history`} aria-controls={panelId} aria-selected={activeTab === "history"} tabIndex={activeTab === "history" ? 0 : -1} onClick={() => openHistory("history")}>
                                         {t("account.wallet.tabHistory")}
                                     </button>
                                 </>
@@ -304,103 +307,105 @@ export function WorkspaceWalletModal({
                         </nav>
                     </header>
 
-                    {activeTab === "orders" ? (
-                        <PaymentOrdersPanel onOpen={(id) => void payment.showOrder(id)} />
-                    ) : activeTab === "topup" && paymentsError ? (
-                        <div className="workspace-wallet-content">
-                            <WorkspaceErrorState compact title={t("account.wallet.configLoadFailed")} description={paymentsError} actionLabel={t("common.retry")} onRetry={() => void loadPaymentConfig(focusKind)} />
-                        </div>
-                    ) : activeTab === "topup" ? (
-                        <WalletTopupPanel
-                            loading={paymentsLoading}
-                            products={products}
-                            availableMicrocredits={wallet?.account.availableMicrocredits}
-                            membership={membership.data}
-                            membershipError={membership.error?.message}
-                            paymentOptions={paymentOptions}
-                            usdCnyRate={usdCnyRate}
-                            focusKind={focusKind}
-                            focusToken={focusToken}
-                            selectedProduct={selectedProduct}
-                            onSelectProduct={setSelectedProductId}
-                            selectedOptionKey={selectedOptionKey}
-                            onSelectOption={setSelectedOptionKey}
-                            creating={payment.creating}
-                            onPay={() => void startPayment()}
-                            storageUsage={storageQuery.isError ? undefined : storageQuery.data}
-                            onRetryStorage={storageQuery.isError && !storageQuery.isFetching ? () => void storageQuery.refetch() : undefined}
-                            storageGrants={grantsQuery.data?.grants || []}
-                            onCleanAssets={() => {
-                                onClose();
-                                navigate("/assets");
-                            }}
-                        />
-                    ) : (
-                        <div className="workspace-wallet-content is-history">
-                            <div className="workspace-wallet-history-toolbar">
-                                <div>
-                                    <h3>{t(activeTab === "income" ? "account.wallet.tabIncome" : "account.wallet.tabHistory")}</h3>
-                                    <p>{t(activeTab === "income" ? "account.wallet.incomeDescription" : "account.wallet.historyDescription")}</p>
+                    <div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${activeTab}`} className="flex min-h-0 flex-1 flex-col">
+                        {activeTab === "orders" ? (
+                            <PaymentOrdersPanel onOpen={(id) => void payment.showOrder(id)} />
+                        ) : activeTab === "topup" && paymentsError ? (
+                            <div className="workspace-wallet-content">
+                                <WorkspaceErrorState compact title={t("account.wallet.configLoadFailed")} description={paymentsError} actionLabel={t("common.retry")} onRetry={() => void loadPaymentConfig(focusKind)} />
+                            </div>
+                        ) : activeTab === "topup" ? (
+                            <WalletTopupPanel
+                                loading={paymentsLoading}
+                                products={products}
+                                availableMicrocredits={wallet?.account.availableMicrocredits}
+                                membership={membership.data}
+                                membershipError={membership.error?.message}
+                                paymentOptions={paymentOptions}
+                                usdCnyRate={usdCnyRate}
+                                focusKind={focusKind}
+                                focusToken={focusToken}
+                                selectedProduct={selectedProduct}
+                                onSelectProduct={setSelectedProductId}
+                                selectedOptionKey={selectedOptionKey}
+                                onSelectOption={setSelectedOptionKey}
+                                creating={payment.creating}
+                                onPay={() => void startPayment()}
+                                storageUsage={storageQuery.isError ? undefined : storageQuery.data}
+                                onRetryStorage={storageQuery.isError && !storageQuery.isFetching ? () => void storageQuery.refetch() : undefined}
+                                storageGrants={grantsQuery.data?.grants || []}
+                                onCleanAssets={() => {
+                                    onClose();
+                                    navigate("/assets");
+                                }}
+                            />
+                        ) : (
+                            <div className="workspace-wallet-content is-history">
+                                <div className="workspace-wallet-history-toolbar">
+                                    <div>
+                                        <h3>{t(activeTab === "income" ? "account.wallet.tabIncome" : "account.wallet.tabHistory")}</h3>
+                                        <p>{t(activeTab === "income" ? "account.wallet.incomeDescription" : "account.wallet.historyDescription")}</p>
+                                    </div>
+                                    <Button type="text" icon={<RefreshCw />} loading={walletLoading} onClick={() => void reloadWallet(page)}>
+                                        {t("common.refresh")}
+                                    </Button>
                                 </div>
-                                <Button type="text" icon={<RefreshCw />} loading={walletLoading} onClick={() => void reloadWallet(page)}>
-                                    {t("common.refresh")}
-                                </Button>
-                            </div>
-                            <div className="workspace-wallet-history-scroll">
-                                {walletError ? (
-                                    <div className="workspace-wallet-inline-state is-error">
-                                        <CircleAlert />
-                                        <div>
-                                            <strong>{t("account.wallet.historyLoadFailed")}</strong>
-                                            <span>{walletError}</span>
+                                <div className="workspace-wallet-history-scroll">
+                                    {walletError ? (
+                                        <div className="workspace-wallet-inline-state is-error">
+                                            <CircleAlert />
+                                            <div>
+                                                <strong>{t("account.wallet.historyLoadFailed")}</strong>
+                                                <span>{walletError}</span>
+                                            </div>
+                                            <Button onClick={() => void reloadWallet(page)}>{t("common.retry")}</Button>
                                         </div>
-                                        <Button onClick={() => void reloadWallet(page)}>{t("common.retry")}</Button>
-                                    </div>
-                                ) : walletLoading && !historyWallet ? (
-                                    <Skeleton active paragraph={{ rows: 6 }} />
-                                ) : historyWallet?.entries.length ? (
-                                    <div className="workspace-wallet-ledger">
-                                        {historyWallet.entries.map((entry) => (
-                                            <WalletHistoryRow key={`${entry.type}:${entry.id}`} entry={entry} />
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="workspace-wallet-empty">
-                                        <History />
-                                        <strong>{t(activeTab === "income" ? "account.wallet.incomeEmpty" : "account.wallet.historyEmpty")}</strong>
-                                        <span>{t(activeTab === "income" ? "account.wallet.incomeEmptyHint" : "account.wallet.historyEmptyHint")}</span>
-                                    </div>
-                                )}
+                                    ) : walletLoading && !historyWallet ? (
+                                        <Skeleton active paragraph={{ rows: 6 }} />
+                                    ) : historyWallet?.entries.length ? (
+                                        <div className="workspace-wallet-ledger">
+                                            {historyWallet.entries.map((entry) => (
+                                                <WalletHistoryRow key={`${entry.type}:${entry.id}`} entry={entry} />
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <div className="workspace-wallet-empty">
+                                            <History />
+                                            <strong>{t(activeTab === "income" ? "account.wallet.incomeEmpty" : "account.wallet.historyEmpty")}</strong>
+                                            <span>{t(activeTab === "income" ? "account.wallet.incomeEmptyHint" : "account.wallet.historyEmptyHint")}</span>
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="workspace-wallet-pagination">
+                                    <span>{t("account.wallet.pageOf", { page, total: totalPages })}</span>
+                                    <button
+                                        type="button"
+                                        disabled={page <= 1 || walletLoading}
+                                        aria-label={t("account.layout.pagination.prev")}
+                                        onClick={() => {
+                                            const next = page - 1;
+                                            setPage(next);
+                                            void reloadWallet(next);
+                                        }}
+                                    >
+                                        <ChevronLeft />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={page >= totalPages || walletLoading}
+                                        aria-label={t("account.layout.pagination.next")}
+                                        onClick={() => {
+                                            const next = page + 1;
+                                            setPage(next);
+                                            void reloadWallet(next);
+                                        }}
+                                    >
+                                        <ChevronRight />
+                                    </button>
+                                </div>
                             </div>
-                            <div className="workspace-wallet-pagination">
-                                <span>{t("account.wallet.pageOf", { page, total: totalPages })}</span>
-                                <button
-                                    type="button"
-                                    disabled={page <= 1 || walletLoading}
-                                    aria-label={t("account.layout.pagination.prev")}
-                                    onClick={() => {
-                                        const next = page - 1;
-                                        setPage(next);
-                                        void reloadWallet(next);
-                                    }}
-                                >
-                                    <ChevronLeft />
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={page >= totalPages || walletLoading}
-                                    aria-label={t("account.layout.pagination.next")}
-                                    onClick={() => {
-                                        const next = page + 1;
-                                        setPage(next);
-                                        void reloadWallet(next);
-                                    }}
-                                >
-                                    <ChevronRight />
-                                </button>
-                            </div>
-                        </div>
-                    )}
+                        )}
+                    </div>
                 </div>
             </AppModal>
 
