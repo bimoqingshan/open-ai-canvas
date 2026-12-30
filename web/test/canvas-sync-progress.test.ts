@@ -1579,6 +1579,49 @@ describe("画布云端同步状态收尾", () => {
         expect(useSyncProgressStore.getState().syncingProjects.canvas.phase).toBe("done");
     });
 
+    test.each([
+        { first: 400, second: 503 },
+        { first: 400, second: 503, projectId: "canvas" },
+        { first: 503, second: 400 },
+        { first: 400, second: 422 },
+    ])("批量素材同步保留首错，仅为可恢复的失败安排一次重试：%j", async ({ first, second, projectId }) => {
+        fixture.manualTimers = true;
+        const assets = [first, second].map((status, index) => {
+            const id = `asset-${index}`;
+            const asset = { id, kind: "text", title: id, data: { content: "A" }, metadata: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+            fixture.remoteAssetsById.set(id, structuredClone(asset));
+            fixture.assetWriteErrors.set(id, new ApiError(`failed ${status}`, { status, retryable: status === 503, retryAfterMs: status === 503 ? 3000 : 0 }));
+            return asset;
+        });
+        useAssetStore.setState({ assets });
+        await reloadSession();
+        const edited = assets.map((asset) => ({ ...asset, title: `Edited ${asset.id}` }));
+        useAssetStore.setState({ assets: edited });
+        if (projectId) {
+            const nodes = edited.map(({ id, title }) => ({ id, title, type: "text" as const, position: { x: 0, y: 0 }, width: 200, height: 100, metadata: { assetId: id, content: "A" } }));
+            edit({ title: "Linked assets", nodes: [...live().nodes, ...nodes] });
+        }
+        fixture.timers.clear();
+
+        await expect(sync.saveRemoteUserDataNow(projectId)).rejects.toThrow(`failed ${first}`);
+        if (projectId) expect(fixture.writes).toHaveLength(0);
+        if (first !== 503 && second !== 503) {
+            expect(fixture.timers.size).toBe(0);
+            return;
+        }
+        expect(fixture.timers.size).toBe(1);
+        const [timerId, timer] = [...fixture.timers][0];
+        expect(timer.delay).toBe(3000);
+        fixture.timers.delete(timerId);
+        fixture.assetWriteErrors.clear();
+        timer.callback();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await sync.withRemoteUserDataSyncExclusive(async () => {});
+        for (const asset of edited) expect(fixture.remoteAssetsById.get(asset.id).title).toBe(asset.title);
+        if (projectId) expect(fixture.remote.title).toBe("Linked assets");
+        expect(fixture.timers.size).toBe(0);
+    });
+
     test("服务端移动素材文件夹后调用 acknowledgeRemoteAssetFolderChange 更新基线，不触发冲突副本风暴", async () => {
         fixture.manualTimers = true;
         const asset = { id: "folder-asset", kind: "text", title: "Folder Asset", folderId: "folder-a", data: { content: "A" }, metadata: {}, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };

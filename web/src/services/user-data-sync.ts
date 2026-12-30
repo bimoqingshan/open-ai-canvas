@@ -1227,7 +1227,7 @@ function isSyncEnvironmentPaused() {
 }
 
 function scheduleRemoteUserDataRetry(error: unknown) {
-    if (!isRetryableRemoteSyncError(error) || !activeRemoteUserId || remoteUserDataPhase !== "ready") return false;
+    if (!activeRemoteUserId || remoteUserDataPhase !== "ready") return false;
     if (isSyncEnvironmentPaused() || syncRetryAttempt >= MAX_AUTO_SYNC_RETRIES) {
         if (syncTimer) {
             window.clearTimeout(syncTimer);
@@ -1617,13 +1617,14 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
     if (!activeRemoteUserId) throw new Error("云端同步会话尚未建立，当前内容已保留在本地");
     requireRemoteUserDataBaseline();
     await waitForRemoteProjectLoads(projectId);
+    const failedAssets = new Map<string, unknown>();
     // Share serialization, not outcomes: a foreground save must run its own
     // selected canvas even when a background save of another canvas failed.
     const operation = withRemoteUserDataSyncExclusive(async () => {
         requireRemoteUserDataBaseline();
         if (epoch !== sessionEpoch) throw new Error("账号已切换，已停止旧会话保存");
         if (projectId === undefined) autoSyncQueued = false;
-        await drainRemoteUserDataChanges({ projectId, retry });
+        await drainRemoteUserDataChanges({ projectId, retry, failedAssets });
     });
     syncPromise = operation;
     activeSyncCount += 1;
@@ -1645,9 +1646,11 @@ async function performRemoteUserDataSave(input?: string | readonly string[], ret
         }
     }
     if (syncFailed) {
-        if (epoch === sessionEpoch) scheduleRemoteUserDataRetry(syncError);
-        if (activeSyncCount === 0 && epoch === sessionEpoch && (autoSyncQueued || syncQueued) && !isRetryableRemoteSyncError(syncError)) {
-            scheduleRemoteUserDataSync();
+        if (epoch === sessionEpoch) {
+            // 首错仍交给调用方。并发素材的失败顺序不应决定整批是否重试。
+            const retryError = [syncError, ...failedAssets.values()].find(isRetryableRemoteSyncError);
+            if (retryError !== undefined) scheduleRemoteUserDataRetry(retryError);
+            else if (activeSyncCount === 0 && (autoSyncQueued || syncQueued)) scheduleRemoteUserDataSync();
         }
         throw syncError;
     }
@@ -1856,7 +1859,7 @@ async function applyCanvasOperationsReplayingConcurrentWrites(projectId: string,
     }
 }
 
-type SyncBatchOptions = { projectId?: string | readonly string[]; retry?: PendingCanvasMutation };
+type SyncBatchOptions = { projectId?: string | readonly string[]; retry?: PendingCanvasMutation; failedAssets?: Map<string, unknown> };
 
 async function drainRemoteUserDataChanges(options: SyncBatchOptions = {}) {
     const uploaded = new Map<string, string>();
@@ -2207,7 +2210,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: S
 
     let reconciled = false;
     const assetSyncEpoch = sessionEpoch;
-    const failedAssets = new Map<string, unknown>();
+    const failedAssets = options.failedAssets ?? new Map<string, unknown>();
     const assetIdsToPrefetch = dirtyAssets.filter((asset) => !acknowledgedAssets.get(asset.id) || (incrementalSession && !verifiedAssets.has(asset.id))).map((asset) => asset.id);
     const prefetchedRemoteAssets = await prefetchRemoteAssetsMap(assetIdsToPrefetch, epoch);
     requireCurrentSession();
