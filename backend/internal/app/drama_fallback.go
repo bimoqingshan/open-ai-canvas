@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
@@ -11,6 +12,37 @@ import (
 func dramaModelTransient(call model.ApiCallLog) bool {
 	reason, eligible := dramaCallRetryReason(call)
 	return eligible && (reason == agentModelFailureTransient || reason == agentModelFailureTimeout || call.ErrorCode == string(ReasonUpstreamDNSFailed))
+}
+
+type dramaFallbackHealth struct {
+	total, failures int
+}
+
+func (h dramaFallbackHealth) unhealthy() bool {
+	return h.failures >= 3 && h.failures*100 >= h.total*60
+}
+
+// 目录成功率包含其他用户和内容拒绝。自动切换只参考本人的成功与临时故障。
+func (r *dramaRun) recentFallbackHealth(capability string) (map[string]dramaFallbackHealth, error) {
+	// SQLite 按秒记录时间，查询右端不含边界，需覆盖当前秒内刚完成的请求。
+	end := time.Now().Truncate(time.Second).Add(time.Second)
+	calls, err := r.s.repo.RecentDramaModelCalls(r.project.UserID, capability, end.Add(-5*time.Minute), end, 50)
+	if err != nil {
+		return nil, err
+	}
+	health := make(map[string]dramaFallbackHealth)
+	for _, call := range calls {
+		key := dramaChoiceCacheKey(DramaModelChoice{LogicalModelID: call.LogicalModelID, ChannelID: call.ChannelID, ModelKey: call.Model})
+		sample := health[key]
+		if dramaModelTransient(call.ApiCallLog) {
+			sample.failures++
+		} else if call.Status != model.ApiCallStatusSucceeded {
+			continue
+		}
+		sample.total++
+		health[key] = sample
+	}
+	return health, nil
 }
 
 // 首选项只调整本次目录的顺序，不绕过校验，也不改变其余选项的相对顺序。
@@ -64,9 +96,13 @@ func (r *dramaRun) dramaFallbackChoice(job *model.DramaJob, primary DramaModelCh
 	if err != nil {
 		return primary, &dramaSyncDeferred{err: err}
 	}
+	health, err := r.recentFallbackHealth(intent.Capability)
+	if err != nil {
+		return primary, &dramaSyncDeferred{err: err}
+	}
 	for _, option := range options {
 		choice := option.Choice
-		if dramaChoiceCacheKey(choice) == dramaChoiceCacheKey(primary) {
+		if dramaSameChoice(choice, primary) || health[dramaChoiceCacheKey(choice)].unhealthy() {
 			continue
 		}
 		switch intent.Capability {

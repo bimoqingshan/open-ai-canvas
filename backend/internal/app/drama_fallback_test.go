@@ -3,8 +3,11 @@ package app
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
+
+	"gorm.io/gorm"
 )
 
 func TestDramaFallbackKeepsVideoRequestAndContinuity(t *testing.T) {
@@ -143,10 +146,88 @@ func TestDramaFallbackUsesPricedPermittedChoiceAfterTwoFailures(t *testing.T) {
 	check(primary.ModelKey)
 	run.settings.AutoFallbackModel = true
 	check("preferred")
+	record := func(key string, status model.ApiCallStatus, code int) {
+		t.Helper()
+		if err := db.Create(&model.ApiCallLog{
+			ID: newID(), UserID: run.project.UserID, ChannelID: "channel", Model: key, Capability: "text",
+			RequestKind: "create", Status: status, StatusCode: code,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("preferred", model.ApiCallStatusFailed, 429)
+	record("preferred", model.ApiCallStatusFailed, 503)
+	check("preferred")
+	record("preferred", model.ApiCallStatusSucceeded, 200)
+	record("preferred", model.ApiCallStatusSucceeded, 200)
+	record("preferred", model.ApiCallStatusFailed, 408)
+	check("alternate")
+	for range 3 {
+		record("alternate", model.ApiCallStatusFailed, 503)
+	}
+	check(primary.ModelKey)
+	record("preferred", model.ApiCallStatusSucceeded, 200)
+	check("preferred")
 	if err := db.Model(&model.ApiCallLog{}).Where("id = ?", "two").Updates(map[string]any{"status_code": 400, "error_code": "content_policy"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(primary.ModelKey)
+}
+
+func TestDramaFallbackHealthScopesRecentCreateResults(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		s, db, _, _ := creationTestService(t)
+		checkDramaFallbackHealth(t, s, db)
+	})
+	t.Run("postgres", func(t *testing.T) {
+		_, pg := newProjectNameConflictPostgresService(t)
+		s, db, _, _ := creationTestServiceOnDatabase(t, pg)
+		checkDramaFallbackHealth(t, s, db)
+	})
+}
+
+func checkDramaFallbackHealth(t *testing.T, s *Service, db *gorm.DB) {
+	t.Helper()
+	run := &dramaRun{s: s, project: &model.Project{UserID: "user"}}
+	var logs []model.ApiCallLog
+	now := time.Now()
+	for _, channel := range []string{"a", "b", "c"} {
+		task := model.Task{ID: newID(), UserID: "user", LogicalModelID: "logical"}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		call := model.ApiCallLog{
+			UserID: "user", ChannelID: "a", Model: "same", Capability: "image", RequestKind: "create",
+			Status: model.ApiCallStatusFailed, StatusCode: 503, CreatedAt: now.Add(-time.Minute),
+		}
+		otherUser, poll, text, expired := call, call, call, call
+		otherUser.UserID, poll.RequestKind, text.Capability, expired.CreatedAt = "other", "poll", "text", now.Add(-6*time.Minute)
+		refused, cancelled := call, call
+		refused.ErrorCode, cancelled.ProviderStatus = "content_policy", "cancelled"
+		logical, direct := call, call
+		logical.TaskID, logical.ChannelID = task.ID, channel
+		direct.ChannelID = "unhealthy"
+		logs = append(logs, otherUser, poll, text, expired, refused, cancelled, logical, direct)
+	}
+	for range 51 {
+		logs = append(logs, model.ApiCallLog{
+			UserID: "user", ChannelID: "a", Model: "popular", Capability: "image",
+			RequestKind: "create", Status: model.ApiCallStatusSucceeded, CreatedAt: now,
+		})
+	}
+	for i := range logs {
+		logs[i].ID = newID()
+	}
+	if err := db.CreateInBatches(logs, 10).Error; err != nil {
+		t.Fatal(err)
+	}
+	health, err := run.recentFallbackHealth("image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(health) != 3 || !health["l:logical"].unhealthy() || !health["c:unhealthy:same"].unhealthy() || health["c:a:popular"].total != 50 {
+		t.Fatalf("unexpected health counts: %+v", health)
+	}
 }
 
 func TestDramaFallbackPreferredRedrawRequiresFreshConfirmation(t *testing.T) {

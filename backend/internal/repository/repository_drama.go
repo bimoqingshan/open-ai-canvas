@@ -968,6 +968,28 @@ func (r *Repository) DramaJob(projectID string, id string) (*model.DramaJob, err
 	return &job, nil
 }
 
+type DramaModelCall struct {
+	model.ApiCallLog
+	LogicalModelID string
+}
+
+// 按用户实际选择汇总，逻辑模型跨线路统计，直连模型按渠道和型号区分。
+func (r *Repository) RecentDramaModelCalls(userID, capability string, from, to time.Time, perModel int) ([]DramaModelCall, error) {
+	calls := whereTimeRange(r.db.Table("api_call_logs"), "api_call_logs.created_at", from, to).
+		Select(`api_call_logs.id, api_call_logs.created_at, api_call_logs.status, api_call_logs.status_code,
+			api_call_logs.error_code, api_call_logs.provider_status, COALESCE(tasks.logical_model_id, '') AS logical_model_id,
+			CASE WHEN COALESCE(tasks.logical_model_id, '') = '' THEN api_call_logs.channel_id END AS channel_id,
+			CASE WHEN COALESCE(tasks.logical_model_id, '') = '' THEN api_call_logs.model END AS model`).
+		Joins("LEFT JOIN tasks ON tasks.id = api_call_logs.task_id AND tasks.user_id = api_call_logs.user_id").
+		Where("api_call_logs.user_id = ? AND api_call_logs.capability = ? AND api_call_logs.request_kind = ?", userID, capability, "create").
+		Where("api_call_logs.status IN ?", []model.ApiCallStatus{model.ApiCallStatusSucceeded, model.ApiCallStatusFailed})
+	ranked := r.db.Table("(?) AS calls", calls).
+		Select("calls.*, ROW_NUMBER() OVER (PARTITION BY logical_model_id, channel_id, model ORDER BY created_at DESC, id DESC) AS rn")
+	var results []DramaModelCall
+	err := r.db.Table("(?) AS ranked", ranked).Where("rn <= ?", perModel).Scan(&results).Error
+	return results, err
+}
+
 // LatestDramaJob 返回某集某类工作的最近一条记录，用于回看剧本改编的提示词与模型返回。
 func (r *Repository) LatestDramaJob(projectID string, kind string, episodeID string) (*model.DramaJob, error) {
 	var job model.DramaJob
@@ -2056,18 +2078,7 @@ func (r *Repository) RequeueDramaJobForNewTaskWithPayload(projectID, jobID, task
 func (r *Repository) ResolveInvalidDramaPrompt(next *model.DramaJob, taskID string, revision int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
-		job := tx.Model(&model.DramaJob{}).
-			Where("id = ? AND project_id = ? AND shot_id = ? AND task_id = ? AND kind = ? AND status = ?", next.ID, next.ProjectID, next.ShotID, taskID, model.DramaJobSegmentPrompt, model.DramaJobRunning).
-			Updates(map[string]any{
-				"status": next.Status, "task_id": "", "attempt": next.Attempt, "error": next.Error, "started_at": next.StartedAt, "finished_at": next.FinishedAt,
-				"attempts_json": next.AttemptsJSON, "updated_at": now,
-			})
-		if job.Error != nil {
-			return job.Error
-		}
-		if job.RowsAffected == 0 {
-			return ErrDramaJobChanged
-		}
+		// 与取消作业保持相同的加锁顺序，先更新剧情段，再校验并更新作业。
 		promptStatus := ""
 		if next.Status == model.DramaJobFailed {
 			promptStatus = model.DramaMediaFailed
@@ -2080,6 +2091,18 @@ func (r *Repository) ResolveInvalidDramaPrompt(next *model.DramaJob, taskID stri
 		}
 		if segment.RowsAffected == 0 {
 			return ErrDramaSegmentChanged
+		}
+		job := tx.Model(&model.DramaJob{}).
+			Where("id = ? AND project_id = ? AND shot_id = ? AND task_id = ? AND kind = ? AND status = ?", next.ID, next.ProjectID, next.ShotID, taskID, model.DramaJobSegmentPrompt, model.DramaJobRunning).
+			Updates(map[string]any{
+				"status": next.Status, "task_id": "", "attempt": next.Attempt, "error": next.Error, "started_at": next.StartedAt, "finished_at": next.FinishedAt,
+				"attempts_json": next.AttemptsJSON, "updated_at": now,
+			})
+		if job.Error != nil {
+			return job.Error
+		}
+		if job.RowsAffected == 0 {
+			return ErrDramaJobChanged
 		}
 		return nil
 	})
