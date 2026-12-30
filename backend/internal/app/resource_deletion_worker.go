@@ -18,6 +18,8 @@ import (
 )
 
 const resourceDeletionLease = 2 * time.Minute
+const resourceDeletionAlertAttempts = 30
+const resourceDeletionSlowRetryInterval = 24 * time.Hour
 const incompleteResourceRetention = time.Hour
 const detachedReadyResourceRetention = 24 * time.Hour
 
@@ -522,6 +524,12 @@ func (s *Service) drainResourceDeletionJobsContext(ctx context.Context, limit in
 				}
 				if err := s.deleteStoredResourceObjectContext(drainCtx, job.UserID, resource); err != nil {
 					delay := resourceDeletionRetryDelay(job.Attempts)
+					if job.Attempts >= resourceDeletionAlertAttempts {
+						// 物理删除尚未确认，保留待办供人工排查。对象路径和存储端原始错误不写入告警。
+						delay = resourceDeletionSlowRetryInterval
+						slog.ErrorContext(drainCtx, "resource deletion repeatedly failed; manual review needed",
+							"job_id", job.ID, "resource_id", job.ResourceID, "attempts", job.Attempts, "retry_in", delay)
+					}
 					if retryErr := s.repo.RetryResourceDeletionJob(job.ID, owner, err.Error(), time.Now().Add(delay)); retryErr != nil {
 						log.Printf("resource deletion worker retry update failed for %s: %v", job.ID, retryErr)
 					}

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -401,6 +403,62 @@ func TestResourceDeletionWorkerRemovesObjectAndCompletesOutbox(t *testing.T) {
 	if count != 0 {
 		t.Fatal("completed deletion job was not removed")
 	}
+}
+
+func TestResourceDeletionWorkerSlowsRepeatedFailuresAndRecovers(t *testing.T) {
+	svc, db, dataDir := newResourceDeletionTestService(t)
+	// 目录不能作为文件删除。恢复成文件后，同一条待办应能正常完成。
+	job := model.ResourceDeletionJob{
+		ID: "retry-job", UserID: "user-1", ResourceID: "retry-resource",
+		Provider: "local", ObjectKey: "users/user-1/image/private-name.png",
+		Status: model.ResourceDeletionStatusPending, Attempts: 28, NextAttemptAt: time.Now().Add(-time.Minute),
+	}
+	target := filepath.Join(dataDir, "resources", job.ObjectKey)
+	if err := os.MkdirAll(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for i, delay := range []time.Duration{64 * time.Minute, 24 * time.Hour, 24 * time.Hour} {
+		attempt := 29 + i
+		logs.Reset()
+		before := time.Now()
+		svc.drainResourceDeletionJobs(1)
+		var stored model.ResourceDeletionJob
+		if err := db.First(&stored, "id = ?", job.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != model.ResourceDeletionStatusPending || stored.Attempts != attempt || stored.LastError == "" || stored.LeaseOwner != "" || stored.LeaseExpiresAt != nil {
+			t.Fatalf("unexpected retry state: %+v", stored)
+		}
+		if stored.NextAttemptAt.Before(before.Add(delay)) || stored.NextAttemptAt.After(time.Now().Add(delay)) {
+			t.Fatalf("attempt %d scheduled for %v, want %v delay", attempt, stored.NextAttemptAt, delay)
+		}
+		output := logs.String()
+		alerted := strings.Contains(output, "level=ERROR") && strings.Contains(output, job.ID) && strings.Contains(output, job.ResourceID)
+		if alerted != (attempt >= 30) || strings.Contains(output, job.ObjectKey) || strings.Contains(output, stored.LastError) {
+			t.Fatalf("unexpected alert for attempt %d: %q", attempt, output)
+		}
+		if err := db.Model(&job).Update("next_attempt_at", time.Now().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("image"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	svc.drainResourceDeletionJobs(1)
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("recovered object was not removed: %v", err)
+	}
+	assertModelCount(t, db, &model.ResourceDeletionJob{}, "id = ?", 0, job.ID)
 }
 
 func TestExpiredArchivedAssetCleanupDeletesReferencedAssetAndUsesDeletionOutbox(t *testing.T) {
