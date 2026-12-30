@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaJobRecovery, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
+import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaJobAttempt, DramaJobRecovery, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
 import type { EpisodeRewriteTarget } from "../../src/pages/projects/studio/episode-rewrite-modal";
 
 const dom = new Window({ url: "http://localhost/projects/p1/e/ep1" });
@@ -398,6 +398,7 @@ async function mountRewriteStudio(
         scriptJob?: DramaJob;
         jobs?: DramaJob[];
         queue?: DramaJob[];
+        attempts?: DramaJobAttempt[];
         recovery?: DramaJobRecovery;
         search?: string;
         rewriteReviewRequired?: boolean;
@@ -419,7 +420,7 @@ async function mountRewriteStudio(
         const prior = earlierDetails.get(path);
         if (prior) return prior as never;
         const opened = queue.find((job) => path === `/dramas/p1/jobs/${job.id}`);
-        if (opened) return { job: opened, target: opened.label, attempts: [], recovery: opened.status === "failed" ? options.recovery : undefined } as never;
+        if (opened) return { job: opened, target: opened.label, attempts: options.attempts ?? [], recovery: opened.status === "failed" ? options.recovery : undefined } as never;
         if (path.endsWith("/takes") && earlierDetails.has(path.slice(0, -6))) return { takes: [] } as never;
         switch (path) {
             case "/dramas/p1":
@@ -725,6 +726,24 @@ test("队列只提供可撤出项的入口，确认后保留已取消的历史",
     expect(host.querySelector(".drama-job.is-canceled")?.textContent).toContain(pending.label);
     expect(host.querySelector(".drama-job.is-running")?.textContent).toContain(started.label);
     expect(host.querySelectorAll(".drama-job-cancel")).toHaveLength(0);
+});
+
+test("视频作业详情说明已从关键帧切回常规生成并保留原因", async () => {
+    const job = rewriteScriptJob("running", { id: "fallback", kind: "segment_video", label: "第 1 段视频" });
+    const reason = "关键帧不可用，继续按原模式生成视频：首帧生成失败";
+    await mountRewriteStudio(episodes[1], [rewriteSegment(0)], {
+        mode: "manual",
+        rewriteReviewRequired: false,
+        queue: [job],
+        attempts: [{ status: "keyframe_fallback", at: job.createdAt, error: reason, costMicrocredits: 0 }],
+    });
+    await act(async () => button("展开队列").click());
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>(".drama-job.is-running")!.click());
+    await settle();
+    const attempt = document.querySelector(".drama-jobd-attempt");
+    expect(attempt?.querySelector("strong")?.textContent).toBe("关键帧不可用，已切回常规视频生成");
+    expect(attempt?.textContent).toContain(reason);
 });
 
 for (const [action, kind, label] of [

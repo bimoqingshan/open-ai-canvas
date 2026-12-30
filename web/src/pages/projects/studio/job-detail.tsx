@@ -31,6 +31,7 @@ export const JOB_STATUS_LABEL: Record<string, string> = {
     cancelled: "已取消",
     rejected: "提交被拒绝",
     auto_rewrite: "输出校验未通过，已排队重写",
+    keyframe_fallback: "关键帧不可用，已切回常规视频生成",
 };
 
 export function JobStatusIcon({ status }: { status: string }) {
