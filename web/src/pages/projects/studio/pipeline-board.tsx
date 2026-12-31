@@ -378,7 +378,7 @@ const PipelineRow = memo(function PipelineRow({
                 onWrite={() => actions.onWrite([segment.index])}
                 onDraftChange={(text) => onDraft(segment.id, segment.revision, text)}
                 onOpenModal={() => actions.onOpen(segment.index, undefined, "prompt")}
-                onRegenerate={blocked ? undefined : () => actions.onGenerate([segment.index])}
+                showFailureDetails={settings.safeRewrite && !blocked}
                 // 长提示词很多时只让当前聚焦行创建 contentEditable 和引用胶囊，其他行使用轻量 textarea。
                 highlightLabels={active}
             />

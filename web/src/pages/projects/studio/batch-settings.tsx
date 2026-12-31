@@ -46,7 +46,7 @@ export function BatchSettings({ projectId, production, onClose, onChanged, onAdv
                     <div className="drama-batch-row">
                         <div className="drama-batch-row-text">
                             <span>自动重试</span>
-                            <small>前两次分别等待 5、15 秒，之后每次等待 30 秒。次数用尽后，失败项进入待处理。</small>
+                            <small>图片和视频依次等待 5、15、30、90、180 秒。文本重试最长等待 30 秒。次数用尽后，失败项进入待处理。</small>
                         </div>
                         <Select aria-label="自动重试次数" value={settings.mediaRetries ?? 3} options={[1, 2, 3, 4, 5].map((v) => ({ value: v, label: `${v} 次` }))} onChange={(mediaRetries) => patch({ mediaRetries })} />
                     </div>

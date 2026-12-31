@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +76,12 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 	}
 	var videoSeconds int
 	switch capability {
+	case "audio":
+		if profile != nil && !isAudioTranscriptionProtocol(protocol) {
+			if err := applyAudioTestSettings(&input, profile.Audio); err != nil {
+				return nil, err
+			}
+		}
 	case "image":
 		imageProfile := profile.Image
 		input.ImageCapability = imageProfile
@@ -144,6 +151,33 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 		return nil, WrapAppError(status, "模型测试失败："+providerUserFacingErrorMessage(err), err)
 	}
 	return &AdminChannelModelTestResult{DurationMs: time.Since(startedAt).Milliseconds()}, nil
+}
+
+func applyAudioTestSettings(input *canvasGenerationInput, profile *AudioCapabilityConfig) error {
+	if limit := profile.PromptMaxChars; limit > 0 && len(input.Prompt) > limit {
+		input.Prompt = input.Prompt[:limit] // 测试文本仅含 ASCII 字符。
+	}
+	if slices.Contains(profile.RequiredOptions, "audioInstructions") {
+		input.Config.AudioInstructions = "自然"
+		if profile.InstructionsMaxChars == 1 {
+			input.Config.AudioInstructions = "读"
+		}
+	}
+	for key, target := range map[string]*string{
+		"audioVoice": &input.Config.AudioVoice, "audioFormat": &input.Config.AudioFormat,
+		"audioSpeed": &input.Config.AudioSpeed, "audioInstructions": &input.Config.AudioInstructions,
+	} {
+		constraint, ok := profile.Options[key]
+		if !ok || matchOptionConstraint(key, constraint, *target) {
+			continue
+		}
+		if constraint.Min != nil {
+			*target = strconv.FormatFloat(*constraint.Min, 'f', -1, 64)
+		} else if len(constraint.Values) > 0 {
+			*target = providerConfigOptionValue(constraint.Values[0])
+		}
+	}
+	return validateAudioTaskCapability(profile, *input)
 }
 
 // videoTestResolution 选能力配置里最低的分辨率：测试会真实计费，只需验证能否提交。

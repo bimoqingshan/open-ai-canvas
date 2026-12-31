@@ -1,4 +1,4 @@
-import { imageSizeRequest, type ImageCapabilityConfig } from "@/lib/model-capabilities";
+import { imageSizeRequest, referenceImageBoundsError, type ImageCapabilityConfig } from "@/lib/model-capabilities";
 import type { ReferenceImage } from "@/types/image";
 
 const QUALITY_BASE: Record<string, number> = {
@@ -136,6 +136,8 @@ export function validateImageCapability(profile: ImageCapabilityConfig, referenc
     if (references.length > profile.references.maxImages) throw new Error(`当前图片模型最多支持 ${profile.references.maxImages} 张参考图`);
     if (mask && !profile.references.maskSupported) throw new Error("当前图片模型不支持蒙版编辑");
     if (profile.references.maxImageBytes > 0 && references.some((image) => (image.bytes || 0) > profile.references.maxImageBytes)) throw new Error("参考图片文件超过当前模型大小限制");
+    const boundsError = referenceImageBoundsError(profile.references, references);
+    if (boundsError) throw new Error(boundsError);
 }
 
 export function normalizeVolcengineArkImageSize(size: string | undefined) {

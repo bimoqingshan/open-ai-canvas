@@ -45,7 +45,7 @@ func TestOfficialAssetHasReferencesAcrossSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&model.OfficialAssetImport{}, &model.CanvasProject{}, &model.CanvasSnapshot{}, &model.CanvasSnapshotResource{}, &model.Asset{}, &model.AssetVersion{}, &model.AssetRepresentation{}, &model.VoiceProfile{}); err != nil {
+	if err = db.AutoMigrate(&model.OfficialAssetImport{}, &model.CanvasProject{}, &model.CanvasSnapshot{}, &model.CanvasSnapshotResource{}, &model.Asset{}, &model.AssetVersion{}, &model.AssetRepresentation{}, &model.VoiceProfile{}, &model.UserAppearance{}); err != nil {
 		t.Fatal(err)
 	}
 	repo := New(db)
@@ -57,6 +57,11 @@ func TestOfficialAssetHasReferencesAcrossSources(t *testing.T) {
 		}
 	}
 	check(false)
+	if err = db.Create(&model.UserAppearance{UserID: "user", AssistantResourceID: "image-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	db.Exec("DELETE FROM user_appearances")
 	if err = db.Create(&model.CanvasProject{ID: "canvas", UserID: "user", PayloadJSON: `{"nodes":[{"metadata":{"officialAssetId":"official-1"}}]}`}).Error; err != nil {
 		t.Fatal(err)
 	}

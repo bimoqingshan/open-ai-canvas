@@ -13,19 +13,22 @@ import (
 )
 
 const (
-	dramaRepairJSON  = "repair_json"
-	dramaRedrawImage = "redraw_image"
+	dramaRepairJSON       = "repair_json"
+	dramaRedrawImage      = "redraw_image"
+	dramaSafeRewrite      = "safe_rewrite"
+	dramaApplySafeRewrite = "apply_safe_rewrite"
 )
 
 type dramaRecoveryPlan struct {
-	offer DramaJobRecovery
-	task  *model.Task
-	order *model.BillingOrder
+	offer   DramaJobRecovery
+	task    *model.Task
+	order   *model.BillingOrder
+	preview *DramaSafeRewritePreview
 }
 
 func (s *Service) RecoverDramaJob(userID, projectID, jobID string, req RecoverDramaJobRequest) (DramaJobView, error) {
-	if !req.ConfirmCharge || req.SourceTaskID == "" || req.Token == "" || (req.Action != dramaRepairJSON && req.Action != dramaRedrawImage) {
-		return DramaJobView{}, BadAuthRequest("请确认本次整理或重绘可能再次扣费")
+	if !req.ConfirmCharge || req.SourceTaskID == "" || req.Token == "" || (req.Action != dramaRepairJSON && req.Action != dramaRedrawImage && req.Action != dramaSafeRewrite && req.Action != dramaApplySafeRewrite) {
+		return DramaJobView{}, BadAuthRequest("请确认本次处理可能再次扣费")
 	}
 	project, row, err := s.dramaForUser(userID, projectID)
 	if err != nil {
@@ -47,14 +50,19 @@ func (s *Service) RecoverDramaJob(userID, projectID, jobID string, req RecoverDr
 	if err != nil {
 		return DramaJobView{}, err
 	}
-	if plan == nil || plan.offer.Action != req.Action || plan.offer.Token != req.Token {
+	if plan == nil || plan.task == nil || plan.offer.Action != req.Action || plan.offer.Token != req.Token {
 		return DramaJobView{}, conflict
 	}
 	// 只提交这一次被确认的调用。保留原作业历史和作品暂停状态，不调用全局恢复或按范围重试。
-	job.Attempt++
-	job.StartedAt, job.FinishedAt = nil, nil
-	_, err = s.commitDramaTask(job, plan.task, plan.order, func(tx *repository.Repository) error {
-		return admitDramaJobRecovery(tx, row, job, source, plan.order)
+	bind := bindDramaRunningTask
+	if req.Action == dramaSafeRewrite {
+		bind = bindDramaSafeRewritePreview
+	} else {
+		job.Attempt++
+		job.StartedAt, job.FinishedAt = nil, nil
+	}
+	_, err = s.commitDramaTask(job, plan.task, plan.order, bind, func(tx *repository.Repository) error {
+		return admitDramaJobRecovery(tx, row, job, source, plan)
 	})
 	if errors.Is(err, repository.ErrDramaJobChanged) || errors.Is(err, gorm.ErrRecordNotFound) {
 		return DramaJobView{}, conflict
@@ -66,7 +74,7 @@ func (s *Service) RecoverDramaJob(userID, projectID, jobID string, req RecoverDr
 	return dramaJobView(*job), nil
 }
 
-func admitDramaJobRecovery(tx *repository.Repository, row *model.DramaProduction, job *model.DramaJob, source *model.Task, order *model.BillingOrder) error {
+func admitDramaJobRecovery(tx *repository.Repository, row *model.DramaProduction, job *model.DramaJob, source *model.Task, plan *dramaRecoveryPlan) error {
 	if _, err := tx.DramaProductionStatusForUpdate(row.ProjectID); err != nil {
 		return err
 	}
@@ -88,8 +96,17 @@ func admitDramaJobRecovery(tx *repository.Repository, row *model.DramaProduction
 	if err != nil {
 		return err
 	}
-	if latest.Status != model.TaskStatusSucceeded || latest.InputJSON != source.InputJSON || latest.ResultJSON != source.ResultJSON || latest.ProjectID != job.ProjectID || latest.BillingOrderID != source.BillingOrderID {
+	if latest.Status != source.Status || latest.InputJSON != source.InputJSON || latest.ResultJSON != source.ResultJSON || latest.ProjectID != job.ProjectID || latest.BillingOrderID != source.BillingOrderID || latest.Prompt != source.Prompt || latest.MediaRecoveryJSON != source.MediaRecoveryJSON {
 		return repository.ErrDramaJobChanged
+	}
+	if plan.preview != nil {
+		preview, err := dramaSafeRewritePreview(tx, stored, latest, plan.preview.TaskID)
+		if err != nil {
+			return err
+		}
+		if preview != *plan.preview {
+			return repository.ErrDramaJobChanged
+		}
 	}
 	ok, err := dramaRecoveryTarget(tx, current, stored, source)
 	if err != nil {
@@ -105,7 +122,7 @@ func admitDramaJobRecovery(tx *repository.Repository, row *model.DramaProduction
 		}
 		spent := totals[current.ProjectID]
 		remaining := current.BudgetMicrocredits - spent.ChargedMicrocredits() - spent.HeldMicrocredits()
-		if remaining <= 0 || order != nil && order.AmountMicrocredits > remaining {
+		if remaining <= 0 || plan.order != nil && plan.order.AmountMicrocredits > remaining {
 			err := BadAuthRequest("作品剩余预算不足，未提交新的生成任务")
 			err.Reason = ReasonDramaBudget
 			return err
@@ -133,12 +150,15 @@ func isDramaRecoveryTask(task *model.Task) bool {
 			Recovery string `json:"dramaRecovery"`
 		} `json:"metadata"`
 	}
-	return json.Unmarshal([]byte(task.InputJSON), &input) == nil && (input.Metadata.Recovery == dramaRepairJSON || input.Metadata.Recovery == dramaRedrawImage)
+	return json.Unmarshal([]byte(task.InputJSON), &input) == nil && (input.Metadata.Recovery == dramaRepairJSON || input.Metadata.Recovery == dramaRedrawImage || input.Metadata.Recovery == dramaApplySafeRewrite)
 }
 
 // 失败的分镜会清掉 TaskID，原始输出仍保存在最后一次尝试中。不能从任意历史任务挑一份重新付费。
 func dramaRecoverySource(job *model.DramaJob, task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSucceeded || job.Status != model.DramaJobFailed || !dramaTaskMatchesJob(task, job) || isDramaRecoveryTask(task) {
+	if task == nil || job.Status != model.DramaJobFailed || !dramaTaskMatchesJob(task, job) || isDramaRecoveryTask(task) {
+		return false
+	}
+	if task.Status != model.TaskStatusSucceeded && !(task.Status == model.TaskStatusFailed && task.ID == job.TaskID && dramaMediaTaskMatchesJob(task, job) && !dramaKeyframePending(job)) {
 		return false
 	}
 	if job.TaskID != "" && job.TaskID != task.ID {
@@ -149,7 +169,7 @@ func dramaRecoverySource(job *model.DramaJob, task *model.Task) bool {
 		return false
 	}
 	last := attempts[len(attempts)-1]
-	return last.TaskID == task.ID && last.Status == string(model.TaskStatusSucceeded)
+	return last.TaskID == task.ID && last.Status == string(task.Status)
 }
 
 func (s *Service) planDramaJobRecovery(project *model.Project, row *model.DramaProduction, job *model.DramaJob, source *model.Task) (*dramaRecoveryPlan, error) {
@@ -164,12 +184,12 @@ func (s *Service) planDramaJobRecovery(project *model.Project, row *model.DramaP
 		if err != nil {
 			return nil, err
 		}
-		if _, _, settled := dramaOrderSpend(*order); !settled || order.TaskID != source.ID || order.UserID != source.UserID {
+		if _, _, settled := dramaOrderSpend(*order); !settled || order.TaskID != source.ID || order.UserID != source.UserID || (source.Status == model.TaskStatusFailed && order.Status != model.BillingStatusRefunded) {
 			return nil, nil
 		}
 	}
 	settings, err := parseDramaSettingsStrict(row.SettingsJSON)
-	if err != nil {
+	if err != nil || (source.Status == model.TaskStatusFailed && !settings.SafeRewrite) {
 		return nil, nil
 	}
 	run := &dramaRun{s: s, project: project, production: row, settings: settings}
@@ -181,13 +201,15 @@ func (s *Service) planDramaJobRecovery(project *model.Project, row *model.DramaP
 		return nil, err
 	}
 	var plan *dramaRecoveryPlan
-	if job.Kind == model.DramaJobCastImage {
+	if source.Status == model.TaskStatusFailed {
+		plan, err = run.safeRewritePlan(job, source)
+	} else if job.Kind == model.DramaJobCastImage {
 		plan, err = run.redrawImagePlan(job, source)
 	} else {
 		plan, err = run.repairJSONPlan(job, source)
 	}
-	if err != nil || plan == nil {
-		return nil, err
+	if err != nil || plan == nil || plan.task == nil {
+		return plan, err
 	}
 	// 确认仅对这份源结果、这次作业状态和展示时的模型选择有效。
 	plan.offer.SourceTaskID = source.ID
@@ -195,7 +217,7 @@ func (s *Service) planDramaJobRecovery(project *model.Project, row *model.DramaP
 		plan.offer.ReservedMicrocredits = plan.order.AmountMicrocredits
 	}
 	plan.offer.Token = creationHash([]any{job.ID, job.UpdatedAt, job.PayloadJSON, source.ID, source.ResultJSON, row.Revision, row.SettingsJSON,
-		plan.offer.Action, plan.offer.ModelLabel, plan.task.LogicalModelID, plan.task.LogicalModelRevisionID, plan.task.ChannelModelID, plan.task.Model, plan.offer.ReservedMicrocredits})
+		plan.offer.Action, plan.offer.ModelLabel, plan.task.LogicalModelID, plan.task.LogicalModelRevisionID, plan.task.ChannelModelID, plan.task.Model, plan.offer.ReservedMicrocredits, plan.preview, source.Prompt, source.InputJSON})
 	return plan, nil
 }
 
@@ -216,6 +238,9 @@ func (r *dramaRun) prepareRecoveryPlan(action string, choice DramaModelChoice, r
 }
 
 func dramaRecoveryTarget(repo *repository.Repository, row *model.DramaProduction, job *model.DramaJob, source *model.Task) (bool, error) {
+	if source.Status == model.TaskStatusFailed {
+		return dramaSafeRewriteTarget(repo, job, source)
+	}
 	if job.Kind == model.DramaJobCastImage {
 		current, err := repo.LatestFailedDramaMediaJobs(job.ProjectID, repository.DramaRetryTargets{Casts: []string{job.CastID}})
 		return len(current) == 1 && current[0].ID == job.ID, err

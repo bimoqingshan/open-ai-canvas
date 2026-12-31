@@ -1,6 +1,8 @@
 import { useId, type ReactNode } from "react";
 import { Input, InputNumber, Radio, Select } from "antd";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
+import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
+import { logicalOptionMatches } from "@/lib/model-selection";
 import {
     audioFormatOptionsForConfig,
     audioSpeedLabel,
@@ -40,10 +42,17 @@ export function AudioSettingsPanel({ config, voicePicker, referenceAudioLabels, 
     const evoLinkSeed = isEvoLinkSeedAudioConfig(config);
     const qwenAudio = isEvoLinkQwenAudioConfig(config);
     const miniMax = isMiniMaxSpeechConfig(config);
+    const profile = modelCapabilityConfigFor(config, config.model || config.audioModel).audio;
+    const instructionsRequired = profile?.requiredOptions?.includes("audioInstructions");
+    const instructionsLabel = instructionsRequired ? "声音指令（必填）" : qwenAudio ? "声音指令（可选）" : "声音指令";
+    const disabledOption = (key: string, value: string) => {
+        const rule = profile?.options?.[key];
+        return Boolean(rule && !logicalOptionMatches(key, rule, value));
+    };
     const voice = normalizeAudioVoiceForConfig(config, config.audioVoice);
-    const voices = audioVoiceOptionsForConfig(config);
-    const currentVoice = voices.some((item) => item.value === voice) ? voices : [{ value: voice, label: voice || "不指定音色" }, ...voices];
-    const formats = audioFormatOptionsForConfig(config);
+    const voices = audioVoiceOptionsForConfig(config).map((item) => ({ ...item, disabled: disabledOption("audioVoice", item.value) }));
+    const currentVoice = voices.some((item) => item.value === voice) ? voices : [{ value: voice, label: voice || "不指定音色", disabled: Boolean(voice) && disabledOption("audioVoice", voice) }, ...voices];
+    const formats = audioFormatOptionsForConfig(config).map((item) => ({ ...item, disabled: disabledOption("audioFormat", item.value) }));
     const format = normalizeAudioFormatForConfig(config, config.audioFormat);
     const speed = normalizeAudioSpeedValue(config.audioSpeed);
     const selectVoice = (value: string) => onConfigChange("audioVoice", value);
@@ -175,12 +184,17 @@ export function AudioSettingsPanel({ config, voicePicker, referenceAudioLabels, 
                         </p>
                     ) : (
                         <>
-                            <Radio.Group aria-label="常用语速" value={speed} options={["0.75", "1", "1.25", "1.5"].map((value) => ({ value, label: audioSpeedLabel(value) }))} onChange={(event) => onConfigChange("audioSpeed", event.target.value)} />
+                            <Radio.Group
+                                aria-label="常用语速"
+                                value={speed}
+                                options={["0.75", "1", "1.25", "1.5"].map((value) => ({ value, label: audioSpeedLabel(value), disabled: disabledOption("audioSpeed", value) }))}
+                                onChange={(event) => onConfigChange("audioSpeed", event.target.value)}
+                            />
                             <InputNumber
                                 aria-label="自定义语速"
                                 min={miniMax || evoLinkSeed || qwenAudio ? 0.5 : 0.25}
                                 max={miniMax || evoLinkSeed || qwenAudio ? 2 : 4}
-                                step={0.05}
+                                step={profile?.options?.audioSpeed?.step ?? 0.05}
                                 value={Number(speed)}
                                 className="w-full"
                                 onChange={(value) => {
@@ -201,8 +215,15 @@ export function AudioSettingsPanel({ config, voicePicker, referenceAudioLabels, 
                     </p>
                 ) : qwenAudio ? (
                     <label className="flex flex-col gap-2 text-xs" style={{ color: theme.node.muted }}>
-                        声音指令（可选）
-                        <Input.TextArea aria-label="声音指令" rows={3} value={config.audioInstructions || ""} placeholder="例如：用自然、平静的语气说" onChange={(event) => onConfigChange("audioInstructions", event.target.value)} />
+                        {instructionsLabel}
+                        <Input.TextArea
+                            aria-label="声音指令"
+                            aria-required={instructionsRequired}
+                            rows={3}
+                            value={config.audioInstructions || ""}
+                            placeholder="例如：用自然、平静的语气说"
+                            onChange={(event) => onConfigChange("audioInstructions", event.target.value)}
+                        />
                         <span>提示词只写要朗读的文本。可填写系统音色或已有的自定义音色 ID；自定义音色由独立的 Voice Enrollment 接口创建，有效期由 EvoLink 控制。</span>
                     </label>
                 ) : doubao ? (
@@ -221,8 +242,15 @@ export function AudioSettingsPanel({ config, voicePicker, referenceAudioLabels, 
                     </p>
                 ) : (
                     <label className="flex flex-col gap-2 text-xs" style={{ color: theme.node.muted }}>
-                        声音指令
-                        <Input.TextArea aria-label="声音指令" rows={3} value={config.audioInstructions || ""} placeholder="例如：自然、温暖的旁白" onChange={(event) => onConfigChange("audioInstructions", event.target.value)} />
+                        {instructionsLabel}
+                        <Input.TextArea
+                            aria-label="声音指令"
+                            aria-required={instructionsRequired}
+                            rows={3}
+                            value={config.audioInstructions || ""}
+                            placeholder="例如：自然、温暖的旁白"
+                            onChange={(event) => onConfigChange("audioInstructions", event.target.value)}
+                        />
                     </label>
                 )}
             </section>

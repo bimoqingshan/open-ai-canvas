@@ -129,6 +129,10 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (*model.Task,
 	if prompt == "" {
 		return nil, errors.New("prompt is required")
 	}
+	// 音频执行器在输入提示词为空时使用任务提示词，路由与长度校验也应看到同一份正文。
+	if inputPrompt, ok := normalizedInput["prompt"].(string); normalizedInput["mode"] == "audio" && (normalizedInput["prompt"] == nil || (ok && strings.TrimSpace(inputPrompt) == "")) {
+		normalizedInput["prompt"] = prompt
+	}
 	// Fail admission before queueing or charging; the worker validates again in
 	// case a tool is deleted or its visibility changes while queued.
 	toolMode, _ := normalizedInput["mode"].(string)

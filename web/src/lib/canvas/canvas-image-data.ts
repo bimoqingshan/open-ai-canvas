@@ -1,5 +1,17 @@
 import { loadRasterImage } from "@/lib/image-raster";
-import { planImageTiles, resolveCropPixels, resolveUpscaleSize, type ImageCropRect, type ImageSplitParams, type ImageSplitPiece, type ImageUpscaleAlgorithm, type ImageUpscaleParams, type PixelSize } from "./image-operation-plan";
+import {
+    detectedImageTiles,
+    planImageTiles,
+    resolveCropPixels,
+    resolveUpscaleSize,
+    type DetectedImageGrid,
+    type ImageCropRect,
+    type ImageSplitParams,
+    type ImageSplitPiece,
+    type ImageUpscaleAlgorithm,
+    type ImageUpscaleParams,
+    type PixelSize,
+} from "./image-operation-plan";
 
 export { MAX_UPSCALE_LONG_EDGE, resolveUpscaleSize } from "./image-operation-plan";
 export type { ImageCropRect, ImageSplitParams, ImageSplitPiece, ImageUpscaleAlgorithm, ImageUpscaleParams } from "./image-operation-plan";
@@ -33,9 +45,10 @@ export async function cropDataUrl(source: string, selection?: ImageCropRect): Pr
     return renderPng(picture, { region, output: { width: region.width, height: region.height }, sampling: "nearest" });
 }
 
-export async function splitDataUrl(source: string, grid: ImageSplitParams): Promise<ImageSplitPiece[]> {
+export async function splitDataUrl(source: string, grid: ImageSplitParams | DetectedImageGrid): Promise<ImageSplitPiece[]> {
     const picture = await loadRasterImage(source);
-    return planImageTiles(dimensions(picture), grid).map((region) => ({
+    const tiles = "cells" in grid ? detectedImageTiles(dimensions(picture), grid) : planImageTiles(dimensions(picture), grid);
+    return tiles.map((region) => ({
         row: region.row,
         column: region.column,
         dataUrl: renderPng(picture, { region, output: { width: region.width, height: region.height }, sampling: "nearest" }),

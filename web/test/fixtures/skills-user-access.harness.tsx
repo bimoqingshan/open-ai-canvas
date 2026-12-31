@@ -26,7 +26,7 @@ for (const [key, value] of Object.entries({
     globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 }
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { App, ConfigProvider } = await import("antd");
@@ -40,6 +40,7 @@ const { SkillEditorDrawer } = await import("@/pages/skills/skill-editor-drawer")
 const { PromptSkillField } = await import("@/pages/projects/prompt-skill");
 const { DramaTextSteps } = await import("@/pages/projects/step-settings");
 const { AssetSchemePicker } = await import("@/pages/projects/asset-scheme");
+const { CreationSkillModal } = await import("@/pages/create/creation-skill-picker");
 
 const skill: Skill = {
     skillId: "legacy-owned",
@@ -91,16 +92,19 @@ let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 let request: ReturnType<typeof spyOn<typeof apiClient, "request">>;
 let catalogSkill: Skill;
+let installRequest: Promise<Skill> | undefined;
 
 beforeEach(() => {
     catalogSkill = skill;
+    installRequest = undefined;
     useUserStore.setState({ hydrated: true, user: { id: "member", username: "member", displayName: "Member", role: "user", status: "active" } });
     request = spyOn(apiClient, "request").mockImplementation((async (config) => {
         let data: unknown;
         if (config.url?.startsWith("/skills?")) {
             const params = new URLSearchParams(config.url.split("?")[1]);
             const firstPage = params.get("scope") === "available" ? Array.from({ length: 20 }, (_, index) => ({ ...skill, skillId: `other-${index}`, skillName: `库内技能${index}` })) : [];
-            const rows = [...firstPage, catalogSkill].filter((item) => item.skillName.includes(params.get("search") || ""));
+            const additional = installRequest && params.get("scope") === "public" ? [{ ...skill, skillId: "new-skill", skillName: "镜头设计", isAdded: false, isOwner: false }] : [];
+            const rows = [...firstPage, catalogSkill, ...additional].filter((item) => item.skillName.includes(params.get("search") || ""));
             const page = Number(params.get("page") || 1);
             const pageSize = Number(params.get("pageSize") || 20);
             const hasMore = page * pageSize < rows.length;
@@ -109,6 +113,7 @@ beforeEach(() => {
         else if (config.url === "/skills/recommendations") data = { industries: [] };
         else if (config.url === "/dramas/models") data = { options: { text: [], image: [], video: [] } };
         else if (config.url === "/skills/added") data = { skills: [catalogSkill] };
+        else if (config.method === "post" && config.url === "/skills/new-skill/add" && installRequest) data = { skill: await installRequest };
         else if (config.url === "/skills/curation") data = { enabled: false, revision: 0, categories: [], assignments: [] };
         else if (config.url === "/skills/library-categories") data = { categories: [], totalCount: 1, uncategorizedCount: 1 };
         else if (config.url === "/skills/legacy-owned/files") data = { files: [file, { ...file, path: "references/h3-format.md" }, { ...file, path: "references/long-guide.md", size: 600_000 }, { ...file, path: "scripts/tests/case05_general_bad.md" }] };
@@ -134,6 +139,64 @@ afterAll(() => {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
     }
+});
+
+test.each([false, true])("创作技能库可多选、安装并移除，切换账号后忽略旧安装结果（换号 %s）", async (switchAccount) => {
+    const pending = Promise.withResolvers<Skill>();
+    installRequest = pending.promise;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const changes: string[] = [];
+    const Fixture = () => {
+        const [installed, setInstalled] = useState<Skill[]>([]);
+        const [selected, setSelected] = useState<string[]>([]);
+        return (
+            <CreationSkillModal
+                open
+                installedSkills={installed}
+                selectedSkillIds={selected}
+                onClose={() => {}}
+                onInstalledSkillsChange={setInstalled}
+                onToggle={(id) => {
+                    changes.push(id);
+                    setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+                }}
+            />
+        );
+    };
+    await act(async () =>
+        root.render(
+            <ConfigProvider theme={{ token: { motion: false } }}>
+                <App>
+                    <QueryClientProvider client={client}>
+                        <Fixture />
+                    </QueryClientProvider>
+                </App>
+            </ConfigProvider>,
+        ),
+    );
+    const actions = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".canvas-agent-skill-card-action button"));
+    const count = () => document.querySelector(".canvas-agent-skill-library-count")?.textContent;
+    for (let attempt = 0; !actions().length && attempt < 30; attempt++) await act(async () => Bun.sleep(10));
+    expect(actions()).toHaveLength(2);
+    expect(actions()[1].textContent).toContain("安装并固定");
+    await act(async () => actions()[0].click());
+    expect(count()).toContain("1 / 4");
+    await act(async () => actions()[1].click());
+    expect(request.mock.calls.filter(([config]) => config.url === "/skills/new-skill/add")).toHaveLength(1);
+    if (switchAccount) await act(async () => useUserStore.setState({ user: { ...useUserStore.getState().user!, id: "another-member" } }));
+    await act(async () => pending.resolve({ ...skill, skillId: "new-skill", skillName: "镜头设计" }));
+    if (switchAccount) {
+        expect(changes).toEqual(["legacy-owned"]);
+        await act(async () => useUserStore.setState({ user: null }));
+        expect(document.querySelector(".canvas-agent-skill-library-shell")).toBeNull();
+    } else {
+        expect(count()).toContain("2 / 4");
+        expect(actions()[1].getAttribute("aria-pressed")).toBe("true");
+        await act(async () => actions()[0].click());
+        expect(count()).toContain("1 / 4");
+        expect(changes).toEqual(["legacy-owned", "new-skill", "legacy-owned"]);
+    }
+    client.clear();
 });
 
 test("普通用户能在真实技能页浏览正文，旧技能所有者也没有上传或编辑入口", async () => {

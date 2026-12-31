@@ -547,6 +547,67 @@ for (const inModal of [true, false]) {
     });
 }
 
+test.each([320, 720])("宽度 %d 的引用菜单按类型统计和搜索，键盘只提交筛选后的候选", async (preferredWidth) => {
+    const host = document.createElement("div");
+    const anchor = document.createElement("textarea");
+    document.body.append(host, anchor);
+    const root = createRoot(host);
+    const items: CanvasResourceReference[] = [
+        { id: "img", nodeId: "img", kind: "image", label: "人物照片", title: "人物照片", active: true },
+        { id: "skill", nodeId: "skill", kind: "skill", label: "分镜编排", title: "分镜编排", active: true },
+        { id: "clip", nodeId: "clip", kind: "video", label: "镜头片段", title: "镜头片段", active: true, category: "other" },
+    ];
+    const selected: string[] = [];
+    const keyboardRef = { current: null as import("@/components/canvas/canvas-mention-menu").MentionMenuKeyboard | null };
+    const render = async (query = "") =>
+        act(async () =>
+            root.render(
+                <MentionMenu
+                    anchor={anchor}
+                    preferredWidth={preferredWidth}
+                    connectedReferences={items.slice(0, 2)}
+                    assetReferences={items.slice(2)}
+                    filteredReferences={items.filter((item) => item.title.includes(query))}
+                    query={query}
+                    cursorOffset={0}
+                    keyboardRef={keyboardRef}
+                    onQueryChange={() => {}}
+                    onClose={() => {}}
+                    onSelect={(item) => selected.push(item.id)}
+                />,
+            ),
+        );
+    const filter = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".canvas-resource-mention-filters button")).find((button) => button.textContent?.startsWith(name))!;
+    const key = async (key: string) =>
+        act(async () => {
+            expect(keyboardRef.current!.handleKeyDown({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false })).toBe(true);
+        });
+    try {
+        await render();
+        expect(filter("全部").textContent).toBe("全部3");
+        await key("ArrowDown");
+        await act(async () => filter("视频").click());
+        expect(filter("视频").getAttribute("aria-pressed")).toBe("true");
+        const results = () => document.querySelector(".canvas-resource-mention-scroll")!.textContent;
+        expect(results()).toContain("镜头片段");
+        expect(results()).not.toContain("人物照片");
+        await render("分镜");
+        expect(filter("视频").textContent).toBe("视频0");
+        expect(filter("技能").textContent).toBe("技能1");
+        expect(results()).toContain("没有匹配的引用");
+        await key("Enter");
+        expect(selected).toEqual([]);
+        await act(async () => filter("技能").click());
+        await key("ArrowDown");
+        await key("Enter");
+        expect(selected).toEqual(["skill"]);
+    } finally {
+        await act(async () => root.unmount());
+        anchor.remove();
+        host.remove();
+    }
+});
+
 test("画廊详情面板不重复渲染同名标题并保留槽位编号", async () => {
     const host = document.createElement("div");
     const anchor = document.createElement("textarea");

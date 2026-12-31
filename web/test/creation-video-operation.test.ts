@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { assignVideoFrames, creationVideoMetadata, creationVideoRequirements } from "@/pages/create/creation-video-frames";
 import { modelQuoteRequest } from "@/lib/model-pricing";
 import { modelCompatibilityError, resolveVideoOperationForModel, type ModelRequirements } from "@/lib/model-selection";
 import { createModelChannel, defaultConfig, encodeChannelModel, type AiConfig } from "@/stores/use-config-store";
@@ -31,6 +32,23 @@ function videoRequirements(input: Partial<NonNullable<ModelRequirements["input"]
 }
 
 describe("首页与灵感广场视频模式默认全能参考与回退", () => {
+    test("同样两张图片可显式切换首尾帧和全能参考，报价和请求操作一致", () => {
+        const channel = createModelChannel({ id: "ark", scope: "system", interfaceType: "volcengine-ark-video", models: ["seedance-2.0"], modelCosts: [{ model: "seedance-2.0", capability: "video", unitPriceMicrocredits: 100 }] });
+        const config = configWithChannel(channel, "seedance-2.0");
+        const images = ["first", "last"].map((id) => ({ id, name: id, type: "image/png", previewUrl: "", dataUrl: "", storageKey: "resource:" + id }));
+        for (const mode of ["all", "frames"] as const) {
+            const requirements = creationVideoRequirements(mode, images, true);
+            const operation = mode === "frames" ? "image_to_video" : "reference_to_video";
+            const metadata = creationVideoMetadata(config, config.videoModel, requirements, images);
+            expect(modelCompatibilityError(config, config.videoModel, requirements)).toBe("");
+            expect(modelQuoteRequest(config, config.videoModel, "video", requirements)?.intent.operation).toBe(operation);
+            expect(metadata.videoEditOperation).toBe(operation);
+            if (mode === "frames") expect(metadata).toMatchObject({ videoStartFrameNodeId: "first", videoEndFrameNodeId: "last" });
+            else expect(metadata).not.toHaveProperty("videoStartFrameNodeId");
+        }
+        expect(assignVideoFrames({ mode: "frames", last: "last" }, images.slice(1))).toEqual({ first: undefined, last: images[1] });
+        expect(assignVideoFrames({ mode: "frames", last: "last" }, [images[1], images[0]])).toEqual({ first: images[0], last: images[1] });
+    });
     test("同时支持全能参考和图生视频的模型默认走 reference_to_video", () => {
         const channel = createModelChannel({
             id: "ark-sys",

@@ -28,13 +28,23 @@ type CapabilityImageSize struct {
 }
 
 type CapabilitySpec struct {
-	ImageParameters []protocol.ImageParameter   `json:"imageParameters"`
-	Version         int                         `json:"version"`
-	Capability      string                      `json:"capability"`
-	Operations      []string                    `json:"operations,omitempty"`
-	Inputs          map[string]InputConstraint  `json:"inputs,omitempty"`
-	Options         map[string]OptionConstraint `json:"options,omitempty"`
-	ImageSize       *CapabilityImageSize        `json:"imageSize,omitempty"`
+	PromptMaxChars         int                         `json:"promptMaxChars,omitempty"`
+	PromptLengthUnit       string                      `json:"promptLengthUnit,omitempty"`
+	RequiredOptions        []string                    `json:"requiredOptions,omitempty"`
+	InstructionsMaxChars   int                         `json:"instructionsMaxChars,omitempty"`
+	LyricsMaxChars         int                         `json:"lyricsMaxChars,omitempty"`
+	Combinations           []VideoCombination          `json:"combinations,omitempty"`
+	DefaultVideoResolution string                      `json:"defaultVideoResolution,omitempty"`
+	DefaultVideoRatio      string                      `json:"defaultVideoRatio,omitempty"`
+	DefaultVideoMute       bool                        `json:"defaultVideoMute,omitempty"`
+	ReferenceImageBounds   *ReferenceImageBounds       `json:"referenceImageBounds,omitempty"`
+	ImageParameters        []protocol.ImageParameter   `json:"imageParameters"`
+	Version                int                         `json:"version"`
+	Capability             string                      `json:"capability"`
+	Operations             []string                    `json:"operations,omitempty"`
+	Inputs                 map[string]InputConstraint  `json:"inputs,omitempty"`
+	Options                map[string]OptionConstraint `json:"options,omitempty"`
+	ImageSize              *CapabilityImageSize        `json:"imageSize,omitempty"`
 }
 
 type InputConstraint struct {
@@ -50,11 +60,14 @@ type OptionConstraint struct {
 }
 
 type ModelRequestIntent struct {
-	voiceProfileID string
-	Capability     string         `json:"capability"`
-	Operation      string         `json:"operation,omitempty"`
-	Inputs         map[string]int `json:"inputs,omitempty"`
-	Options        map[string]any `json:"options,omitempty"`
+	audioPrompt     string
+	audioOptions    map[string]any
+	voiceProfileID  string
+	referenceImages []providerMedia
+	Capability      string         `json:"capability"`
+	Operation       string         `json:"operation,omitempty"`
+	Inputs          map[string]int `json:"inputs,omitempty"`
+	Options         map[string]any `json:"options,omitempty"`
 	// ReferenceVideoDurationsMs 仅用于报价：按顺序给出参考视频时长，长度须等于 inputs.video。
 	// 真实任务不读取它，按秒计费的参考视频时长始终由后端实测。
 	ReferenceVideoDurationsMs []int64 `json:"referenceVideoDurationsMs,omitempty"`
@@ -70,6 +83,14 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 	for inputType, key := range map[string]string{"image": "referenceImages", "video": "referenceVideos", "audio": "referenceAudios"} {
 		if values, ok := input[key].([]any); ok {
 			intent.Inputs[inputType] = len(values)
+			if inputType == "image" {
+				for _, raw := range values {
+					media, _ := raw.(map[string]any)
+					width, _ := numericScalar(media["width"])
+					height, _ := numericScalar(media["height"])
+					intent.referenceImages = append(intent.referenceImages, providerMedia{Width: int(width), Height: int(height)})
+				}
+			}
 		}
 	}
 	if mask, exists := input["mask"]; exists && mask != nil {
@@ -117,6 +138,13 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 	}
 	if capability == "audio" {
 		config, _ := input["config"].(map[string]any)
+		// 旧客户端只把计价参数放进 capabilityOptions，实际演绎指令和歌词仍须参与选线。
+		intent.audioPrompt, _ = input["prompt"].(string)
+		intent.audioOptions = capabilityOptionsFromConfig("audio", config, nil)
+		metadata, _ := input["metadata"].(map[string]any)
+		if lyrics, ok := metadata["audioLyrics"]; ok {
+			intent.audioOptions["audioLyrics"] = lyrics
+		}
 		intent.voiceProfileID = voiceReference(config)
 		if intent.voiceProfileID != "" {
 			delete(intent.Options, "audioVoice")
@@ -290,6 +318,22 @@ func NormalizeCapabilitySpec(spec CapabilitySpec) (CapabilitySpec, error) {
 			return spec, BadAuthRequest(err.Error())
 		}
 	}
+	if spec.Combinations != nil {
+		if spec.Capability != "video" {
+			return spec, BadAuthRequest("只有视频模型可以配置视频供货组合")
+		}
+		if err := validateVideoCombinations(spec.Combinations); err != nil {
+			return spec, err
+		}
+	}
+	if bounds := spec.ReferenceImageBounds; bounds != nil {
+		if err := bounds.validate(); err != nil {
+			return spec, err
+		}
+	}
+	if err := validateAudioOptionRules(spec); err != nil {
+		return spec, err
+	}
 	return spec, nil
 }
 
@@ -389,6 +433,9 @@ func MatchCapability(spec CapabilitySpec, intent ModelRequestIntent) CapabilityM
 	}
 	for name, value := range intent.Options {
 		canonical := canonicalModelOptionName(spec.Capability, name)
+		if spec.Capability == "audio" && audioOptionName(canonical) {
+			continue
+		}
 		if inactiveCapabilityOptionValue(canonical, value) {
 			continue
 		}
@@ -399,6 +446,22 @@ func MatchCapability(spec CapabilitySpec, intent ModelRequestIntent) CapabilityM
 		}
 		if !matchOptionConstraint(name, constraint, value) {
 			addIssue("option", canonical, "参数 "+capabilityOptionLabel(name)+"超出支持范围", optionConstraintAllowed(constraint))
+		}
+	}
+	if len(spec.Combinations) > 0 && !matchesVideoIntent(spec, intent) {
+		addIssue("combination", "combinations", unavailableVideoCombination)
+	}
+	if spec.Capability == "audio" {
+		if field, issue := audioCapabilityIssue(spec, intent); issue != "" {
+			addIssue("option", field, issue)
+		}
+	}
+	if bounds := spec.ReferenceImageBounds; bounds != nil {
+		for idx, image := range intent.referenceImages {
+			if err := bounds.validateImage(idx, image); err != nil {
+				addIssue("reference_image_bounds", "referenceNodeIds", err.Error())
+				break
+			}
 		}
 	}
 	return CapabilityMatch{Matched: len(reasons) == 0, Reasons: reasons, Issues: issues}
@@ -569,7 +632,9 @@ func capabilityOptionLabel(name string) string {
 	case "audioSpeed":
 		return "语速"
 	case "audioInstructions":
-		return "朗读指令"
+		return "演绎指令"
+	case "audioLyrics":
+		return "歌词"
 	default:
 		return name
 	}

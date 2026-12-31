@@ -106,6 +106,26 @@ func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service)
 }
 
 func registerAccountDataRoutes(r *gin.RouterGroup, svc *service.Service) {
+	r.GET("/user-data/appearance", withUser(svc, func(c *gin.Context, user *model.User) {
+		value, err := svc.UserAppearance(user)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, value)
+	}))
+	r.PATCH("/user-data/appearance", withUser(svc, func(c *gin.Context, user *model.User) {
+		var patch service.UserAppearancePatch
+		if !bindLimitedBody(c, 8<<10, func() error { return decodeStrictJSON(c, &patch, 0) }) {
+			return
+		}
+		value, err := svc.PatchUserAppearance(user, patch)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, value)
+	}))
 	r.GET("/settings/prompt-templates", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {
@@ -340,6 +360,23 @@ func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		ok(c, gin.H{"resource": resource})
+	})
+	r.GET("/resources/:id/image-grid", func(c *gin.Context) {
+		ownerKey, err := currentContentKey(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		policy, available := loadRuntimePolicy(c, svc)
+		if !available || !enforceRateLimit(c, "resource-image-grid:"+ownerKey, policy.Request.ResourceImportPerMinute, time.Minute) {
+			return
+		}
+		plan, err := svc.DetectResourceImageGrid(c.Request.Context(), ownerKey, c.Param("id"))
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"grid": plan})
 	})
 	r.GET("/resources/:id", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

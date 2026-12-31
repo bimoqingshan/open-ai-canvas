@@ -14,6 +14,7 @@ for (const [key, value] of Object.entries({
     HTMLBodyElement: dom.HTMLBodyElement,
     HTMLHtmlElement: dom.HTMLHtmlElement,
     HTMLInputElement: dom.HTMLInputElement,
+    HTMLAnchorElement: dom.HTMLAnchorElement,
     Element: dom.Element,
     SVGElement: dom.SVGElement,
     ShadowRoot: dom.ShadowRoot,
@@ -46,6 +47,8 @@ const { useCanvasStore, withCanvasStorePersistenceSuppressed } = await import("@
 const { WorkspaceCommandPalette } = await import("@/components/layout/workspace-command-palette");
 const { default: CanvasPage } = await import("@/pages/canvas");
 const { default: DramaListPage } = await import("@/pages/projects");
+const { default: AssetsPage } = await import("@/pages/assets");
+const { applyAgentPageControl } = await import("@/lib/agent-page-controls");
 const { default: TasksPage } = await import("@/pages/tasks");
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
@@ -93,6 +96,7 @@ async function render(initialEntries: string[]) {
             { path: "/ecommerce", element: <Search /> },
             { path: "/tasks", element: <TasksPage /> },
             { path: "/projects", element: <DramaListPage /> },
+            { path: "/assets", element: <AssetsPage /> },
             { path: "/teams/:id/create", element: <Search /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <p>编辑器</p> },
@@ -453,6 +457,65 @@ test("画布项目筛选保留长名称和筛选范围，批选数量从首次�
     await toggle(1, 2);
     await toggle(0, 1);
     await toggle(1, 0);
+});
+
+test("空缓存下素材库与回收站的搜索空页可清除条件，不误报整个库为空", async () => {
+    useUserStore.setState({ user: searchUser });
+    const searches: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        let data: unknown;
+        if (config.url === "/assets") {
+            if (config.params.q) searches.push(config.params.status);
+            data = { assets: [], total: 0, page: 1, pageSize: config.params.pageSize };
+        } else if (config.url === "/asset-folders") data = { folders: [] };
+        else if (config.url === "/ark-portraits") data = { enabled: false, groups: [] };
+        else if (config.url === "/resources/storage-usage") data = { usage: { usedBytes: 0, limitBytes: 1024 } };
+        else throw new Error(`Unexpected request ${config.url}`);
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data } };
+    };
+    await render(["/assets"]);
+    const input = host.querySelector<HTMLInputElement>("input[data-agent-list-search]")!;
+    const matches = () => host.querySelector<HTMLElement>('.assets-collection-layout [data-kind="no-results"]');
+    const waitForPage = async (selector: string) => {
+        const deadline = performance.now() + 2000;
+        while (!host.querySelector(selector) && performance.now() < deadline) await act(async () => Bun.sleep(25));
+        expect(host.querySelector(selector)).not.toBeNull();
+    };
+    await waitForPage(".assets-empty");
+    await searchFor(input, "未命中");
+    await waitForPage('.assets-collection-layout [data-kind="no-results"]');
+    expect(host.querySelector(".assets-empty")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>(".collection-trash-entry button")!.click());
+    await waitForPage('.assets-collection-layout [data-kind="no-results"]');
+    expect(searches).toEqual(["active", "archived"]);
+    await act(async () => matches()!.querySelector<HTMLButtonElement>("button")!.click());
+    expect(input.value).toBe("");
+    await waitForPage('.assets-collection-layout [data-kind="first-use"]');
+    expect(matches()).toBeNull();
+});
+
+test("没有短剧作品时可切换制作示例，助手能打开粘贴正文页", async () => {
+    client.setQueryData(["dramas", { page: 1, pageSize: 24, search: "", status: "all" }], { total: 0, items: [], statusCounts: { all: 0 } });
+    await render(["/projects"]);
+    const button = (label: string) => Array.from(host.querySelectorAll("button")).find((item) => item.textContent?.includes(label))!;
+    await act(async () => button("查看示例").click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const examples = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect(examples.map((item) => item.textContent)).toEqual(["原文改编", "镜头拆解", "剪辑节奏"]);
+    for (const [index, name] of ["scene-adaptation", "shot-breakdown", "edit-points"].entries()) {
+        await act(async () => examples[index].click());
+        expect(dialog.querySelector("img")?.getAttribute("src")).toBe(`/skill-covers/${name}.webp`);
+        expect(dialog.querySelector('[aria-live="polite"]')?.textContent).toBeTruthy();
+    }
+    await act(async () => dialog.querySelector<HTMLButtonElement>(".ant-modal-close")!.click());
+    const paste = button("粘贴正文");
+    paste.style.visibility = "visible";
+    Object.defineProperty(paste, "getClientRects", { value: () => [{ width: 100, height: 40 }] });
+    await act(async () => {
+        const result = applyAgentPageControl({ action: "invoke", label: "pasteScript" }, { kind: "workspace", pageId: "projects" });
+        expect(result.message).toContain("已执行");
+    });
+    expect(router.state.location.pathname + router.state.location.search).toBe("/projects/new?paste=1");
 });
 
 test("短剧状态键盘导航只遍历可见项，循环移动焦点并从第一页重新筛选", async () => {

@@ -82,6 +82,8 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "自動検出には保存済みの原画像が必要です。画像を同期するか、行と列を手動で指定してください。",
+        gridNotDetected: "2×2 または 3×3 の境界を検出できませんでした。原画像を保持しました。行と列を手動で指定できます。",
         mediaNodeAssetWriteFailed: "メディアノードは作成されましたが、素材ライブラリへの保存に失敗しました：{{error}}",
         emptyImageReversePrompt: "画像ノードが空のため、プロンプトを逆算できません",
         reversePromptTitle: "プロンプト逆算",

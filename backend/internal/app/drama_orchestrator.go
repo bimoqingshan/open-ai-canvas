@@ -2919,7 +2919,7 @@ func (s *Service) prepareDramaTask(userID string, req CreateTaskRequest) (*model
 }
 
 func (s *Service) persistDramaTask(job *model.DramaJob, task *model.Task, order *model.BillingOrder) (*model.Task, error) {
-	return s.commitDramaTask(job, task, order, func(repo *repository.Repository) error {
+	return s.commitDramaTask(job, task, order, bindDramaRunningTask, func(repo *repository.Repository) error {
 		if job.RunWhilePaused {
 			return nil
 		}
@@ -2934,7 +2934,7 @@ func (s *Service) persistDramaTask(job *model.DramaJob, task *model.Task, order 
 	})
 }
 
-func (s *Service) commitDramaTask(job *model.DramaJob, task *model.Task, order *model.BillingOrder, admit func(*repository.Repository) error) (*model.Task, error) {
+func (s *Service) commitDramaTask(job *model.DramaJob, task *model.Task, order *model.BillingOrder, bind func(*repository.Repository, *model.DramaJob, string) error, admit func(*repository.Repository) error) (*model.Task, error) {
 	policy, err := s.RuntimePolicy()
 	if err != nil {
 		return nil, err
@@ -2952,7 +2952,7 @@ func (s *Service) commitDramaTask(job *model.DramaJob, task *model.Task, order *
 		if err := createTaskWithStorageQuotaRepository(repo, task, order, policy); err != nil {
 			return err
 		}
-		return bindDramaRunningTask(repo, job, task.ID)
+		return bind(repo, job, task.ID)
 	})
 	unlock()
 	if errors.Is(err, repository.ErrActiveTaskLimit) {

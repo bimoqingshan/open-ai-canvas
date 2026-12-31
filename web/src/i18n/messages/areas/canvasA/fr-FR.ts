@@ -646,6 +646,9 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         overlayItem: "{{number}} : {{title}}",
     },
     skillLibrary: {
+        creationEmpty: "Aucune compétence épinglée. Choisissez-en dans la bibliothèque pour cette création.",
+        creationInfo: "Les compétences épinglées et les mentions @ sont utilisées ensemble. Chaque compétence compte une seule fois.",
+        installAndPin: "Installer et épingler",
         emptyPinned: "Aucune compétence épinglée. L'Agent trouve automatiquement les compétences installées selon la tâche ; épinglez-en une dans « Mes compétences » si nécessaire.",
         noPinnedMatch: "Aucune compétence épinglée correspondante",
         noInstalledMatch: "Aucune compétence ajoutée correspondante. Ajoutez-en depuis « Toutes ».",

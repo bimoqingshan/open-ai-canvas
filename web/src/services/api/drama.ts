@@ -106,6 +106,7 @@ export type DramaNovelDialogueMode = "verbatim" | "adapted";
 export type DramaSettings = {
     mediaRetries?: number;
     autoFallbackModel?: boolean;
+    safeRewrite?: boolean;
     fallbackModels?: Partial<Record<DramaCapability, DramaModelChoice>>;
     strictCastReferences?: boolean;
     keyframeFirst?: boolean;
@@ -394,8 +395,9 @@ export type DramaJobTask = {
 
 export type DramaJobAttempt = { taskId?: string; status: string; error?: string; costMicrocredits: number; at: string; task?: DramaJobTask };
 
-export type DramaJobRecovery = { action: "repair_json" | "redraw_image"; sourceTaskId: string; modelLabel: string; reservedMicrocredits: number; token: string };
-export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[]; recovery?: DramaJobRecovery };
+export type DramaJobRecovery = { action: "repair_json" | "redraw_image" | "safe_rewrite" | "apply_safe_rewrite"; sourceTaskId: string; modelLabel: string; reservedMicrocredits: number; token: string };
+export type DramaSafeRewritePreview = { taskId: string; status: "pending" | "ready" | "failed"; originalPrompt: string; candidatePrompt?: string; error?: string };
+export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[]; recovery?: DramaJobRecovery; safeRewrite?: DramaSafeRewritePreview };
 
 /** reserved / episodeNumber 只在原著目录（listDramaChapters）里给出：尚未加入制作、以及使用这一章的第一集。 */
 export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; sourceExcerpt?: string; revisitReason?: string; reserved?: boolean; episodeNumber?: number };
@@ -848,6 +850,39 @@ export function createDramaCast(projectId: string, input: CreateDramaCastInput) 
 
 export function importDramaCast(projectId: string, input: { sourceProjectId: string; castIds: string[]; matchByName: boolean; replaceExisting: boolean }) {
     return http.post<{ imported: number; skipped: number; cast: DramaCast[] }>(`${base(projectId)}/cast/import`, input);
+}
+
+export type DramaSpreadsheetImportRow = {
+    key: string;
+    sheet: string;
+    row: number;
+    name: string;
+    kind: string;
+    state: string;
+    aliases?: string[];
+    imageName?: string;
+    action: "create" | "update" | "skip" | "error";
+    castId?: string;
+    errors?: string[];
+};
+
+export type DramaSpreadsheetImportResult = {
+    dryRun: boolean;
+    totalRows: number;
+    validRows: number;
+    errorRows: number;
+    imported: number;
+    updated: number;
+    skipped: number;
+    rows: DramaSpreadsheetImportRow[];
+};
+
+export function importDramaCastSpreadsheet(projectId: string, file: File, options: { dryRun: boolean; replaceExisting: boolean }) {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("dryRun", String(options.dryRun));
+    form.append("replaceExisting", String(options.replaceExisting));
+    return http.post<DramaSpreadsheetImportResult>(`${base(projectId)}/cast/spreadsheet-import`, form, { timeout: 300_000 });
 }
 
 /** 按外观、独立风格和参考图方案编排提示词；不保存，也不调用模型。 */

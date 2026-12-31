@@ -82,6 +82,8 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "Für die Erkennung muss das Original gespeichert sein. Bild synchronisieren oder Zeilen und Spalten manuell wählen.",
+        gridNotDetected: "Kein eindeutiges 2×2- oder 3×3-Raster erkannt. Das Original bleibt erhalten. Zeilen und Spalten manuell wählen.",
         mediaNodeAssetWriteFailed: "Medienknoten erstellt, aber das Speichern in der Asset-Bibliothek ist fehlgeschlagen: {{error}}",
         emptyImageReversePrompt: "Der Bildknoten ist leer, es kann kein Prompt abgeleitet werden",
         reversePromptTitle: "Prompt ableiten",

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { remoteAssetToPickerItem, type AssetLibraryPickerItem } from "@/components/assets/asset-library-picker-modal";
-import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments } from "@/pages/create/creation-library";
+import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments, creationPickerMediaKinds, creationPickerMode } from "@/pages/create/creation-library";
+import { creationReferenceIssue } from "@/pages/create/creation-references";
 import type { Asset } from "@/stores/use-asset-store";
 
 const base = { title: "远端素材", coverUrl: "", tags: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" };
@@ -13,6 +14,25 @@ function remoteItem(asset: Asset, mode: "text" | "image" | "video" | "audio" = "
 }
 
 describe("creation remote library", () => {
+    test("个人图像和视频草稿能先选媒体，提交前仍按所选模式和模型检查", () => {
+        const limits = { maxImages: 0, maxVideos: 0, maxAudios: 0 };
+        for (const mode of ["image", "video"] as const) {
+            const picker = creationPickerMode(mode, false);
+            expect(creationPickerMediaKinds(picker, limits)).toEqual(["image", "video", "audio"]);
+            const items = [video, image, audio].map((asset) => remoteAssetToPickerItem(asset, undefined, true, creationLibraryDisabledReason(picker, asset.kind, limits)));
+            const ids = items.map(({ id }) => id);
+            const attachments = creationLibrarySelectionToAttachments(ids, items, picker, limits);
+            expect(attachments.map(({ id }) => id)).toEqual(ids.map((id) => `asset:${id}`));
+            expect(creationReferenceIssue(attachments, mode, 0, limits)).toContain("1/0");
+            expect(creationReferenceIssue(attachments, "video", 3, { maxImages: 1, maxVideos: 1, maxAudios: 1 })).toBe("");
+            expect(() => creationLibrarySelectionToAttachments([video.id], [{ ...items[0], disabledReason: "素材不可用" }], picker, limits)).toThrow("素材不可用");
+        }
+        expect(creationPickerMediaKinds(creationPickerMode("audio", false))).toEqual(["audio"]);
+        expect(creationPickerMediaKinds(creationPickerMode("video", true))).toEqual(["image"]);
+        expect(creationPickerMediaKinds(creationPickerMode("image", false, true), limits, true)).toEqual(["image"]);
+        expect(creationPickerMediaKinds(creationPickerMode("video", false, true), limits, true)).toEqual([]);
+    });
+
     test("团队文本创作只允许插入文本，其他模式仍可选各自的媒体", () => {
         const text: Asset = { ...base, id: "team-text", kind: "text", data: { content: "开场旁白" } };
         const item = remoteAssetToPickerItem(text, undefined, true, creationLibraryDisabledReason("text", text.kind, undefined, true));

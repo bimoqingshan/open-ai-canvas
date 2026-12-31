@@ -2,19 +2,19 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { AGENT_AVATAR_STATES, DEFAULT_CANVAS_APPEARANCE, type AgentAvatarState, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
+import { AGENT_AVATAR_PRESETS, AGENT_AVATAR_STATES, DEFAULT_CANVAS_APPEARANCE, agentAvatarPreset, type AgentAvatarState, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
 import { DEFAULT_CLASSIC_SKIN } from "@/lib/skin-themes";
 import { themeSkinFor } from "@/themes/registry";
 import { useAppearanceStore } from "./use-appearance-store";
 import { useUserStore } from "./use-user-store";
 
 export type PersonalAssistantAvatar = {
-    type: "bundle" | "live2d";
+    type: "bundle" | "live2d" | "image";
     resourceId: string;
     entry?: string;
     clipStates?: Partial<Record<AgentAvatarState, string>>;
 };
-export type PersonalAppearancePreferences = { skinId: string; avatar: "site" | "classic" | "orb" | "custom"; customAvatar?: PersonalAssistantAvatar };
+export type PersonalAppearancePreferences = { skinId: string; avatar: "site" | "classic" | "orb" | "custom" | `preset:${(typeof AGENT_AVATAR_PRESETS)[number]}`; customAvatar?: PersonalAssistantAvatar };
 const DEFAULT_PREFERENCES: PersonalAppearancePreferences = { skinId: "", avatar: "site" };
 
 type AppearancePreferencesStore = {
@@ -30,6 +30,7 @@ function normalizeCustomAvatar(value: unknown): PersonalAssistantAvatar | undefi
     if (!value || typeof value !== "object") return undefined;
     const avatar = value as PersonalAssistantAvatar;
     if (typeof avatar.resourceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(avatar.resourceId)) return undefined;
+    if (avatar.type === "image") return { type: "image", resourceId: avatar.resourceId };
     if (avatar.type === "live2d") {
         const entry = avatar.entry;
         if (typeof entry !== "string" || entry.length > 240 || !entry.endsWith(".model3.json") || entry.split("/").some((part) => !part || part === "." || part === "..") || /[\\:%?#\u0000-\u001f]/.test(entry)) return undefined;
@@ -46,7 +47,7 @@ function normalizePreferences(value: unknown): PersonalAppearancePreferences {
     const customAvatar = normalizeCustomAvatar(candidate.customAvatar);
     return {
         skinId: typeof candidate.skinId === "string" && candidate.skinId.length <= 128 ? candidate.skinId : "",
-        avatar: candidate.avatar === "custom" && customAvatar ? "custom" : candidate.avatar === "classic" || candidate.avatar === "orb" ? candidate.avatar : "site",
+        avatar: candidate.avatar === "custom" && customAvatar ? "custom" : candidate.avatar && (candidate.avatar === "classic" || candidate.avatar === "orb" || agentAvatarPreset(candidate.avatar)) ? candidate.avatar : "site",
         ...(customAvatar ? { customAvatar } : {}),
     };
 }
@@ -58,7 +59,7 @@ export const useAppearancePreferencesStore = create<AppearancePreferencesStore>(
             update: (userId, patch) => {
                 if (!userId) throw new Error("An account is required to save appearance preferences");
                 if (patch.skinId && !personalSkin(patch.skinId)) throw new Error("Unknown theme");
-                if (patch.avatar && !["site", "classic", "orb", "custom"].includes(patch.avatar)) throw new Error("Unknown assistant appearance");
+                if (patch.avatar && !["site", "classic", "orb", "custom"].includes(patch.avatar) && !agentAvatarPreset(patch.avatar)) throw new Error("Unknown assistant appearance");
                 if (patch.customAvatar && !normalizeCustomAvatar(patch.customAvatar)) throw new Error("Invalid assistant appearance");
                 set((state) => {
                     const next = { ...state.byUser[userId], ...patch };
@@ -92,6 +93,8 @@ export function useEffectiveSkin() {
 
 export function resolvePersonalCanvasAppearance(site: CanvasAppearance, avatar: PersonalAppearancePreferences["avatar"], custom?: PersonalAssistantAvatar): CanvasAppearance {
     if (avatar === "site") return site;
+    const preset = agentAvatarPreset(avatar);
+    if (preset) return { ...site, avatarType: "image", avatarImagePreset: preset };
     if (avatar === "custom") {
         const uploaded = normalizeCustomAvatar(custom);
         if (!uploaded) return site;
@@ -99,6 +102,7 @@ export function resolvePersonalCanvasAppearance(site: CanvasAppearance, avatar: 
             ...site,
             avatarAssetScope: "personal",
             avatarType: uploaded.type,
+            avatarImageResourceId: uploaded.type === "image" ? uploaded.resourceId : undefined,
             avatarBundleResourceId: uploaded.type === "bundle" ? uploaded.resourceId : "",
             avatarClipStates: uploaded.clipStates,
             live2dResourceId: uploaded.type === "live2d" ? uploaded.resourceId : "",

@@ -172,12 +172,19 @@ func (s *Service) PublicAuthSettings() (*PublicAuthSettings, error) {
 	}, nil
 }
 
+func (s *Service) requireAcceptedAgreement(accepted bool) error {
+	if !accepted {
+		return kernel.BadAuthRequest("请先同意" + s.AgreementTitleForMessage())
+	}
+	return nil
+}
+
 func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 	if err := s.VerifyCaptcha(req.Context, req.CaptchaProof, req.LoginContext.IP); err != nil {
 		return nil, err
 	}
-	if !req.AcceptedTerms {
-		return nil, kernel.BadAuthRequest("请先同意" + s.AgreementTitleForMessage())
+	if err := s.requireAcceptedAgreement(req.AcceptedTerms); err != nil {
+		return nil, err
 	}
 	username := NormalizeUsername(req.Username)
 	email := NormalizeEmail(req.Email)
@@ -283,31 +290,49 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 			return nil, err
 		}
 	}
-	displayName := NormalizeDisplayName(req.DisplayName, username)
-	if _, err := s.repo.UserByUsername(username); err == nil {
+	req.Username, req.Email, req.Phone = username, email, phone
+	user, err := s.createRegistration(req, passwordHash, verification, verifiedCode, count == 0, "")
+	if err != nil {
+		return nil, err
+	}
+	method := "password"
+	if req.wechatRegistration != nil {
+		method = "wechat"
+	}
+	event := NewLoginLog(method, "registration", req.LoginContext)
+	result, err := s.createAuthSession(user, event)
+	if err != nil {
+		return nil, s.recordLoginFailure(event, err)
+	}
+	return result, nil
+}
+
+// 口令注册与验证码建号共用凭证消费、用户创建和注册赠送事务。联系方式由调用方校验并定型。
+func (s *Service) createRegistration(req RegisterRequest, passwordHash string, verification *model.AuthVerification, verifiedCode *model.EmailVerificationCode, firstUser bool, extraVerificationID string) (*model.User, error) {
+	if _, err := s.repo.UserByUsername(req.Username); err == nil {
 		return nil, kernel.BadAuthRequest("用户名已存在")
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	if email != "" {
-		if err := s.repo.CheckEmailAvailable(email, ""); err != nil {
+	if req.Email != "" {
+		if err := s.repo.CheckEmailAvailable(req.Email, ""); err != nil {
 			return nil, err
 		}
 	}
 	now := time.Now()
 	user := model.User{
 		ID:           kernel.NewID(),
-		Username:     username,
-		Email:        email,
-		Phone:        phone,
-		DisplayName:  displayName,
+		Username:     req.Username,
+		Email:        req.Email,
+		Phone:        req.Phone,
+		DisplayName:  NormalizeDisplayName(req.DisplayName, req.Username),
 		Role:         model.UserRoleUser,
 		Status:       model.UserStatusActive,
 		PasswordHash: passwordHash,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if count == 0 {
+	if firstUser {
 		if req.wechatRegistration != nil {
 			return nil, kernel.Forbidden("请先创建本地管理员账号")
 		}
@@ -315,10 +340,18 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 	}
 	createUser := func(repo *repository.Repository) error {
 		if verification != nil {
+			if extraVerificationID != "" {
+				if err := repo.ConsumeRegistrationExtra(extraVerificationID, now); err != nil {
+					if errors.Is(err, repository.ErrVerificationInvalid) {
+						return invalidVerification()
+					}
+					return err
+				}
+			}
 			if verification.Email != "" {
 				user.EmailVerifiedAt = &now
 			}
-			if phone != "" {
+			if user.Phone != "" {
 				user.PhoneVerifiedAt = &now
 			}
 			if err := repo.CreateUserWithVerification(&user, verification.ID); err != nil {
@@ -335,7 +368,7 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 		}
 		return repo.CreateRegisteredUser(&user)
 	}
-	err = s.repo.Transaction(func(repo *repository.Repository) error {
+	err := s.repo.Transaction(func(repo *repository.Repository) error {
 		var identity *model.UserIdentity
 		if pending := req.wechatRegistration; pending != nil {
 			state, err := repo.ConsumeOAuthState(wechatRegistrationProvider, pending.StateHash)
@@ -364,19 +397,10 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if count > 0 {
+	if !firstUser {
 		s.host.BindReferral(user.ID, req.ReferralCode)
 	}
-	method := "password"
-	if req.wechatRegistration != nil {
-		method = "wechat"
-	}
-	event := NewLoginLog(method, "registration", req.LoginContext)
-	result, err := s.createAuthSession(&user, event)
-	if err != nil {
-		return nil, s.recordLoginFailure(event, err)
-	}
-	return result, nil
+	return &user, nil
 }
 
 // LoginRateLimitSubject uses the same account lookup as password authentication.
@@ -586,6 +610,14 @@ func (s *Service) createAuthSession(user *model.User, event *model.LoginLog) (*A
 		ExpiresAt: now.Add(sessionMaxAge),
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+	// 纯验证码账号首设密码可复用本会话的验证。PublicAuthUser 未展示 OIDC 身份，需另行排除。
+	if user.Role == model.UserRoleUser && user.PasswordHash == "" && publicUser.IdentityProvider == "" && (event.Method == "sms" || event.Method == "email") {
+		if _, err := s.repo.UserIdentityForUser(user.ID, oidcProvider); errors.Is(err, gorm.ErrRecordNotFound) {
+			session.ReauthenticatedAt = &now
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	event.SessionRef = HashToken(session.ID)
 	event.CreatedAt = now.UTC()

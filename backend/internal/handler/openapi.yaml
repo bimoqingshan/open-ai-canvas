@@ -688,15 +688,35 @@ paths:
       summary: 查看作业、历史请求与可用的恢复操作
       description: 仅符合条件的失败作业返回 recovery，包含 action、sourceTaskId、modelLabel、预计冻结的微积分 reservedMicrocredits 和 token。查看详情不发起模型调用。
       responses:
-        "200": { description: 业务信封的 data 包含 job、target、attempts 和可选的 recovery }
+        "200":
+          description: 业务信封的 data 包含 job、target、attempts 和可选的 recovery、safeRewrite
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          safeRewrite:
+                            type: object
+                            required: [taskId, status, originalPrompt]
+                            properties:
+                              taskId: { type: string }
+                              status: { type: string, enum: [pending, ready, failed] }
+                              originalPrompt: { type: string }
+                              candidatePrompt: { type: string }
+                              error: { type: string }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /dramas/{id}/jobs/{jobId}/recover:
     parameters: *dramaJobParameters
     post:
       tags: [dramas]
-      summary: 确认可能再次扣费并整理原输出或重绘参考图
-      description: 仅处理当前作业，保留请求历史和作品暂停状态。确认前须向用户展示详情返回的模型和计费提示。
+      summary: 确认计费后整理输出、重绘参考图或进行分步合规润色
+      description: 仅处理当前作业，保留请求历史和作品暂停状态。safe_rewrite 只申请一次文本候选。预览原文和候选后，再以最新确认标识提交 apply_safe_rewrite 重新生成媒体。每次调用前都须展示模型和计费提示并取得用户确认。
       requestBody:
         required: true
         content:
@@ -705,7 +725,7 @@ paths:
               type: object
               required: [action, sourceTaskId, token, confirmCharge]
               properties:
-                action: { type: string, enum: [repair_json, redraw_image] }
+                action: { type: string, enum: [repair_json, redraw_image, safe_rewrite, apply_safe_rewrite] }
                 sourceTaskId: { type: string, minLength: 1 }
                 token: { type: string, minLength: 1, description: 来自本次作业详情的确认标识 }
                 confirmCharge: { type: boolean, enum: [true] }
@@ -1118,6 +1138,33 @@ paths:
                           cast:
                             type: array
                             items: { $ref: "#/components/schemas/DramaCast" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/cast/spreadsheet-import:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    post:
+      tags: [dramas]
+      summary: 从带图的 Excel 表格预览或批量导入角色、场景和道具
+      description: |
+        仅作品所有者可导入。表头为名称、类型、形态、图片，可加别名列。每行一张图片，支持 Excel 浮动图片与 WPS DISPIMG。
+        默认跳过已有同类型同名设定。覆盖时保留旧图版本，空别名不清除已有别名。错误行不写入，有效行统一提交。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: ".xlsx 文件，最大 50 MiB，每张图片不超过 20 MiB" }
+                dryRun: { type: boolean, default: false, description: 仅预览，不保存图片或设定 }
+                replaceExisting: { type: boolean, default: false }
+      responses:
+        "200":
+          description: data 包含 dryRun、totalRows、validRows、errorRows、imported、updated、skipped 和 rows。各行的 action 为 create、update、skip 或 error，错误原因见 errors。
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -5415,7 +5462,7 @@ paths:
       tags: [auth]
       security: []
       summary: 请求登录、注册、手机号找回密码或绑定验证码
-      description: login、register、password_reset 在发码前按站点配置校验人机验证。password_reset 仅支持 sms，未知或不符合条件的手机号也返回同形票据。bind 需要登录身份与当前密码。
+      description: login、register、register_extra、password_reset 在发码前按站点配置校验人机验证。login 开启 autoRegister 时可为符合注册策略的新联系方式发码。register_extra 仅用于补验另一种联系方式。password_reset 仅支持 sms。登录和找回密码不披露账号是否存在。bind 需要登录身份与当前密码。
       requestBody:
         required: true
         content:
@@ -5426,13 +5473,15 @@ paths:
                 - type: object
                   required: [purpose, method]
                   properties:
-                    purpose: { type: string, enum: [login, register, bind, password_reset] }
+                    purpose: { type: string, enum: [login, register, register_extra, bind, password_reset] }
                     method: { type: string, enum: [email, sms, sms_email] }
+                    autoRegister: { type: boolean, default: false, description: 仅用于 login，需开放该渠道注册 }
+                    registrationTicket: { type: string, writeOnly: true, description: register_extra 必填，来自第一步验证码确认 }
                     email: { type: string }
                     phone: { type: string }
                     password: { type: string, writeOnly: true }
       responses:
-        "200": { description: "data={ticket,expiresIn,retryAfter}" }
+        "200": { description: "data={ticket,expiresIn,retryAfter,loginOnly?}。loginOnly 为 true 表示站点策略或域名限制只允许登录。" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
@@ -5441,8 +5490,8 @@ paths:
     post:
       tags: [auth]
       security: []
-      summary: 使用短信或邮箱验证码登录
-      description: 验证当前人机验证证明后，原子消费验证码票据并创建登录会话；不得重用发送验证码时的证明。
+      summary: 使用短信或邮箱验证码登录或自动注册
+      description: "每次提交均需新的有效人机验证证明。自动注册及补验必须提交 acceptedTerms: true。若自动注册还需补充信息，返回 registrationStep 和 registrationTicket，此时没有登录会话。补充提交携带 registrationTicket 和要求的邮箱或第二份验证码票据。"
       requestBody:
         required: true
         content:
@@ -5451,14 +5500,21 @@ paths:
               allOf:
                 - { $ref: "#/components/schemas/CaptchaProof" }
                 - type: object
-                  required: [ticket]
+                  anyOf:
+                    - required: [ticket]
+                    - required: [registrationTicket, email]
                   properties:
                     ticket: { type: string }
+                    registrationTicket: { type: string, writeOnly: true }
+                    email: { type: string, description: email_address 步骤要求填写的邮箱 }
+                    referralCode: { type: string, description: 仅创建账号时处理 }
                     emailCode: { type: string }
                     smsCode: { type: string }
+                    acceptedTerms: { type: boolean, description: 自动注册及补验必须为 true }
       responses:
-        "200": { $ref: "#/components/responses/Envelope" }
+        "200": { description: "登录成功返回 data={user,registered} 并设置会话 Cookie；补充注册返回 data={registrationStep,registrationTicket}，步骤为 sms、email 或 email_address。" }
         "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /admin/settings/captcha:
@@ -5729,6 +5785,50 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+  /resources/{id}/image-grid:
+    servers: *workspaceContentServers
+    get:
+      tags: [resources]
+      summary: 检测当前工作区原图中的规整四宫格或九宫格
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 未可靠识别时 data.grid 为 null。检测不会写入切片或修改原图。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [grid]
+                        properties:
+                          grid:
+                            type: object
+                            nullable: true
+                            required: [width, height, columns, cells]
+                            properties:
+                              width: { type: integer }
+                              height: { type: integer }
+                              columns: { type: integer, enum: [2, 3] }
+                              cells:
+                                type: array
+                                description: 逐行排列的原图像素矩形，原点为左上角
+                                items:
+                                  type: object
+                                  required: [x, y, width, height]
+                                  properties:
+                                    x: { type: integer, minimum: 0 }
+                                    y: { type: integer, minimum: 0 }
+                                    width: { type: integer, minimum: 1 }
+                                    height: { type: integer, minimum: 1 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /resources/{id}/file:
     servers: *workspaceContentServers
     get:
@@ -6213,6 +6313,45 @@ paths:
       responses:
         "200":
           description: text/event-stream
+  /user-data/appearance:
+    get:
+      tags: [auth]
+      summary: 读取当前账号的个人助手形象
+      responses:
+        "200": &personalAssistantResponse
+          description: 未保存时 data 为空对象。保存后返回个人助手的选择和资源引用。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          assistantAvatar: { $ref: "#/components/schemas/PersonalAssistantAvatar" }
+        "401": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [auth]
+      summary: 保存个人助手形象，供登录同一账号的其他设备读取
+      description: 只接受个人空间中本人已就绪的资源。JSON 请求体上限为 8 KiB，文件须先上传。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [assistantAvatar]
+              properties:
+                assistantAvatar: { $ref: "#/components/schemas/PersonalAssistantAvatar" }
+      responses:
+        "200": *personalAssistantResponse
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /assets:
     servers: *workspaceContentServers
     get:
@@ -6580,6 +6719,22 @@ components:
       in: cookie
       name: open_ai_canvas_session
   schemas:
+    PersonalAssistantAvatar:
+      type: object
+      required: [choice]
+      additionalProperties: false
+      properties:
+        choice: { type: string, enum: [site, classic, orb, "preset:bluefox", "preset:orangecat", "preset:robot", "preset:whitefox", custom] }
+        customAvatar:
+          type: object
+          description: 选择 custom 时必须提供。静态图限 10 MiB 以内的 PNG、JPEG、WebP，Live2D 需提供入口，动画包可配置状态映射。
+          required: [type, resourceId]
+          additionalProperties: false
+          properties:
+            type: { type: string, enum: [image, bundle, live2d] }
+            resourceId: { type: string, minLength: 1, maxLength: 36 }
+            entry: { type: string }
+            clipStates: { type: object, additionalProperties: { type: string } }
     VoiceTarget:
       type: object
       required: [selection, targetId]
@@ -7057,7 +7212,8 @@ components:
             concurrency: { type: integer, minimum: 1, maximum: 16 }
             imageConcurrency: { type: integer, minimum: 0, maximum: 16 }
             videoConcurrency: { type: integer, minimum: 0, maximum: 16 }
-            mediaRetries: { type: integer, minimum: 1, maximum: 5, default: 3 }
+            mediaRetries: { type: integer, minimum: 1, maximum: 5, default: 3, description: 图片和视频依次等待 5、15、30、90、180 秒，文本最长等待 30 秒 }
+            safeRewrite: { type: boolean, default: false, description: 允许对审核失败的参考图或段视频手动申请合规润色候选，另行确认后才重新生成 }
             autoFallbackModel: { type: boolean, default: false, description: 开启文字任务瞬时故障重试和连续两次故障后的同能力备用模型切换，沿用重试上限 }
             fallbackModels:
               type: object

@@ -752,8 +752,11 @@ func (s *Service) DramaJobDetail(userID string, projectID string, jobID string) 
 		if err != nil {
 			return DramaJobDetail{}, err
 		}
-		if plan != nil {
+		if plan != nil && plan.task != nil {
 			detail.Recovery = &plan.offer
+		}
+		if plan != nil {
+			detail.SafeRewrite = plan.preview
 		}
 	}
 	// 最新一次排在最前，用户打开详情首先看到的是当前状态。

@@ -1,6 +1,7 @@
 import * as localforageStorage from "@/lib/localforage-storage";
 import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { workspaceApiPath } from "@/lib/workspace-routes";
+import type { DetectedImageGrid } from "@/lib/canvas/image-operation-plan";
 import { http, apiBaseURL, ApiError } from "@/services/api/request";
 import type { OSSConnectionTestInput, OSSConnectionTestResult, OSSProvider, S3Preset } from "@/lib/oss-settings";
 
@@ -83,6 +84,7 @@ export type ArkPrivateAssetSync = {
 export type ResourceUploadPurpose = "resource" | "community_work_video";
 
 export type ResourceUploadMeta = {
+    personal?: boolean;
     width?: number;
     height?: number;
     durationMs?: number;
@@ -380,6 +382,11 @@ export async function syncResourceToArkPrivateAsset(id: string) {
     return data.sync;
 }
 
+export async function detectResourceImageGrid(id: string) {
+    const data = await http.get<{ grid: DetectedImageGrid | null }>(`/resources/${encodeURIComponent(id)}/image-grid`);
+    return data.grid;
+}
+
 const BARE_RESOURCE_ID_PATTERN = /^[0-9a-f]{32}$/i;
 
 export function resourceIdFromStorageKey(storageKey?: string) {
@@ -437,13 +444,14 @@ function roundedPositiveInt(value?: number): number | undefined {
 }
 
 export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
+    const scope = meta?.personal ? captureUserSession().userId : getActiveUserScope();
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
     // 会话直传 / 分片与 multipart 路径的失败统一归一成 ResourceUploadError，
     // 否则调用方只能靠文案猜测该重试还是该报错。
     try {
         if (meta?.purpose === "community_work_video" || file.size > DIRECT_SESSION_THRESHOLD) {
             const resource = await uploadFileViaSession(file, name, kind, meta, onProgress);
-            setBoundedMapEntry(resourceCache, resourceCacheKey(resource.id), resource, MAX_RESOURCE_CACHE_ENTRIES);
+            setBoundedMapEntry(resourceCache, resourceCacheKey(resource.id, scope), resource, MAX_RESOURCE_CACHE_ENTRIES);
             return resource;
         }
         const formData = new FormData();
@@ -463,7 +471,7 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
                   }
                 : undefined,
         });
-        setBoundedMapEntry(resourceCache, resourceCacheKey(data.resource.id), data.resource, MAX_RESOURCE_CACHE_ENTRIES);
+        setBoundedMapEntry(resourceCache, resourceCacheKey(data.resource.id, scope), data.resource, MAX_RESOURCE_CACHE_ENTRIES);
         return data.resource;
     } catch (error) {
         throw normalizeUploadError(error);
@@ -557,6 +565,7 @@ async function uploadFileViaSession(file: Blob, name: string, kind: "image" | "v
 async function abortUploadSession(uploadId: string, meta?: ResourceUploadMeta) {
     try {
         await http.delete(`/resources/uploads/${encodeURIComponent(uploadId)}`, {
+            personal: meta?.personal,
             headers: meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : undefined,
             timeout: 5_000,
         });
@@ -856,7 +865,7 @@ function uploadRequestConfig(idempotencyKey?: string, bytes?: number) {
 function scopedUploadConfig(meta?: ResourceUploadMeta, config?: ReturnType<typeof uploadRequestConfig>) {
     const snapshot = captureUserSession();
     if (meta?.signal?.aborted || !matchesExpectedUser(meta?.expectedUserId, snapshot)) throw new DOMException("账号已切换", "AbortError");
-    return { ...config, signal: meta?.signal, headers: { ...config?.headers, ...(meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : {}) } };
+    return { ...config, personal: meta?.personal, signal: meta?.signal, headers: { ...config?.headers, ...(meta?.expectedUserId ? { "X-Canvas-Expected-User": meta.expectedUserId } : {}) } };
 }
 
 export function getResource(id: string): Promise<RemoteResource> {
@@ -1202,8 +1211,8 @@ export function resolveResourceAccessURL(url: string) {
     return new URL(url, `${base.replace(/\/+$/, "")}/`).toString();
 }
 
-function resourceCacheKey(id: string) {
-    return `${getActiveUserScope()}:${id}`;
+function resourceCacheKey(id: string, scope = getActiveUserScope()) {
+    return `${scope}:${id}`;
 }
 
 export function resourceFileUrl(id: string) {

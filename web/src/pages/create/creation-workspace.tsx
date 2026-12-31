@@ -4,7 +4,10 @@ import { ImageParameterFields } from "@/components/image-parameter-fields";
 import { imageResolutionUsesQuality, imageSizePresets } from "@/lib/image-size-presets";
 import { createPortal } from "react-dom";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { Button, Dropdown, Popover } from "antd";
+import { App, Button, Dropdown, Popover } from "antd";
+import { ArrowLeftRight, AtSign, BookOpen, ImagePlus } from "lucide-react";
+import type { FrameSlot, useCreationFrames } from "./creation-video-frames";
+import type { useCreationSkills } from "./use-creation-skills";
 import { useTranslation } from "react-i18next";
 import { useWorkspaceTopBarMount } from "@/components/layout/workspace-top-bar-extension";
 import { Tooltip } from "@/components/ui/base/tooltip";
@@ -16,7 +19,7 @@ import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Film, Hi
 
 import { WorkingGlow } from "@/components/ai/working-indicator";
 import { formatVideoResolutionLabel as videoResolutionLabel } from "@/lib/video-generation-options";
-import { CanvasResourceMentionTextarea } from "@/components/canvas/canvas-resource-mention-textarea";
+import { CanvasResourceMentionTextarea, type CanvasResourceMentionTextareaActions } from "@/components/canvas/canvas-resource-mention-textarea";
 import { VoiceRecordingButton } from "@/components/conversation/voice-recording-button";
 import { HoverBorderGradient } from "@/components/ui/aceternity/hover-border-gradient";
 import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
@@ -41,7 +44,10 @@ import { modelOptionName, resolveModelChannel, type AiConfig } from "@/stores/us
 import { useUserStore } from "@/stores/use-user-store";
 import { useGenerationBatchLimit, batchQuoteTotal } from "@/lib/generation-batch-limit";
 import type { PromptOptimizerProvider } from "@/lib/plugins/plugin-types";
-import { type CreationReference } from "./creation-references";
+import { buildCreationMentionReferences, type CreationReference, type CreationReferenceLimits } from "./creation-references";
+import { useCreationMentionLibrary } from "./use-creation-mention-library";
+import type { AssetLibraryPickerItem } from "@/components/assets/asset-library-picker-modal";
+import { creationLibrarySelectionToAttachments, creationPickerMode } from "./creation-library";
 import { hasCreationReferenceDrop, readCreationReferenceDrop, type CreationReferenceDrop } from "./creation-reference-drop";
 import { creationAttachmentKind, type CreationAttachment, type CreationMode } from "./creation-assets";
 import { countOptions, modeLabels, qualityOptions, resolutionOptions, type CreationShotRailEntry } from "./creation-types";
@@ -161,8 +167,13 @@ type ComposerProps = {
     generationActive: boolean;
     referenceReplacementBusy: boolean;
     referenceDropBusy: boolean;
-    onReferenceDrop: (drop: CreationReferenceDrop) => void;
+    onReferenceDrop: (drop: CreationReferenceDrop, slot?: FrameSlot) => void;
+    frames?: ReturnType<typeof useCreationFrames>;
+    onPickFrame?: (slot: FrameSlot) => void;
+    skills?: ReturnType<ReturnType<typeof useCreationSkills>["selection"]>;
+    onAddMentionAsset?: (item: AssetLibraryPickerItem, attachment: CreationAttachment) => boolean;
     attachments: CreationAttachment[];
+    referenceIssue?: string;
     referenceImageSize?: { width: number; height: number };
     maxReferences: number;
     references: CreationReference[];
@@ -178,6 +189,7 @@ type ComposerProps = {
     model: string;
     modelRequirements: ModelRequirements;
     videoProfile: VideoCapabilityConfig;
+    videoReferenceLimits?: CreationReferenceLimits;
     imageProfile: ImageCapabilityConfig;
     config: AiConfig;
     onModelChange: (value: string) => void;
@@ -223,6 +235,7 @@ function clampCreationPromptHeight(height: number) {
 
 export function CreationComposer(props: ComposerProps) {
     const { t } = useTranslation();
+    const { message } = App.useApp();
     const audioTheme = canvasThemes[useActiveTheme()];
     const [referenceDragOver, setReferenceDragOver] = useState(false);
     const [previewUrl, setPreviewUrl] = useState("");
@@ -234,6 +247,10 @@ export function CreationComposer(props: ComposerProps) {
     const [canDragReferences, setCanDragReferences] = useState(false);
     const [dropTargetReferenceId, setDropTargetReferenceId] = useState<string | null>(null);
     const attachmentTrackRef = useRef<HTMLUListElement>(null);
+    const mentionActions = useRef<CanvasResourceMentionTextareaActions | null>(null);
+    const controlsRef = useRef<HTMLDivElement>(null);
+    const [moreControls, setMoreControls] = useState(false);
+    const reducedMotion = useReducedMotion();
     const cardDragRef = useRef<{ startX: number; startY: number; moved: boolean } | null>(null);
     const suppressAttachmentClickRef = useRef(false);
     const [trackState, setTrackState] = useState({ canScrollLeft: false, canScrollRight: false, isExpanded: true, isDragging: false });
@@ -244,7 +261,7 @@ export function CreationComposer(props: ComposerProps) {
     const settingsError = mediaSettingIssues(props.config, props.mode, props.model)
         .map((item) => item.message)
         .join("；");
-    const canSubmit = Boolean(props.prompt.trim()) && !interactionBusy && !settingsError;
+    const canSubmit = Boolean(props.prompt.trim()) && !interactionBusy && !settingsError && !props.referenceIssue;
     const handleSubmit = () => props.onSubmit();
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const userId = useUserStore((state) => state.user?.id);
@@ -253,7 +270,7 @@ export function CreationComposer(props: ComposerProps) {
     const imageTaskCount = Math.max(1, Math.min(imageBatchLimit, Math.floor(Number(props.count)) || 1));
     // 服务端按单任务报价，图片按每单 1 张询价，显示时再乘实际单数；同时忽略 props.config.count 的变更避免切换张数触发多余重询价。
     const quoteRequirements = useMemo(() => (props.mode === "image" ? { ...props.modelRequirements, options: { ...props.modelRequirements.options, count: 1 } } : props.modelRequirements), [props.mode, props.modelRequirements]);
-    const quoteRequestCandidate = modelQuoteRequest(props.config, props.model, props.mode, quoteRequirements);
+    const quoteRequestCandidate = props.referenceIssue ? undefined : modelQuoteRequest(props.config, props.model, props.mode, quoteRequirements);
     const quoteRequestKey = quoteRequestCandidate ? JSON.stringify(quoteRequestCandidate) : "";
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const quoteRequest = useMemo(() => quoteRequestCandidate, [quoteRequestKey]);
@@ -285,7 +302,7 @@ export function CreationComposer(props: ComposerProps) {
         return () => controller.abort();
     }, [creditsEnabled, quoteRequest, userId]);
     const generationCredits = routeQuote ? batchQuoteTotal(routeQuote.amountMicrocredits, props.mode === "image" ? imageTaskCount : 1) : credits;
-    const showCost = creditsEnabled && generationCredits !== null && generationCredits !== undefined;
+    const showCost = !props.referenceIssue && creditsEnabled && generationCredits !== null && generationCredits !== undefined;
     const formattedCredits = generationCredits?.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
     const actionLabel = props.referenceReplacementBusy
         ? t("create.composer.replacingReference")
@@ -302,11 +319,12 @@ export function CreationComposer(props: ComposerProps) {
     const showWorkingGlow = props.generationActive && !canSubmit;
     const placeholder = props.mode === "text" ? t("create.composer.placeholderText") : props.mode === "image" ? t("create.composer.placeholderImage") : props.mode === "audio" ? t("create.composer.placeholderAudio") : t("create.composer.placeholderVideo");
     const emptyPlaceholder = t("create.composer.emptyPlaceholder");
-    const imageReferencesSupported = props.imageProfile.references.maxImages > 0;
-    const referencesSupported = props.mode === "image" ? imageReferencesSupported : true;
+    const pickerMode = creationPickerMode(props.mode, Boolean(props.frames?.active), Boolean(workspaceTeamId));
+    const mentionLibrary = useCreationMentionLibrary(workspaceTeamId ? undefined : userId, pickerMode);
+    const referencesSupported = !workspaceTeamId || props.mode !== "image" || props.imageProfile.references.maxImages > 0;
     const teamTextLibrary = Boolean(workspaceTeamId) && props.mode === "text";
     const libraryAction = teamTextLibrary ? t("create.library.insertText") : t("create.composer.addReferences");
-    const canAddMoreReferences = teamTextLibrary || (referencesSupported && props.attachments.length < props.maxReferences);
+    const canAddMoreReferences = pickerMode === "media" || teamTextLibrary || (referencesSupported && props.attachments.length < props.maxReferences);
     const addReferenceLabel = interactionBusy
         ? props.referenceReplacementBusy
             ? t("create.composer.replacingReference")
@@ -332,6 +350,21 @@ export function CreationComposer(props: ComposerProps) {
     );
     const visibleAttachments = useMemo(() => (referenceFilter === "all" ? props.attachments : props.attachments.filter((attachment) => creationAttachmentKind(attachment) === referenceFilter)), [props.attachments, referenceFilter]);
     const imageSettingsSupported = props.imageProfile.size.parameter !== "none" || props.imageProfile.quality.supported || imageBatchLimit > 1;
+    const showClear = Boolean(props.prompt.trim() || props.attachments.length || props.references.some((reference) => reference.active));
+    const updateControlsScroll = useCallback(() => {
+        const controls = controlsRef.current;
+        if (controls) setMoreControls(controls.scrollWidth - controls.scrollLeft - controls.clientWidth > 1);
+    }, []);
+    useEffect(() => {
+        const controls = controlsRef.current;
+        if (!controls) return;
+        updateControlsScroll();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(updateControlsScroll);
+        observer.observe(controls);
+        for (const control of controls.children) observer.observe(control);
+        return () => observer.disconnect();
+    }, [updateControlsScroll, props.mode, props.model, props.frames?.selection.mode, props.attachments.length, props.skills !== undefined, canOptimizePrompt, showClear]);
     const updateTrackScrollState = useCallback(() => {
         const track = attachmentTrackRef.current;
         if (!track) return;
@@ -428,6 +461,36 @@ export function CreationComposer(props: ComposerProps) {
     // 首页空态嵌在 CreationModeCard 里：外框、投影和悬停描边由卡片统一提供。指针高光也关掉，
     // 否则高光停在页签下沿，会把选中页签和内容面切成两块。
     const embedded = props.variant === "empty";
+    const { frames, skills } = props;
+    const showFrames = frames?.active && props.attachments.length <= 2 && props.attachments.every((item) => creationAttachmentKind(item) === "image");
+    const selectMention = (reference: CreationReference) => {
+        if (!reference.assetId || !props.onAddMentionAsset) return reference;
+        const asset = mentionLibrary.items.find((item) => item.id === reference.assetId);
+        if (!asset || asset.status === "archived") {
+            void message.warning(t("create.library.selectionMissing"));
+            return;
+        }
+        if (asset.kind === "text") return { ...reference, mentionToken: asset.data.content };
+        const existing = props.references.find((ref) => ref.attachmentId === reference.id || (ref.attachmentId && reference.storageKey && ref.storageKey === reference.storageKey));
+        if (existing) return existing;
+        const item = { id: asset.id, title: asset.title, asset, category: asset.category || "other", kindLabel: asset.kind };
+        try {
+            const [attachment] = creationLibrarySelectionToAttachments([asset.id], [item], pickerMode, props.videoReferenceLimits, Boolean(workspaceTeamId));
+            if (frames?.active && props.attachments.length >= 2) {
+                void message.warning(t("create.composer.framesOnly"));
+                return;
+            }
+            if (!props.onAddMentionAsset(item, attachment)) return;
+            return buildCreationMentionReferences([], [...props.attachments, attachment]).find((ref) => ref.attachmentId === attachment.id);
+        } catch (error) {
+            void message.warning(error instanceof Error ? error.message : t("create.composer.referenceUnreadable"));
+        }
+    };
+    const referenceModes = [
+        { key: "auto", label: t("create.composer.autoMode") },
+        { key: "all", label: t("create.composer.allMode") },
+        { key: "frames", label: t("create.composer.framesMode") },
+    ] as const;
     const surface = (
         <SpotlightSurface
             className={`creation-chat-composer is-${props.variant}${referenceDragOver ? " is-reference-drag-over" : ""}`}
@@ -465,9 +528,29 @@ export function CreationComposer(props: ComposerProps) {
             ) : null}
             <div className="creation-chat-writing-surface">
                 <div className="creation-chat-editor">
+                    {skills?.selected.length ? (
+                        <div className="flex flex-wrap gap-1.5 pb-1">
+                            {skills.selected.map(({ id, name }) => (
+                                <button
+                                    key={id}
+                                    type="button"
+                                    className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-foreground/5 px-2 py-1 text-xs text-foreground/80 hover:bg-foreground/10"
+                                    aria-label={t("create.composer.removeSkill", { name })}
+                                    disabled={interactionBusy}
+                                    onClick={() => skills.toggle(id)}
+                                >
+                                    <BookOpen className="size-3 shrink-0" />
+                                    <span className="truncate">{name}</span>
+                                    <X className="size-3 shrink-0" />
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                     <div className="creation-chat-editor-input" style={props.variant === "empty" ? { height: promptHeight } : undefined}>
                         <CanvasResourceMentionTextarea
+                            key={userId}
                             ref={props.composerFocusRef}
+                            actionsRef={mentionActions}
                             value={props.prompt}
                             references={props.references}
                             mentionMenuWidth={400}
@@ -478,7 +561,9 @@ export function CreationComposer(props: ComposerProps) {
                             onContentSizeChange={props.variant === "empty" ? handlePromptContentSizeChange : undefined}
                             containerClassName={`creation-chat-mention-container${props.variant === "empty" ? " h-full" : ""}`}
                             className="creation-chat-mention-editor creation-scrollbar"
-                            includeAssetLibrary={props.variant === "empty"}
+                            includeAssetLibrary={!workspaceTeamId}
+                            mentionLibrary={workspaceTeamId ? undefined : mentionLibrary}
+                            onSelectReference={!workspaceTeamId ? selectMention : undefined}
                             style={{ color: "var(--creation-text)" }}
                             placeholder={props.placeholderOverride || (props.variant === "empty" ? emptyPlaceholder : placeholder)}
                             aria-label={t("create.composer.promptAria")}
@@ -491,7 +576,56 @@ export function CreationComposer(props: ComposerProps) {
                             }}
                         />
                     </div>
-                    {props.attachments.length ? (
+                    {showFrames && frames ? (
+                        <div className="creation-frame-pair" role="group" aria-label={t("create.composer.framesMode")}>
+                            {(["first", "last"] as const).map((slot) => {
+                                const item = frames[slot];
+                                const frame = t(slot === "first" ? "create.composer.firstFrame" : "create.composer.lastFrame");
+                                const action = t(item ? "create.composer.replaceFrame" : "create.composer.pickFrame", { frame });
+                                return (
+                                    <div
+                                        key={slot}
+                                        className="creation-frame-slot"
+                                        onDragOver={(event) => {
+                                            if (!hasCreationReferenceDrop(event.dataTransfer)) return;
+                                            event.preventDefault();
+                                            event.dataTransfer.dropEffect = interactionBusy ? "none" : "copy";
+                                        }}
+                                        onDrop={(event) => {
+                                            if (!hasCreationReferenceDrop(event.dataTransfer)) return;
+                                            event.preventDefault();
+                                            if (interactionBusy) return;
+                                            const drop = readCreationReferenceDrop(event.dataTransfer);
+                                            if (drop?.kind === "files" && (drop.files.length !== 1 || !drop.files[0].type.startsWith("image/"))) {
+                                                void message.warning(t("create.composer.dropSingleFrame"));
+                                                return;
+                                            }
+                                            if (drop) props.onReferenceDrop(drop, slot);
+                                        }}
+                                    >
+                                        {item ? <CreationAttachmentThumbnail item={item} onPreview={previewAttachment} onRemove={props.onRemoveAttachment} /> : null}
+                                        <button type="button" aria-label={action} title={action} disabled={interactionBusy} onClick={() => props.onPickFrame?.(slot)}>
+                                            {item ? <ImagePlus /> : <Plus />}
+                                            <span>{frame}</span>
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                            <button
+                                type="button"
+                                title={t("create.composer.swapFrames")}
+                                aria-label={t("create.composer.swapFrames")}
+                                disabled={interactionBusy || !frames.first || !frames.last}
+                                onClick={() => {
+                                    if (!frames.first || !frames.last) return;
+                                    frames.setSelection({ mode: "frames", first: frames.last.id, last: frames.first.id });
+                                    props.onReorderAttachments([frames.last, frames.first]);
+                                }}
+                            >
+                                <ArrowLeftRight />
+                            </button>
+                        </div>
+                    ) : props.attachments.length ? (
                         <div className={`creation-reference-panel${trackState.isExpanded ? " is-expanded" : ""}`} aria-busy={interactionBusy}>
                             {trackState.isExpanded ? (
                                 <div className="creation-reference-panel-header">
@@ -617,14 +751,45 @@ export function CreationComposer(props: ComposerProps) {
                 </div>
             </div>
             <footer className="creation-chat-dock">
-                <div className="creation-chat-controls">
+                <div className="creation-chat-controls" ref={controlsRef} onScroll={updateControlsScroll}>
                     {props.variant === "empty" && props.modePicker ? props.modePicker : null}
                     {props.variant === "thread" ? <CreationModeDropdown mode={props.mode} onModeChange={props.onModeChange} /> : null}
-                    {referencesSupported && !props.attachments.length ? (
+                    {props.mode === "video" && frames ? (
+                        <Dropdown
+                            trigger={["click"]}
+                            placement="topLeft"
+                            menu={{
+                                selectable: true,
+                                selectedKeys: [frames.selection.mode],
+                                items: referenceModes.map(({ key, label }) => ({ key, label, onClick: () => frames.setSelection({ mode: key }) })),
+                            }}
+                        >
+                            <button type="button" className="creation-chat-control" aria-label={t("create.composer.videoMode")} aria-haspopup="menu" disabled={interactionBusy}>
+                                <Film />
+                                <span>{referenceModes.find(({ key }) => key === frames.selection.mode)?.label}</span>
+                                <ChevronDown />
+                            </button>
+                        </Dropdown>
+                    ) : null}
+                    {referencesSupported && !props.attachments.length && !showFrames ? (
                         <Tooltip title={addReferenceLabel}>
                             <button type="button" className="creation-chat-control" onClick={props.onOpenLibrary} disabled={interactionBusy || !canAddMoreReferences} aria-label={addReferenceLabel}>
                                 <Plus aria-hidden="true" />
                                 <span>{libraryAction}</span>
+                            </button>
+                        </Tooltip>
+                    ) : null}
+                    {!workspaceTeamId || props.references.length > 0 ? (
+                        <Tooltip title={t("create.composer.mention")}>
+                            <button type="button" className="creation-chat-control" aria-label={t("create.composer.mention")} disabled={interactionBusy} onClick={() => mentionActions.current?.openReferencePicker()}>
+                                <AtSign aria-hidden />
+                            </button>
+                        </Tooltip>
+                    ) : null}
+                    {skills ? (
+                        <Tooltip title={t("create.composer.skills")}>
+                            <button type="button" className="creation-chat-control" aria-label={t("create.composer.skills")} aria-haspopup="dialog" disabled={interactionBusy} onClick={skills.open}>
+                                <BookOpen />
                             </button>
                         </Tooltip>
                     ) : null}
@@ -686,7 +851,7 @@ export function CreationComposer(props: ComposerProps) {
                             <ThinkingControl levels={props.textThinkingLevels} value={props.textThinkingRequest} resolvedLevel={props.textThinkingLevel} onChange={props.setTextThinkingLevel} disabled={interactionBusy} />
                         </>
                     ) : null}
-                    {props.prompt.trim() || props.attachments.length || props.references.some((reference) => reference.active) ? (
+                    {showClear ? (
                         <Tooltip title={t("create.composer.clearTitle")}>
                             <button type="button" className="creation-chat-control is-clear" onClick={props.onClearComposer} disabled={interactionBusy} aria-label={t("create.composer.clearTitle")}>
                                 <Trash2 />
@@ -695,6 +860,17 @@ export function CreationComposer(props: ComposerProps) {
                         </Tooltip>
                     ) : null}
                 </div>
+                {moreControls ? (
+                    <button
+                        type="button"
+                        className="creation-chat-control creation-controls-next"
+                        aria-label={t("create.composer.moreControls")}
+                        title={t("create.composer.moreControls")}
+                        onClick={() => controlsRef.current?.scrollBy({ left: 180, behavior: reducedMotion ? "instant" : "smooth" })}
+                    >
+                        <ChevronRight aria-hidden />
+                    </button>
+                ) : null}
                 <Button
                     type="text"
                     className={`creation-submit ${showCost ? "has-cost" : ""}`}
@@ -707,7 +883,7 @@ export function CreationComposer(props: ComposerProps) {
                     }
                     onClick={handleSubmit}
                     aria-label={actionLabel}
-                    title={!canSubmit && !interactionBusy ? t("create.composer.submitHint") : actionLabel}
+                    title={props.referenceIssue || (!canSubmit && !interactionBusy ? t("create.composer.submitHint") : actionLabel)}
                 >
                     {showWorkingGlow ? <WorkingGlow active color="var(--creation-text)" radius="var(--button-radius)" /> : null}
                     {showCost ? (
@@ -722,6 +898,14 @@ export function CreationComposer(props: ComposerProps) {
                     </span>
                 </Button>
             </footer>
+            {props.referenceIssue ? (
+                <div role="status" className="creation-media-notice is-warning">
+                    <span className="creation-media-notice-icon">
+                        <ImageIcon aria-hidden />
+                    </span>
+                    <span className="creation-media-notice-copy">{props.referenceIssue}</span>
+                </div>
+            ) : null}
             {props.mode === "image" || props.mode === "video" ? (
                 <MediaSettingsNotice
                     config={{ ...props.config, model: props.model }}

@@ -107,7 +107,7 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         switchMode: "Passer en mode {{mode}} ?",
         replace: "Remplacer",
         append: "Ajouter à la suite",
-        referenceWarning: "Le passage en mode {{mode}} supprime les références incompatibles ou en surnombre ainsi que leurs mentions dans la consigne.",
+        referenceWarning: "Le passage en mode {{mode}} conserve les références. Ajustez les références non prises en charge avant l’envoi.",
         busy: "Attendez la fin de l’envoi ou du téléversement des références avant de changer de mode ou de consigne.",
     },
     workbenchSearch: {
@@ -220,7 +220,7 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         submitInProgress: "Le message précédent est encore en cours d'envoi. Patientez un instant.",
         configureModel: "Configurez d'abord un modèle {{mode}} dans les paramètres",
         durationUnsupported: "Le modèle actuel ne prend pas en charge cette durée de vidéo. Choisissez-en une autre.",
-        referencesAdjusting: "Les références sont en cours d'ajustement pour le modèle actuel. Réessayez dans un instant.",
+        referencesIncompatible: "Références conservées. Choisissez un modèle compatible ou retirez les références non prises en charge avant l’envoi.",
         runtimeLoadFailed: "Impossible de charger le moteur de génération",
         skillContextFailed: "Impossible de charger le contexte de la compétence",
         noTextResult: "La tâche n'a renvoyé aucun texte",

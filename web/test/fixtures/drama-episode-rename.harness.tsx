@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaJobAttempt, DramaJobRecovery, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
+import type { DramaEpisodeDetail, DramaEpisodeRow, DramaJob, DramaJobAttempt, DramaJobRecovery, DramaSafeRewritePreview, DramaSegment, DramaSettings, DramaSummary } from "../../src/services/api/drama";
 import type { EpisodeRewriteTarget } from "../../src/pages/projects/studio/episode-rewrite-modal";
 
 const dom = new Window({ url: "http://localhost/projects/p1/e/ep1" });
@@ -400,6 +400,7 @@ async function mountRewriteStudio(
         queue?: DramaJob[];
         attempts?: DramaJobAttempt[];
         recovery?: DramaJobRecovery;
+        safeRewrite?: DramaSafeRewritePreview;
         search?: string;
         rewriteReviewRequired?: boolean;
         grid?: boolean;
@@ -420,7 +421,7 @@ async function mountRewriteStudio(
         const prior = earlierDetails.get(path);
         if (prior) return prior as never;
         const opened = queue.find((job) => path === `/dramas/p1/jobs/${job.id}`);
-        if (opened) return { job: opened, target: opened.label, attempts: options.attempts ?? [], recovery: opened.status === "failed" ? options.recovery : undefined } as never;
+        if (opened) return { job: opened, target: opened.label, attempts: options.attempts ?? [], recovery: opened.status === "failed" ? options.recovery : undefined, safeRewrite: opened.status === "failed" ? options.safeRewrite : undefined } as never;
         if (path.endsWith("/takes") && earlierDetails.has(path.slice(0, -6))) return { takes: [] } as never;
         switch (path) {
             case "/dramas/p1":
@@ -460,6 +461,11 @@ async function mountRewriteStudio(
         if (requestedPath.endsWith("/segments/generate")) return { queued: (body as { segments: number[] }).segments.length } as never;
         const failed = queue.find((job) => requestedPath === `/dramas/p1/jobs/${job.id}/recover` && job.status === "failed");
         if (failed) {
+            if (options.recovery?.action === "safe_rewrite") {
+                options.safeRewrite = { taskId: "preview-task", status: "ready", originalPrompt: "她冲出车站。", candidatePrompt: "她在站台上停下脚步。" };
+                options.recovery = { ...options.recovery, action: "apply_safe_rewrite", token: "reviewed-preview", modelLabel: "视频模型" };
+                return failed as never;
+            }
             const running: DramaJob = { ...failed, status: "running", taskId: "recovery-1", error: "" };
             queue = queue.map((job) => (job.id === running.id ? running : job));
             return running as never;
@@ -777,6 +783,40 @@ for (const [action, kind, label] of [
         expect(document.querySelector(".drama-jobd")?.textContent).not.toContain(label);
     });
 }
+
+test("合规润色后保留原作业，核对候选并再次确认后才重新生成视频", async () => {
+    const failed = rewriteScriptJob("failed", { id: "moderated", kind: "segment_video", taskId: "original" });
+    const recovery: DramaJobRecovery = { action: "safe_rewrite", sourceTaskId: "original", modelLabel: "润色模型", reservedMicrocredits: 1_000_000, token: "preview-quote" };
+    const { post } = await mountRewriteStudio(episodes[1], [rewriteSegment(0)], { mode: "manual", rewriteReviewRequired: false, queue: [failed], recovery });
+    await act(async () => button("展开队列").click());
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>(".drama-job.is-failed")!.click());
+    await settle();
+    await act(async () => button("合规润色").click());
+    await settle();
+    expect(document.querySelector(".ant-modal-confirm")?.textContent).toContain("按文本模型计费");
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>(".ant-modal-confirm .ant-btn-primary")!.click());
+    await settle();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith("/dramas/p1/jobs/moderated/recover", { action: "safe_rewrite", sourceTaskId: "original", token: "preview-quote", confirmCharge: true });
+    const preview = document.querySelector('[aria-label="合规润色预览"]');
+    expect(preview?.textContent).toContain("她冲出车站。");
+    expect(preview?.textContent).toContain("她在站台上停下脚步。");
+    await act(async () => button("采用并重新生成").click());
+    await settle();
+    expect(document.querySelector(".ant-modal-confirm")?.textContent).toContain("仍须通过审核");
+    await act(async () => document.querySelector<HTMLButtonElement>(".ant-modal-confirm .ant-btn-default")!.click());
+    await settle();
+    expect(post).toHaveBeenCalledTimes(1);
+    await act(async () => button("采用并重新生成").click());
+    await settle();
+    await act(async () => document.querySelector<HTMLButtonElement>(".ant-modal-confirm .ant-btn-primary")!.click());
+    await settle();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenLastCalledWith("/dramas/p1/jobs/moderated/recover", { action: "apply_safe_rewrite", sourceTaskId: "original", token: "reviewed-preview", confirmCharge: true });
+    expect(document.querySelector('[aria-label="合规润色预览"]')).toBeNull();
+});
 
 test("单集只在有实际进度变化时跟随摘要刷新", async () => {
     const episode = episodes[1];

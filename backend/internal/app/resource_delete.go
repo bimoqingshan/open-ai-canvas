@@ -196,7 +196,7 @@ func (s *Service) deleteAssetsBefore(userID string, ids []string, purge bool, cu
 					sharedAssetResourceIDs[reference.ResourceID] = struct{}{}
 					continue
 				}
-				if !deleteReferencedResources || reference.Kind == "任务" {
+				if !deleteReferencedResources || reference.Kind == "任务" || reference.Kind == "个人外观" {
 					usages = append(usages, resourceUsage{Kind: reference.Kind, ID: reference.ID, Title: reference.Title})
 				}
 			}

@@ -98,7 +98,7 @@ func (r *Repository) AssetPurgeReferences(userID string, assetIDs, resourceIDs [
 		return snapshot, err
 	}
 	for _, lookup := range []func(string, []string) ([]ResourceDirectReference, error){
-		r.taskResourceReferences, r.DramaResourceReferences, r.APICallLogResourceReferences,
+		r.taskResourceReferences, r.DramaResourceReferences, r.APICallLogResourceReferences, r.assistantResourceReferences,
 	} {
 		refs, err := lookup(userID, resourceIDs)
 		if err != nil {
@@ -1137,6 +1137,11 @@ func (r *Repository) ResourceReferenceSnapshotExcludingAssets(userID string, exc
 	}
 
 	if len(resourceIDs) > 0 {
+		assistant, err := r.assistantResourceReferences(userID, resourceIDs)
+		if err != nil {
+			return snapshot, err
+		}
+		snapshot.Direct = append(snapshot.Direct, assistant...)
 		var voices []model.VoiceProfile
 		if err := r.db.Select("id", "name", "sample_resource_id").Where("user_id = ? AND sample_resource_id IN ?", userID, resourceIDs).Find(&voices).Error; err != nil {
 			return snapshot, err
@@ -1398,6 +1403,15 @@ func (r *Repository) DeleteAssetsAndResourcesBefore(userID string, assetIDs []st
 				}
 				if matched {
 					return ErrResourceCleanupStillReferenced
+				}
+			}
+			if hasTableCached(tx, &model.UserAppearance{}) {
+				matched, err := hasAnyMatchingRow(tx.Model(&model.UserAppearance{}).Where("assistant_resource_id IN ?", resourceIDs))
+				if err != nil {
+					return err
+				}
+				if matched {
+					return ErrSiteResourceReferenced
 				}
 			}
 			if hasTableCached(tx, &model.Announcement{}) {

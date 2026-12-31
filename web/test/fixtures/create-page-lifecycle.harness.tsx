@@ -1,6 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import localforage from "localforage";
 import { Window } from "happy-dom";
+import type { CreationConversation } from "@/pages/create/creation-types";
 
 const dom = new Window({ url: "http://localhost/create" });
 Reflect.deleteProperty(dom.Element.prototype, "animate");
@@ -176,7 +177,7 @@ test.each(["站内恢复未发送的图文，换号清除草稿", "上传中拒�
             const mode = () => host.querySelector(".creation-mode-dropdown-trigger")?.textContent;
             await pick(2);
             expect(dialog()?.textContent).toContain("帮我续写");
-            expect(dialog()?.textContent).toContain("不兼容");
+            expect(dialog()?.textContent).toContain("会保留参考素材");
             await choose("取消");
             expect(mode()).toContain("图片");
             expect(prompt()).toBe("赛博城市");
@@ -195,7 +196,9 @@ test.each(["站内恢复未发送的图文，换号清除草稿", "上传中拒�
             await choose("替换");
             expect(mode()).toContain("视频");
             expect(prompt()).toStartWith("雨夜天台");
-            expect(preview()).toBeUndefined();
+            expect(preview()).toBe("draft.png");
+            expect(host.querySelector<HTMLButtonElement>(".creation-submit")?.disabled).toBe(true);
+            expect(host.querySelector(".creation-media-notice-copy")?.textContent).toContain("1/0");
             await pick(0);
             expect(dialog()).toBeNull();
             return;
@@ -226,6 +229,107 @@ test.each(["站内恢复未发送的图文，换号清除草稿", "上传中拒�
             expect(preview()).toBeUndefined();
             expect(dialog()).toBeNull();
         }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        queryClient.clear();
+    }
+});
+
+test("编辑旧消息恢复原始附件引用、固定技能、模型与生成设置并保留后续对话", async () => {
+    disk.clear();
+    dom.localStorage.clear();
+    const userId = "history-editor";
+    setActiveUserScope(userId);
+    useUserStore.setState({ user: { id: userId, username: userId, displayName: userId, role: "user", status: "active" }, hydrated: true });
+    const models = ["default-image", "previous-image"];
+    useConfigStore.setState({
+        config: {
+            ...defaultConfig,
+            textModel: "demo::text-model",
+            imageModel: "image::default-image",
+            channels: [
+                createModelChannel({ id: "demo", scope: "system", interfaceType: "chat-completion", models: ["text-model"], modelCosts: [{ model: "text-model", capability: "text", unitPriceMicrocredits: 0 }] }),
+                createModelChannel({ id: "image", scope: "system", interfaceType: "gemini-image", models, modelCosts: models.map((model) => ({ model, capability: "image", unitPriceMicrocredits: 0 })) }),
+            ],
+        },
+    });
+    useCreationPreferencesStore.setState({ hydrated: true, preferences: { mode: "text" } });
+    const { historyMessagePayload } = await import("@/services/creation-history-payload");
+    const { CREATION_HISTORY_SYNC_KEY } = await import("@/services/creation-history-sync");
+    const { localForageStorageForScope } = await import("@/lib/localforage-storage");
+    const { buildCreationMentionReferences } = await import("@/pages/create/creation-references");
+    const { newConversation, newMessage } = await import("@/pages/create/creation-conversations");
+    const photo = { id: "photo", name: "雨夜街角.png", type: "image/png", storageKey: "resource:corner", dataUrl: "/corner.png", previewUrl: "/corner.png", width: 640, height: 480, bytes: 3 };
+    const skill = { skillId: "storyboard", skillName: "分镜设计", versionId: "v1", isAdded: true };
+    const history: CreationConversation = {
+        ...newConversation(),
+        title: "雨夜",
+        messages: [
+            newMessage("user", "参考 @[attachment:photo] 画出雨夜", {
+                mode: "image",
+                model: "image::previous-image",
+                attachments: [photo],
+                references: [...buildCreationMentionReferences([], [photo]), { id: "skill:storyboard", nodeId: "skill:storyboard", label: skill.skillName, title: skill.skillName, kind: "skill", active: true, pinned: true }],
+                settings: { ratio: "16:9", quality: "2k", count: "2", seconds: "5", videoQuality: "720" },
+            }),
+            newMessage("assistant", "第一版", { status: "done", mode: "text" }),
+            newMessage("user", "继续写人物对白", { mode: "text" }),
+            newMessage("assistant", "别忘了带伞", { status: "done", mode: "text" }),
+        ],
+    };
+    const summary = { id: history.id, title: history.title, updatedAt: history.updatedAt, revision: 1, metadataRevision: 1, deleted: false };
+    const detail = { ...summary, messages: history.messages.map((message) => ({ id: message.id, revision: 1, data: historyMessagePayload(message) })), conflicts: [] };
+    const storage = localForageStorageForScope(userId);
+    await storage.setItem(CREATION_HISTORY_SYNC_KEY, JSON.stringify({ version: 1, conversations: [{ ...history, messages: detail.messages.map((item) => item.data) }], bases: { [history.id]: detail }, deleted: [], removedMessages: {}, conflicts: [] }));
+    const writes: string[] = [];
+    apiClient.defaults.adapter = async (config) => {
+        let data: unknown = {};
+        if (config.url === "/resources/access") data = { items: JSON.parse(config.data).map(({ resourceId }: { resourceId: string }) => ({ resourceId, access: { url: `https://media.example.test/${resourceId}`, delivery: "origin" } })) };
+        else if (config.url === "/creation-conversations") data = { items: [summary], next: "" };
+        else if (config.url === "/skills/added") data = { skills: [skill] };
+        else if (config.method !== "get") writes.push(config.url || "");
+        return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data, msg: "" } };
+    };
+    const router = createMemoryRouter([{ path: "/create", element: <CreatePage /> }], { initialEntries: [`/create?conversation=${history.id}`] });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const edits = () => host.querySelectorAll<HTMLButtonElement>(".creation-user-message-edit");
+    try {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={queryClient}>
+                    <App>
+                        <RouterProvider router={router} />
+                    </App>
+                </QueryClientProvider>,
+            ),
+        );
+        for (let attempt = 0; !edits().length && attempt < 50; attempt++) await act(async () => Bun.sleep(10));
+        expect(edits()).toHaveLength(2);
+        expect(host.querySelector(".creation-mode-dropdown-trigger")?.textContent).toContain("文本");
+        expect(host.querySelector(".creation-reference-card-preview")).toBeNull();
+        await act(async () => edits()[0].click());
+        await act(async () => Bun.sleep(30));
+        expect(host.querySelector(".creation-mode-dropdown-trigger")?.textContent).toContain("图片");
+        expect(host.querySelector(".creation-reference-card-preview")?.getAttribute("title")).toBe(photo.name);
+        const editor = host.querySelector(".creation-chat-mention-editor")!;
+        expect(editor.textContent).toContain("画出雨夜");
+        expect(editor.querySelector('[data-mention-reference-id="upload:photo"] .canvas-resource-inline-label')?.textContent).toBe(photo.name);
+        expect(host.querySelector(".creation-model-picker")?.textContent).toContain("previous-image");
+        expect(host.querySelector('button[aria-label^="生成设置"]')?.getAttribute("aria-label")).toContain("16:9");
+        expect(useCreationPreferencesStore.getState().preferences.image).toMatchObject({ ratio: "16:9", quality: "2k", count: "2" });
+        expect(host.querySelector('button[aria-label="移除技能 分镜设计"]')?.textContent).toContain("分镜设计");
+        await act(async () => edits()[1].click());
+        expect(host.querySelector(".creation-mode-dropdown-trigger")?.textContent).toContain("文本");
+        expect(host.querySelector(".creation-reference-card-preview")).toBeNull();
+        expect(host.querySelector('button[aria-label="移除技能 分镜设计"]')).toBeNull();
+        expect(edits()).toHaveLength(2);
+        expect(host.textContent).toContain("继续写人物对白");
+        expect(host.textContent).toContain("别忘了带伞");
+        expect(writes).toEqual([]);
     } finally {
         await act(async () => root.unmount());
         host.remove();

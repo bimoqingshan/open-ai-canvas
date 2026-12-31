@@ -81,6 +81,8 @@ export const zhCN = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "自动识别需要已保存的原图，请先同步图片或手动选择行列。",
+        gridNotDetected: "未检测到清晰的四宫格或九宫格。原图已保留，可手动选择行列。",
         mediaNodeAssetWriteFailed: "媒体节点已创建，但素材库写入失败：{{error}}",
         emptyImageReversePrompt: "图片节点为空，无法反推提示词",
         reversePromptTitle: "反推提示词",

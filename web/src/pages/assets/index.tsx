@@ -31,6 +31,8 @@ import { ArkCertifyModal } from "./ark-certify-modal";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/api/ark-portraits";
 import { useArkLibraryReconcile } from "@/hooks/use-ark-library-reconcile";
 import { useCopyText } from "@/hooks/use-copy-text";
+import { useAssetBatchDownload } from "@/hooks/use-asset-batch-download";
+import { resolveAssetMediaDownload } from "@/lib/asset-media-download";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { arkLibraryProgressMap } from "@/lib/ark-assets";
 import { ARK_ASSET_CATEGORY, ASSET_ASSIGNABLE_CATEGORY_OPTIONS, ASSET_CATEGORY_LABELS, ASSET_CATEGORY_OPTIONS, defaultAssetCategoryForKind, normalizeAssetCategory } from "@/lib/asset-category";
@@ -171,7 +173,9 @@ export default function AssetsPage() {
     const [selecting, setSelecting] = useState(false);
     const selectionAnchor = useRef<string | undefined>(undefined);
     const editRequestSeqRef = useRef(0);
-    const [batchWorking, setBatchWorking] = useState(false);
+    const [batchMutating, setBatchWorking] = useState(false);
+    const { downloading, download } = useAssetBatchDownload(viewMode);
+    const batchWorking = batchMutating || downloading;
     const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
     const [batchArchiveOpen, setBatchArchiveOpen] = useState(false);
     const [batchUploadOpen, setBatchUploadOpen] = useState(false);
@@ -259,7 +263,15 @@ export default function AssetsPage() {
     const kindCounts = useMemo(() => assetCountMap(kindOptions, facets?.kindCounts, validAssets, (asset) => asset.kind), [facets?.kindCounts, validAssets]);
     const categoryCounts = useMemo(() => assetCountMap(categoryOptions, facets?.categoryCounts, validAssets, (asset) => asset.category || "other"), [facets?.categoryCounts, validAssets]);
     const folderCounts = useMemo(() => assetCountMap(folderSelectOptions, facets?.folderCounts, validAssets, (asset) => asset.folderId || ""), [folderSelectOptions, facets?.folderCounts, validAssets]);
-    const hasFilters = Boolean(keyword || kindFilter !== "all" || categoryFilter !== "all" || folderFilter !== "all");
+    const hasFilters = Boolean(keyword.trim() || kindFilter !== "all" || categoryFilter !== "all" || folderFilter !== "all");
+    const waitingForResults = userId && !visibleAssets.length && (assetPageQuery.isFetching || debouncedKeyword !== keyword.trim());
+    const resetFilters = () => {
+        setKeyword("");
+        setKindFilter("all");
+        setCategoryFilter("all");
+        setFolderFilter("all");
+        setPage(1);
+    };
     const filterSummary = [
         viewMode === "trash" && t("library.picker.recycleBin"),
         kindFilter !== "all" && kindOptions.find((option) => option.value === kindFilter)?.label,
@@ -762,14 +774,22 @@ export default function AssetsPage() {
         }
     };
 
+    const selectedAssetsForUse = async () => {
+        await loadAssetsForUse(selectedIds);
+        const byId = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
+        return selectedIds.map((id) => byId.get(id)).filter((asset) => asset !== undefined);
+    };
+
+    const downloadSelectedAssets = () => {
+        if (!selectedIds.length || batchWorking) return;
+        void download(async () => (await selectedAssetsForUse()).map((asset) => resolveAssetMediaDownload({ title: asset.title, asset })));
+    };
+
     const exportSelectedAssets = async () => {
         if (!selectedIds.length || batchWorking) return;
-        const ids = [...selectedIds];
         setBatchWorking(true);
         try {
-            await loadAssetsForUse(ids);
-            const byId = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
-            const targets = ids.map((id) => byId.get(id)).filter((asset): asset is NonNullable<typeof asset> => Boolean(asset));
+            const targets = await selectedAssetsForUse();
             if (!targets.length) {
                 message.warning(t("library.assets.nothingToExport"));
                 return;
@@ -907,13 +927,7 @@ export default function AssetsPage() {
                     </div>
                     <CollectionToolbar
                         active={hasFilters}
-                        onReset={() => {
-                            setKeyword("");
-                            setKindFilter("all");
-                            setCategoryFilter("all");
-                            setFolderFilter("all");
-                            setPage(1);
-                        }}
+                        onReset={resetFilters}
                         trailing={
                             <>
                                 <Select
@@ -1109,6 +1123,8 @@ export default function AssetsPage() {
                                         setSelectedIds([]);
                                         selectionAnchor.current = undefined;
                                     }}
+                                    onDownloadOriginal={downloadSelectedAssets}
+                                    downloading={downloading}
                                     onExport={() => void exportSelectedAssets()}
                                     onShareTeam={userId && teamsEnabled ? () => setTeamShareIds([...selectedIds]) : undefined}
                                     onRestore={() => void changeAssetStatus(selectedIds, "confirmed")}
@@ -1116,7 +1132,7 @@ export default function AssetsPage() {
                                     onDelete={() => setBatchDeleteOpen(true)}
                                 />
                             ) : null}
-                            {userId && assetPageQuery.isError && validAssets.length > 0 ? (
+                            {userId && assetPageQuery.isError && visibleAssets.length > 0 ? (
                                 <Alert
                                     type="error"
                                     showIcon
@@ -1130,11 +1146,11 @@ export default function AssetsPage() {
                                     }
                                 />
                             ) : null}
-                            {userId && assetPageQuery.isLoading && validAssets.length === 0 ? (
+                            {waitingForResults ? (
                                 <WorkspaceLoadingState />
-                            ) : userId && assetPageQuery.isError && validAssets.length === 0 ? (
+                            ) : userId && assetPageQuery.isError && visibleAssets.length === 0 ? (
                                 <WorkspaceErrorState compact description={assetPageQuery.error instanceof Error ? assetPageQuery.error.message : undefined} onRetry={() => void assetPageQuery.refetch()} />
-                            ) : validAssets.length === 0 && totalAssets === 0 ? (
+                            ) : validAssets.length === 0 && totalAssets === 0 && !hasFilters ? (
                                 viewMode === "trash" ? (
                                     <WorkspaceState icon="assets" compact title={t("library.picker.recycleBinEmpty")} description={t("library.assets.trash.emptyDescription")} />
                                 ) : (
@@ -1143,19 +1159,7 @@ export default function AssetsPage() {
                             ) : (
                                 <>
                                     {visibleAssets.length === 0 ? (
-                                        <WorkspaceNoResultsState
-                                            icon="assets"
-                                            compact
-                                            query={keyword}
-                                            description={t("library.assets.page.noResults")}
-                                            onClear={() => {
-                                                setKeyword("");
-                                                setKindFilter("all");
-                                                setCategoryFilter("all");
-                                                setFolderFilter("all");
-                                                setPage(1);
-                                            }}
-                                        />
+                                        <WorkspaceNoResultsState icon="assets" compact query={keyword} description={t("library.assets.page.noResults")} onClear={resetFilters} />
                                     ) : (
                                         <CollectionGrid className="library-grid assets-library-grid" style={{ "--collection-grid-min-width": `${assetGridCardMinWidth[gridDensity]}px` } as React.CSSProperties}>
                                             {visibleAssets.map((asset) => (

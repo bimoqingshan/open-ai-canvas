@@ -1,12 +1,34 @@
 import { translate } from "@/i18n";
-import { buildSkillMentionReferences } from "@/services/skill-runtime";
-import { canvasResourceMentionToken, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { buildSkillMentionReferences, SKILL_RUNTIME_PROFILES } from "@/services/skill-runtime";
+import { canvasResourceMentionToken, canvasSkillMentionToken, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import type { Skill } from "@/services/api/skills";
-import { creationAttachmentKind, type CreationAttachment } from "./creation-assets";
+import { creationAttachmentKind, type CreationAttachment, type CreationMode } from "./creation-assets";
 
 export type CreationReference = CanvasResourceReference & {
     attachmentId?: string;
+    pinned?: boolean;
 };
+
+export function creationSkillID(reference: CreationReference) {
+    if (reference.kind !== "skill") return;
+    return reference.skill?.skillId || (reference.id.startsWith("skill:") ? reference.id.slice(6) : undefined);
+}
+
+export function pinnedCreationSkills(references: CreationReference[] = []) {
+    return references.flatMap((reference) => {
+        const id = reference.pinned && creationSkillID(reference);
+        return id ? [id] : [];
+    });
+}
+
+export function creationHistoryReferences(references: CreationReference[]): CreationReference[] {
+    return references.map((reference) => {
+        const skillId = creationSkillID(reference);
+        if (!skillId) return reference;
+        const { id, nodeId, label, title, pinned } = reference;
+        return { id, nodeId, kind: "skill", label, title, active: true, pinned, mentionToken: canvasSkillMentionToken(skillId) };
+    });
+}
 
 export type CreationReferenceLimits = {
     maxImages: number;
@@ -23,22 +45,52 @@ export function buildCreationMentionReferences(skills: Skill[], attachments: Cre
     const skillReferences = buildSkillMentionReferences(skills) as CreationReference[];
     const current = [...attachmentReferences, ...skillReferences];
     const currentIDs = new Set(current.map((reference) => reference.id));
-    const restored = snapshots.filter((reference) => reference.kind === "skill" && !currentIDs.has(reference.id));
+    const restored = snapshots
+        .filter((reference) => reference.kind === "skill" && !currentIDs.has(reference.id))
+        .map((reference) => {
+            const id = creationSkillID(reference);
+            return id ? { ...reference, mentionToken: canvasSkillMentionToken(id) } : reference;
+        });
     return [...current, ...restored].map((reference) => ({ ...reference, active: true }));
 }
 
-export function selectedCreationReferences(prompt: string, references: CreationReference[]) {
-    return references.filter((reference) => prompt.includes(canvasResourceMentionToken(reference)) || prompt.includes(`@${reference.label}`));
+export function selectedCreationReferences(prompt: string, references: CreationReference[], pinnedIDs: string[] = []) {
+    return references.flatMap((reference) => {
+        const id = creationSkillID(reference);
+        if (id && pinnedIDs.includes(id)) return [{ ...reference, pinned: true }];
+        if (!prompt.includes(canvasResourceMentionToken(reference)) && !prompt.includes(`@${reference.label}`)) return [];
+        return [reference.pinned ? { ...reference, pinned: false } : reference];
+    });
 }
 
-export function reconcileCreationAttachmentLimit(attachments: CreationAttachment[], references: CreationReference[], maxReferences: number) {
-    const limit = Math.max(0, Math.floor(maxReferences));
-    if (attachments.length <= limit) return { attachments, removedReferences: [] as CreationReference[] };
+export function creationSkillIssue(prompt: string, selected: CreationReference[], pinnedIDs: string[], installed: Skill[], ready: boolean) {
+    const ids = new Set(pinnedIDs);
+    for (const match of prompt.matchAll(/@\[skill:([^\]]+)\]/g)) ids.add(match[1]);
+    for (const reference of selected) {
+        const id = creationSkillID(reference);
+        if (id) ids.add(id);
+    }
+    if (!ids.size) return "";
+    const limit = SKILL_RUNTIME_PROFILES.creation.maxSkills;
+    if (ids.size > limit) return translate("create.composer.skillLimit", { limit });
+    if (!ready) return "";
+    if ([...ids].some((id) => !installed.some((skill) => skill.isAdded && skill.skillId === id))) return translate("create.composer.skillMissing");
+    return "";
+}
 
-    const nextAttachments = attachments.slice(0, limit);
-    const removedAttachmentIds = new Set(attachments.slice(limit).map((attachment) => attachment.id));
-    const removedReferences = references.filter((reference) => reference.attachmentId && removedAttachmentIds.has(reference.attachmentId));
-    return { attachments: nextAttachments, removedReferences };
+export function creationReferenceIssue(attachments: readonly CreationAttachment[], mode: CreationMode, maximum: number, videoLimits?: CreationReferenceLimits, teamMode = false) {
+    if (!attachments.length) return "";
+    const limits = {
+        image: mode === "video" ? (videoLimits?.maxImages ?? 0) : mode === "audio" ? 0 : maximum,
+        video: mode === "video" ? (videoLimits?.maxVideos ?? 0) : mode === "text" ? maximum : 0,
+        audio: mode === "video" ? (teamMode ? 0 : (videoLimits?.maxAudios ?? 0)) : mode === "image" ? 0 : maximum,
+        file: mode === "text" ? maximum : 0,
+    };
+    const counts = { image: 0, video: 0, audio: 0, file: 0 };
+    for (const item of attachments) counts[creationAttachmentKind(item)]++;
+    const issues = (["image", "video", "audio", "file"] as const).filter((kind) => counts[kind] > limits[kind]).map((kind) => `${translate(`create.composer.${kind}`)} ${counts[kind]}/${limits[kind]}`);
+    if (!issues.length && attachments.length > maximum) issues.push(`${attachments.length}/${maximum}`);
+    return issues.length ? `${issues.join(" · ")} — ${translate("create.page.referencesIncompatible")}` : "";
 }
 
 export function reconcileCreationAttachmentLimits(attachments: CreationAttachment[], references: CreationReference[], limits: CreationReferenceLimits) {

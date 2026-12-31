@@ -222,6 +222,7 @@ type DramaSettings struct {
 	TextThinking     DramaTextThinking `json:"textThinking,omitempty"`
 	// AutoFallbackModel 允许文字任务也按 MediaRetries 重试，并在连续故障时选择兼容备选。
 	AutoFallbackModel    bool                `json:"autoFallbackModel,omitempty"`
+	SafeRewrite          bool                `json:"safeRewrite,omitempty"`
 	FallbackModels       DramaFallbackModels `json:"fallbackModels,omitzero"`
 	StrictCastReferences bool                `json:"strictCastReferences,omitempty"`
 	KeyframeFirst        bool                `json:"keyframeFirst,omitempty"`
@@ -739,10 +740,19 @@ type DramaJobAttemptView struct {
 }
 
 type DramaJobDetail struct {
-	Job      DramaJobView          `json:"job"`
-	Target   string                `json:"target"`
-	Attempts []DramaJobAttemptView `json:"attempts"`
-	Recovery *DramaJobRecovery     `json:"recovery,omitempty"`
+	Job         DramaJobView             `json:"job"`
+	Target      string                   `json:"target"`
+	Attempts    []DramaJobAttemptView    `json:"attempts"`
+	Recovery    *DramaJobRecovery        `json:"recovery,omitempty"`
+	SafeRewrite *DramaSafeRewritePreview `json:"safeRewrite,omitempty"`
+}
+
+type DramaSafeRewritePreview struct {
+	TaskID          string `json:"taskId"`
+	Status          string `json:"status"`
+	OriginalPrompt  string `json:"originalPrompt"`
+	CandidatePrompt string `json:"candidatePrompt,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
 type DramaJobRecovery struct {

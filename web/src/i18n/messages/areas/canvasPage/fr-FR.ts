@@ -82,6 +82,8 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "La détection nécessite un original enregistré. Synchronisez l’image ou choisissez les lignes et colonnes manuellement.",
+        gridNotDetected: "Aucune grille 2×2 ou 3×3 nette détectée. L’original est conservé. Définissez les lignes et colonnes manuellement.",
         mediaNodeAssetWriteFailed: "Nœud média créé, mais l’enregistrement dans la médiathèque a échoué : {{error}}",
         emptyImageReversePrompt: "Le nœud image est vide, impossible de déduire un prompt",
         reversePromptTitle: "Prompt inversé",

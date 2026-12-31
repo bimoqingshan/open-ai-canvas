@@ -220,6 +220,39 @@
         color: color-mix(in srgb, var(--foreground) 36%, transparent);
     }
 
+    .canvas-resource-mention-filters {
+        display: flex;
+        flex: 0 0 auto;
+        gap: var(--space-1);
+        overflow-x: auto;
+        padding: 0 var(--space-2) var(--space-2);
+    }
+
+    .canvas-resource-mention-filters > button {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: var(--space-1);
+        padding: var(--space-1) var(--space-2);
+        border-radius: var(--r-md);
+        color: var(--cn-text);
+        font-size: var(--fs-caption);
+    }
+
+    .canvas-resource-mention-filters > button:hover {
+        background: var(--canvas-composer-control-hover);
+    }
+
+    .canvas-resource-mention-filters > button[aria-pressed="true"] {
+        background: var(--control-selected-bg);
+        color: var(--control-selected-fg);
+    }
+
+    .canvas-resource-mention-filters > button small {
+        font-size: var(--fs-micro);
+        font-variant-numeric: tabular-nums;
+    }
+
     .canvas-resource-mention-scroll {
         min-height: 0;
         overflow-y: auto;
@@ -288,6 +321,7 @@
         background: var(--canvas-composer-control-hover) !important;
     }
 
+    .canvas-resource-mention-filters > button:focus-visible,
     .canvas-resource-mention-item:focus-visible,
     .canvas-resource-mention-folder:focus-visible,
     .canvas-resource-mention-back:focus-visible {

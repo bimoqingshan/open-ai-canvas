@@ -14,7 +14,6 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { resolveNodeToolbarPlacement, resolveToolbarTools, type NodeToolbarGroup, type ToolContext, type ToolbarHandlers } from "@/lib/canvas/tool-registry";
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { canvasNodeAssetCategory } from "@/lib/canvas/canvas-node-asset";
-import type { ImageSplitParams } from "@/lib/canvas/canvas-image-data";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { generationErrorMessage } from "@/lib/generation-error";
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -24,7 +23,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasWorkspaceMode, type Position, type ViewportTransform } from "@/types/canvas";
 import { buildImageToolbarTools } from "./canvas-image-toolbar-tools";
-import { CanvasGridSplitPicker } from "./canvas-grid-split-picker";
+import { CanvasGridSplitPicker, type GridSplitRequest } from "./canvas-grid-split-picker";
 import { CanvasNineGridPicker } from "./canvas-nine-grid-picker";
 import { CanvasToolMenuOption, CanvasToolMenuSurface } from "./canvas-tool-menu";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
@@ -57,7 +56,7 @@ type CanvasNodeToolbarProps = {
     onCreateEditCopy?: (node: CanvasNodeData) => void;
     onRotateImage?: (node: CanvasNodeData, direction: -1 | 0 | 1) => void;
     rotatingImage?: boolean;
-    onSplit: (node: CanvasNodeData, params: ImageSplitParams) => void;
+    onSplit: (node: CanvasNodeData, params: GridSplitRequest) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onSuperResolve: (node: CanvasNodeData) => void;
     onAngle: (node: CanvasNodeData) => void;
@@ -544,7 +543,7 @@ function NodeDockMenuButton({
     mediaMenu: boolean;
     placement?: "top" | "topRight";
     iconOnly?: boolean;
-    split?: { node: CanvasNodeData; onSplit: (node: CanvasNodeData, params: ImageSplitParams) => void };
+    split?: { node: CanvasNodeData; onSplit: (node: CanvasNodeData, params: GridSplitRequest) => void };
 }) {
     const open = openMenuId === menuId;
     const triggerRef = useRef<HTMLButtonElement>(null);

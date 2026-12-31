@@ -1,11 +1,27 @@
-import { referenceMediaLimitError, videoDurationAllowed, type VideoCapabilityConfig } from "@/lib/model-capabilities";
-import { resolveModelRequestConfig } from "@/stores/use-config-store";
+import { matchesVideoCombination, referenceImageBoundsError, referenceMediaLimitError, resolveVideoResolutionValue, videoDurationAllowed, type VideoCapabilityConfig } from "@/lib/model-capabilities";
+import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { ReferenceImage } from "@/types/image";
 
 import type { ResolvedAiConfig } from "./video-contracts";
 
-export function assertVideoCapability(profile: VideoCapabilityConfig, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], seconds: string) {
+export function assertVideoInputRules(profile: VideoCapabilityConfig, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], config: AiConfig) {
+    const boundsError = referenceImageBoundsError(profile.references, references);
+    if (boundsError) throw new Error(boundsError);
+    if (!profile.combinations?.length) return;
+    const matched = matchesVideoCombination(profile.combinations, {
+        images: references.length,
+        videos: videoReferences.length,
+        audios: audioReferences.length,
+        resolution: resolveVideoResolutionValue(profile, config.vquality),
+        ratio: profile.ratios.length ? config.size || profile.defaultRatio : undefined,
+        seconds: profile.durationSupported === false ? undefined : Number(config.videoSeconds || profile.duration.default),
+        mute: profile.generateAudio.supported && (config.videoGenerateAudio || String(profile.generateAudio.default)) === "false",
+    });
+    if (!matched) throw new Error("没有供货线路同时支持当前分辨率、比例、时长、声音和参考素材，请调整视频设置或参考素材");
+}
+
+export function assertVideoCapability(profile: VideoCapabilityConfig, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], config: AiConfig) {
     if (references.length > profile.references.maxImages) throw new Error("参考素材数量超过当前模型限制");
     const referenceError =
         referenceMediaLimitError(
@@ -20,7 +36,8 @@ export function assertVideoCapability(profile: VideoCapabilityConfig, references
         );
     if (referenceError) throw new Error(referenceError);
     if (references.length < profile.references.minImages) throw new Error(`当前视频模型至少需要 ${profile.references.minImages} 张参考图`);
-    if (!videoDurationAllowed(profile, Number(seconds))) throw new Error("视频时长不在当前模型支持范围内");
+    if (!videoDurationAllowed(profile, Number(config.videoSeconds))) throw new Error("视频时长不在当前模型支持范围内");
+    assertVideoInputRules(profile, references, videoReferences, audioReferences, config);
     if (profile.references.maxImageBytes > 0 && references.some((image) => (image.bytes || 0) > profile.references.maxImageBytes)) throw new Error("参考图片文件超过当前模型大小限制");
     for (const video of videoReferences) {
         if (profile.references.maxVideoBytes > 0 && (video.bytes || 0) > profile.references.maxVideoBytes) throw new Error("参考视频文件超过当前模型大小限制");
@@ -53,7 +70,7 @@ export function normalizeVideoSize(value: string) {
     if (!Number.isFinite(widthRatio) || !Number.isFinite(heightRatio) || widthRatio <= 0 || heightRatio <= 0) return "1280x720";
     const aspect = widthRatio / heightRatio;
     const width = aspect >= 1 ? 1280 : Math.max(256, Math.round((720 * aspect) / 2) * 2);
-    const height = aspect >= 1 ? Math.max(256, Math.round((1280 / aspect) / 2) * 2) : 720;
+    const height = aspect >= 1 ? Math.max(256, Math.round(1280 / aspect / 2) * 2) : 720;
     return `${width}x${height}`;
 }
 

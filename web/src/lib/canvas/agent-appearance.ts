@@ -5,7 +5,9 @@ export type CanvasAppearance = {
     welcomeTitle: string;
     welcomeDescription: string;
     inputPlaceholder: string;
-    avatarType: "orb" | "live2d" | "bundle";
+    avatarType: "orb" | "live2d" | "bundle" | "image";
+    avatarImageResourceId?: string;
+    avatarImagePreset?: AgentAvatarPreset;
     avatarAssetScope?: "personal";
     live2dResourceId: string;
     live2dEntry: string;
@@ -13,6 +15,13 @@ export type CanvasAppearance = {
     avatarClipStates?: Partial<Record<AgentAvatarState, string>>;
     avatarHeight: number;
 };
+
+export const AGENT_AVATAR_PRESETS = ["bluefox", "orangecat", "robot", "whitefox"] as const;
+type AgentAvatarPreset = (typeof AGENT_AVATAR_PRESETS)[number];
+
+export function agentAvatarPreset(choice: string) {
+    return AGENT_AVATAR_PRESETS.find((id) => choice === `preset:${id}`);
+}
 
 export type AgentAvatarState = "idle" | "queued" | "running" | "waiting_approval" | "waiting_user" | "completed" | "failed" | "cancelled" | "rejected";
 export const AGENT_AVATAR_STATES: { id: AgentAvatarState; label: string }[] = [

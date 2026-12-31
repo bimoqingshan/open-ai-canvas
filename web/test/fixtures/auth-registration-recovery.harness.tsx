@@ -249,6 +249,64 @@ test("短信、邮箱和微信可同时登录，手机号注册使用独立票�
     expect(writes[1].body).toMatchObject({ ticket: "signup-ticket", smsCode: "123456", acceptedTerms: true, username: "phone-user" });
 });
 
+for (const step of ["direct", "email", "email_address"] as const) {
+    test(`验证码登录自动注册（${step}）仅在完成验证后建立会话，恢复失败不会再次提交`, async () => {
+        const writes: { path: string; body: unknown }[] = [];
+        post.mockImplementation(async (path, body) => {
+            writes.push({ path: String(path), body });
+            if (path === "/auth/verification") return { ticket: writes.length === 1 ? "first" : "extra", retryAfter: 60, expiresIn: 600 };
+            if (path !== "/auth/verification/login") throw new Error("Unexpected request: " + path);
+            if (step !== "direct" && writes.length === 2) return { registrationStep: step, registrationTicket: "pending" };
+            return { user, registered: true };
+        });
+        sessionResponse = async () => {
+            throw new Error("session unavailable");
+        };
+        document.body.innerHTML = "<main></main>";
+        root = createRoot(document.querySelector("main")!);
+        await act(async () =>
+            root!.render(
+                <AuthLoginForm
+                    settings={{ ...settings, smsLogin: true, smsRegistration: true, smsAndEmailRegistration: step === "email", emailRequired: step === "email_address" }}
+                    settingsFailed={false}
+                    onReloadSettings={() => {}}
+                    next="/"
+                    onAuthenticated={() => authenticated++}
+                    onViewChange={() => {}}
+                />,
+            ),
+        );
+        expect(document.querySelector('input[type="password"]')).toBeNull();
+        await input("手机号", "13800138000");
+        await act(async () => buttonByText("获取验证码").click());
+        await input("短信验证码", "123456");
+        await submit();
+        expect(writes).toHaveLength(1);
+        expect(writes[0].body).toMatchObject({ purpose: "login", method: "sms", autoRegister: true, phone: "13800138000" });
+        await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+        await submit();
+        expect(writes[1].body).toMatchObject({ ticket: "first", smsCode: "123456", acceptedTerms: true });
+        if (step !== "direct") {
+            expect(sessions).toBe(0);
+            await input("邮箱", "new@example.com");
+            if (step === "email") {
+                await act(async () => buttonByText("获取验证码").click());
+                expect(writes[2].body).toMatchObject({ purpose: "register_extra", method: "email", registrationTicket: "pending" });
+                await input("邮件验证码", "654321");
+            }
+            await submit();
+            expect(writes.at(-1)?.body).toMatchObject({ acceptedTerms: true, registrationTicket: "pending", email: "new@example.com", ...(step === "email" ? { ticket: "extra", emailCode: "654321" } : {}) });
+        }
+        expect(sessions).toBe(1);
+        expect(authenticated).toBe(0);
+        const writeCount = writes.length;
+        sessionResponse = async () => ({ user });
+        await submit();
+        expect(authenticated).toBe(1);
+        expect(writes).toHaveLength(writeCount);
+    });
+}
+
 test("邮箱关闭时，手机找回密码仍可发码并重置", async () => {
     const writes: { path: string; body: unknown }[] = [];
     let view = "";

@@ -30,6 +30,8 @@ export function AssetsBatchBar({
     pageLoading = false,
     onSelectAll,
     onClear,
+    onDownloadOriginal,
+    downloading,
     onExport,
     onRestore,
     onArchive,
@@ -43,6 +45,8 @@ export function AssetsBatchBar({
     pageLoading?: boolean;
     onSelectAll: () => void;
     onClear: () => void;
+    onDownloadOriginal?: () => void;
+    downloading?: boolean;
     onExport: () => void;
     onRestore?: () => void;
     onArchive?: () => void;
@@ -75,6 +79,11 @@ export function AssetsBatchBar({
                         {onShareTeam ? (
                             <Button size="small" disabled={!count || busy} onClick={onShareTeam}>
                                 共享到团队
+                            </Button>
+                        ) : null}
+                        {onDownloadOriginal ? (
+                            <Button size="small" disabled={!count || busy} loading={downloading} icon={<Download className="size-3.5" />} onClick={onDownloadOriginal}>
+                                下载原片
                             </Button>
                         ) : null}
                         <Button size="small" disabled={!count || busy} icon={<Download className="size-3.5" />} onClick={onExport}>

@@ -284,7 +284,8 @@ function logicalModelCompatibilityError(spec: NonNullable<NonNullable<AiConfig["
     return "";
 }
 
-function logicalOptionMatches(name: string, constraint: { values?: unknown[]; min?: number; max?: number; step?: number }, value: unknown) {
+export function logicalOptionMatches(name: string, constraint: { values?: unknown[]; min?: number; max?: number; step?: number }, value: unknown) {
+    if (name === "audioVoice" && typeof value === "string" && value.startsWith("profile:")) return true;
     if (constraint.values?.length) {
         if (constraint.values.includes("*")) return true;
         const requested = normalizeLogicalOptionValue(name, value);

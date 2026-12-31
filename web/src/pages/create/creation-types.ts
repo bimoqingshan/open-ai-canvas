@@ -4,12 +4,13 @@ import { formatVideoResolutionLabel as videoResolutionLabel, VIDEO_RESOLUTION_OP
 import { imageQualityDescription, imageQualityLabel } from "@/lib/image-quality";
 import type { CreationAttachment, CreationMode } from "./creation-assets";
 import type { CreationReference } from "./creation-references";
+import type { CreationVideoMode } from "./creation-video-frames";
 import { currentLocale, translate } from "@/i18n";
 
 export type { CreationMode };
 
 export type CreationStatus = "streaming" | "pending" | "done" | "error" | "cancelled";
-export type CreationSettings = { ratio: string; seconds: string; quality: string; videoQuality: string; count: string };
+export type CreationSettings = { ratio: string; seconds: string; quality: string; videoQuality: string; count: string; imageResolution?: string; imageParameters?: string; videoReferenceMode?: CreationVideoMode };
 export type CreationRetryContext = GenerationRetryContext & { retryContextsByBatchIndex?: GenerationRetryContext[] };
 
 export type CreationMessage = {

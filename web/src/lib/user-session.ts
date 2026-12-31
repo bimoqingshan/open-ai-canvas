@@ -368,6 +368,10 @@ export function systemChannelModelChannels(channels: PublicChannelCatalog[]): Mo
 
 export function projectLogicalCapability(spec: CapabilitySpec, defaults: Record<string, unknown>): ModelCapabilityConfig {
     const projected = defaultModelCapabilityConfig();
+    if (spec.capability === "audio") {
+        const { promptMaxChars, promptLengthUnit, requiredOptions, instructionsMaxChars, lyricsMaxChars, options } = spec;
+        projected.audio = { promptMaxChars, promptLengthUnit, requiredOptions, instructionsMaxChars, lyricsMaxChars, options };
+    }
     if (spec.capability === "image" && projected.image) {
         projected.image.references.maxImages = spec.inputs?.image?.max ?? 0;
         projected.image.references.maskSupported = (spec.inputs?.mask?.max ?? 0) > 0;

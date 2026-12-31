@@ -82,6 +82,8 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "Auto-detection requires a saved original. Sync the image first or select rows and columns manually.",
+        gridNotDetected: "No clear 2×2 or 3×3 grid detected. The original was kept. Choose rows and columns manually.",
         mediaNodeAssetWriteFailed: "Media node created, but saving to the asset library failed: {{error}}",
         emptyImageReversePrompt: "The image node is empty, so no prompt can be derived",
         reversePromptTitle: "Reverse prompt",

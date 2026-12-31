@@ -11,7 +11,7 @@ func formatDramaUserError(raw, kind string) string {
 		return dramaBillingReviewReason
 	case strings.HasPrefix(reason, "结果处理失败（保留原任务，重试不重复生成）"):
 		return "结果处理失败，重试将继续处理原任务，不会重复生成。"
-	case taskErrorIsModeration(reason), strings.Contains(lower, "content_policy"), strings.Contains(lower, "content_filter"):
+	case isDramaModerationError(reason):
 		if kind == "cast_failed" {
 			return "参考图未通过内容审核，请调整角色或场景描述后重试。"
 		}

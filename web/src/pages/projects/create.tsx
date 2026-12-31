@@ -215,6 +215,7 @@ function DramaCreateForm({ draft, recommendation }: { draft: DramaDraft; recomme
     const [videoStrategy, setVideoStrategy] = useState<DramaVideoStrategy>({
         strictCastReferences: draft?.settings.strictCastReferences ?? false,
         keyframeFirst: draft?.settings.keyframeFirst ?? false,
+        safeRewrite: draft?.settings.safeRewrite ?? false,
     });
     const [soundMode, setSoundMode] = useState<DramaSoundMode>(initial.soundMode ?? "as_written");
     const [worldNotes, setWorldNotes] = useState(draft?.settings.worldNotes ?? "");

@@ -28,7 +28,9 @@ type mediaCheckpoint struct {
 	LastManualAt   time.Time             `json:"lastManualAt"`
 	// RefundedBilling 是管理员恢复已退款订单时的计费决定：charge 补扣，waive 免除。
 	// 为空时，已退款订单交付成功后也不会自动补扣。
-	RefundedBilling string `json:"refundedBilling,omitempty"`
+	RefundedBilling   string                `json:"refundedBilling,omitempty"`
+	ImageGridPrepared bool                  `json:"imageGridPrepared,omitempty"`
+	SourceImages      []mediaCheckpointItem `json:"sourceImages,omitempty"`
 }
 
 const (
@@ -37,10 +39,12 @@ const (
 )
 
 type mediaCheckpointItem struct {
-	Reference  protocol.MediaReference `json:"reference"`
-	TempName   string                  `json:"tempName,omitempty"`
-	MIMEType   string                  `json:"mimeType,omitempty"`
-	ResourceID string                  `json:"resourceId,omitempty"`
+	Reference     protocol.MediaReference `json:"reference"`
+	TempName      string                  `json:"tempName,omitempty"`
+	MIMEType      string                  `json:"mimeType,omitempty"`
+	ResourceID    string                  `json:"resourceId,omitempty"`
+	ImageGridCrop *mediaImageGridCrop     `json:"imageGridCrop,omitempty"`
+	ContentSHA256 string                  `json:"contentSha256,omitempty"`
 }
 
 type mediaRecoveryError struct {
@@ -156,7 +160,7 @@ func recoverProtocolMedia(ctx context.Context, config providerConfig, mode strin
 		if len(reference.URL) > 16_384 {
 			return nil, true, &mediaRecoveryError{stage: "checkpoint", cause: errors.New("上游媒体地址过长")}
 		}
-		item := mediaCheckpointItem{Reference: protocol.MediaReference{URL: reference.URL, MIMEType: reference.MIMEType, Name: reference.Name, Order: reference.Order, Metadata: reference.Metadata}}
+		item := mediaCheckpointItem{Reference: checkpointMediaReference(reference)}
 		// Inline bytes are staged, never stored as a large base64 DB checkpoint.
 		if len(reference.Data) > 0 || reference.DataURL != "" {
 			var mimeType string
@@ -283,6 +287,10 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 	if _, err := s.mediaTaskProject(task); err != nil {
 		return nil, &mediaRecoveryError{stage: "register", cause: err}
 	}
+	if err := s.prepareTaskImageGrids(ctx, task, config, checkpoint); err != nil {
+		return nil, err
+	}
+	var gridImageCache *mediaImageGridCache
 	existingResources := make([]*model.Resource, len(checkpoint.Items))
 	stagedPaths := make([]string, len(checkpoint.Items))
 	for index := range checkpoint.Items {
@@ -297,6 +305,11 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 		existingResources[index] = resource
 		if resource != nil && resource.Status == model.ResourceStatusReady {
 			continue
+		}
+		if item.ImageGridCrop != nil {
+			if err := s.stageTaskImageGridTile(ctx, task, checkpoint, item, &gridImageCache); err != nil {
+				return nil, err
+			}
 		}
 		path := s.mediaTempPath(item.TempName)
 		info, statErr := os.Lstat(path)
@@ -329,6 +342,9 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 			_ = s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "恢复已退款作品前重新预留积分失败："+err.Error())
 			return nil, &mediaRecoveryError{stage: "billing", retryable: false, cause: err}
 		}
+	}
+	if err := s.retainTaskImageGridSources(ctx, task, checkpoint); err != nil {
+		return nil, err
 	}
 	items := make([]interface{}, 0, len(checkpoint.Items))
 	for index := range checkpoint.Items {
@@ -379,9 +395,7 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 		}
 		url := resourceFileURL(resource.ID)
 		output := map[string]interface{}{"dataUrl": url, "url": url, "resourceId": resource.ID, "storageKey": "resource:" + resource.ID, "mimeType": resource.MimeType, "bytes": resource.Size, "width": resource.Width, "height": resource.Height, "durationMs": resource.DurationMs}
-		if len(item.Reference.Metadata) > 0 {
-			output["metadata"] = item.Reference.Metadata
-		}
+		appendImageGridResultMetadata(output, *item, checkpoint)
 		if item.Reference.Name != "" {
 			output["name"] = item.Reference.Name
 		}
@@ -390,6 +404,9 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 	result = map[string]interface{}{"mode": checkpoint.Mode}
 	if checkpoint.Mode == "image" {
 		result["images"] = items
+		if len(checkpoint.SourceImages) > 0 {
+			result["sourceImages"] = checkpointImageGridSources(checkpoint)
+		}
 	} else if checkpoint.Mode == "audio" {
 		result["audios"] = items
 		// Keep the legacy singular field for clients that render one audio result.

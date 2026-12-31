@@ -13,7 +13,7 @@ import { THINKING_REQUEST_OPTIONS, type ThinkingRequest } from "@/lib/text-think
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { PromptSkillField, type DramaSkillStep } from "./prompt-skill";
 
-export type DramaVideoStrategy = Pick<DramaSettings, "strictCastReferences" | "keyframeFirst">;
+export type DramaVideoStrategy = Pick<DramaSettings, "strictCastReferences" | "keyframeFirst" | "safeRewrite">;
 
 export function DramaVideoStrategyFields({ settings, onChange }: { settings: DramaVideoStrategy; onChange: (changes: DramaVideoStrategy) => void }) {
     const id = useId();
@@ -32,6 +32,13 @@ export function DramaVideoStrategyFields({ settings, onChange }: { settings: Dra
                     <small id={`${id}-keyframe`}>无需续接上一段尾帧、且模型支持图生视频时，先生成首帧。每个适用段另计一张图片的费用。</small>
                 </div>
                 <Switch aria-label="关键帧先行" aria-describedby={`${id}-keyframe`} checked={!!settings.keyframeFirst} onChange={(keyframeFirst) => onChange({ keyframeFirst })} />
+            </div>
+            <div className="drama-batch-row">
+                <div className="drama-batch-row-text">
+                    <span>审核失败后提供合规润色</span>
+                    <small id={`${id}-rewrite`}>参考图或段视频未通过审核时，可在队列作业详情中请求一次润色。预览并确认后才重新生成，文本和媒体分别计费。</small>
+                </div>
+                <Switch aria-label="审核失败后提供合规润色" aria-describedby={`${id}-rewrite`} checked={!!settings.safeRewrite} onChange={(safeRewrite) => onChange({ safeRewrite })} />
             </div>
         </>
     );

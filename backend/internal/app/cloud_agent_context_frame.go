@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
 
@@ -50,14 +49,16 @@ func (s *Service) cloudAgentModelContext(run *model.CloudAgentExecution, state *
 	// durable and can be fetched through task_get and the conversation journal.
 	start := max(0, len(state.TaskIDs)-32)
 	frame.OlderTaskCount = start
-	for _, id := range state.TaskIDs[start:] {
-		task, err := s.repo.TaskForUser(run.UserID, id)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	recentIDs := state.TaskIDs[start:]
+	tasks, err := s.repo.TaskDiagnosticsForUserIDs(run.UserID, recentIDs)
+	if err != nil {
+		return canonical, err
+	}
+	for _, id := range recentIDs {
+		task, found := tasks[id]
+		if !found {
 			frame.Tasks = append(frame.Tasks, cloudAgentContextTask{TaskID: id, TaskStatus: "unavailable"})
 			continue
-		}
-		if err != nil {
-			return canonical, err
 		}
 		if task.ProjectID != state.Request.CanvasID {
 			return canonical, BadAuthRequest("运行关联任务不属于当前画布")

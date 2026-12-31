@@ -1,6 +1,6 @@
 import { ImageSizePresetsEditor } from "./image-size-presets-editor";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
-import { Input, InputNumber } from "antd";
+import { Button, Input, InputNumber } from "antd";
 import { Switch } from "@/components/ui/base/switch";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
@@ -26,6 +26,10 @@ import {
     defaultModelCapabilityConfig,
     normalizeModelCapabilityConfig,
     officialVideoCapabilityPreset,
+    videoDurationOptions,
+    type ImageReferenceBounds,
+    type AudioCapabilityConfig,
+    type VideoCombination,
     type ImageCapabilityConfig,
     type ImageLayeringCapabilityConfig,
     type ImageResponseFormat,
@@ -51,7 +55,7 @@ type Props = {
     onChange?: (value: ModelCapabilityConfig) => void;
     protocol?: ModelProtocol;
     definition?: ModelProtocolDefinition;
-    capability?: "text" | "image" | "video";
+    capability?: "text" | "image" | "video" | "audio";
     model?: string;
     workflows?: ModelProtocolWorkflow[];
     imageParameters?: ImageParameter[];
@@ -61,6 +65,9 @@ type Props = {
 };
 
 export function ModelCapabilityEditor({ value, onChange, protocol, definition, capability = "video", model = "", workflows = [], imageParameters, disabled = false, templateEditing = false, section = "all" }: Props) {
+    if (capability === "audio") {
+        return <AudioCapabilityEditor value={value} onChange={onChange} disabled={disabled} />;
+    }
     if (capability === "text") {
         return <TextCapabilityEditor value={value} onChange={onChange} protocol={protocol} disabled={disabled} section={section} />;
     }
@@ -102,6 +109,7 @@ export function ModelCapabilityEditor({ value, onChange, protocol, definition, c
     );
     // 视频处理模型（画质增强等）：帧率策略与源视频时长上限；生成模型不显示。
     const processing = profile.processing;
+    const combinationFields = processing || autoDL ? null : <VideoCombinationEditor profile={profile} disabled={disabled} onChange={(combinations) => update({ combinations })} />;
     const depthProcessing = profile.defaultOperation === "depth";
     const maxProcessingSeconds = depthProcessing ? MEDIAKIT_DEPTH_MAX_SOURCE_SECONDS : DEFAULT_VIDEO_PROCESSING_MAX_SOURCE_SECONDS;
     const processingFields = processing ? (
@@ -157,6 +165,7 @@ export function ModelCapabilityEditor({ value, onChange, protocol, definition, c
                             }}
                         />
                         <NumberField label="单张图片上限 MB" value={bytesToMB(profile.references.maxImageBytes)} min={0} disabled={disabled} onChange={(value) => updateReferences({ maxImageBytes: mbToBytes(value) })} />
+                        <ImageBoundsFields bounds={profile.references} disabled={disabled} update={updateReferences} />
                     </ReferenceCard>
                     <ReferenceCard title="音频引用" description={supportsAudioInput ? "输入音频的数量、大小与时长限制" : modes.some((mode) => mode.inputRoles?.includes("voice")) ? "全能参考接受音色 ID，音频文件不可用" : "当前型号不接受音频文件"}>
                         {supportsAudioInput || profile.references.maxAudios > 0 ? (
@@ -188,6 +197,7 @@ export function ModelCapabilityEditor({ value, onChange, protocol, definition, c
                         <NumberField label="提示词最大字符数" value={profile.references.promptMaxChars} min={1} disabled={disabled} onChange={(value) => updateReferences({ promptMaxChars: value || 1 })} />
                     </ReferenceCard>
                 </div>
+                {combinationFields}
             </div>
         );
     }
@@ -337,6 +347,7 @@ export function ModelCapabilityEditor({ value, onChange, protocol, definition, c
                                 }}
                             />
                             <NumberField label="单张图片上限 MB" value={bytesToMB(profile.references.maxImageBytes)} min={0} disabled={disabled} onChange={(value) => updateReferences({ maxImageBytes: mbToBytes(value) })} />
+                            <ImageBoundsFields bounds={profile.references} disabled={disabled} update={updateReferences} />
                         </div>
                     </CapabilityGroup>
 
@@ -354,6 +365,7 @@ export function ModelCapabilityEditor({ value, onChange, protocol, definition, c
                         </div>
                     </CapabilityGroup>
 
+                    {combinationFields}
                     <CapabilityGroup title="通用限制" description="不属于单一媒体类型的请求与输出约束">
                         <div className="grid gap-3 sm:grid-cols-2">
                             <NumberField label="提示词最大字符数" value={profile.references.promptMaxChars} min={1} disabled={disabled} onChange={(value) => updateReferences({ promptMaxChars: value || 1 })} />
@@ -561,6 +573,7 @@ function ImageCapabilityEditor({
                     <ReferenceCard title="图片引用" description="参考图、文件大小与蒙版能力">
                         <NumberField label="最大参考图" value={profile.references.maxImages} min={0} disabled={disabled} onChange={(maxImages) => updateReferences({ maxImages: maxImages || 0 })} />
                         <NumberField label="单图上限 MB" value={bytesToMB(profile.references.maxImageBytes)} min={0} disabled={disabled} onChange={(maxImageBytes) => updateReferences({ maxImageBytes: mbToBytes(maxImageBytes) })} />
+                        <ImageBoundsFields bounds={profile.references} disabled={disabled} update={updateReferences} />
                         <ParameterField label="蒙版编辑" description="允许图片编辑接口提交 mask" supported={profile.references.maskSupported} disabled={disabled} onChange={(maskSupported) => updateReferences({ maskSupported })} />
                     </ReferenceCard>
                     <ReferenceCard title="通用限制" description="所有图片请求共用的基础约束">
@@ -645,6 +658,7 @@ function ImageCapabilityEditor({
                 <div className="grid gap-3 sm:grid-cols-2">
                     <NumberField label="最大参考图" value={profile.references.maxImages} min={0} disabled={disabled} onChange={(maxImages) => updateReferences({ maxImages: maxImages || 0 })} />
                     <NumberField label="单图上限 MB" value={bytesToMB(profile.references.maxImageBytes)} min={0} disabled={disabled} onChange={(maxImageBytes) => updateReferences({ maxImageBytes: mbToBytes(maxImageBytes) })} />
+                    <ImageBoundsFields bounds={profile.references} disabled={disabled} update={updateReferences} />
                 </div>
                 <ParameterField label="蒙版编辑" description="允许调用图片编辑接口并提交 mask" supported={profile.references.maskSupported} disabled={disabled} onChange={(maskSupported) => updateReferences({ maskSupported })} />
             </CapabilityGroup>
@@ -956,6 +970,188 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
             <span className="mb-1 block text-[var(--fs-tiny)] text-foreground/48">{label}</span>
             {children}
         </label>
+    );
+}
+
+function AudioCapabilityEditor({ value, onChange, disabled = false }: Pick<Props, "value" | "onChange" | "disabled">) {
+    const audio = value?.audio || {};
+    const update = (changes: Partial<AudioCapabilityConfig>) => onChange?.({ version: 1, audio: { ...audio, ...changes } });
+    const speed = audio.options?.audioSpeed;
+    const updateSpeed = (key: "min" | "max" | "step", value: number | null) => {
+        const options = { ...audio.options };
+        const range = { ...speed, [key]: value ?? undefined };
+        if (range.min === undefined && range.max === undefined && range.step === undefined) delete options.audioSpeed;
+        else options.audioSpeed = range;
+        update({ options });
+    };
+    const required = audio.requiredOptions || [];
+    return (
+        <CapabilityGroup title="音频参数限制" description="留空时沿用协议规则。音色列表只限制系统音色，音色库中的个人音色仍按所属渠道校验。">
+            <div className="grid gap-3 sm:grid-cols-2">
+                <NumberField label="提示词长度上限" value={audio.promptMaxChars} min={1} max={1000000} disabled={disabled} onChange={(n) => update({ promptMaxChars: n ?? undefined })} />
+                <Field label="提示词计数方式">
+                    <Select
+                        ariaLabel="提示词计数方式"
+                        className="w-full"
+                        disabled={disabled}
+                        value={audio.promptLengthUnit || "runes"}
+                        options={[
+                            { label: "字符数", value: "runes" },
+                            { label: "UTF-16 单元", value: "utf16" },
+                        ]}
+                        onChange={(unit: string) => update({ promptLengthUnit: unit === "utf16" ? "utf16" : undefined })}
+                    />
+                </Field>
+                <NumberField label="演绎指令最长字符数" value={audio.instructionsMaxChars} min={1} disabled={disabled} onChange={(n) => update({ instructionsMaxChars: n ?? undefined })} />
+                <NumberField label="独立歌词最长字符数" value={audio.lyricsMaxChars} min={1} disabled={disabled} onChange={(n) => update({ lyricsMaxChars: n ?? undefined })} />
+                {(
+                    [
+                        ["audioVoice", "系统音色 ID"],
+                        ["audioFormat", "输出格式"],
+                    ] as const
+                ).map(([key, label]) => (
+                    <Field key={key} label={label}>
+                        <Select<string[]>
+                            ariaLabel={label}
+                            mode="tags"
+                            disabled={disabled}
+                            className="admin-capability-tags w-full"
+                            placeholder="输入后按回车添加"
+                            tokenSeparators={[",", "，"]}
+                            value={(audio.options?.[key]?.values || []).map(String)}
+                            onChange={(values) => {
+                                const options = { ...audio.options };
+                                const allowed = [...new Set(values.map((item) => item.trim()).filter(Boolean))];
+                                if (allowed.length) options[key] = { values: allowed };
+                                else delete options[key];
+                                update({ options });
+                            }}
+                        />
+                    </Field>
+                ))}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+                {(
+                    [
+                        ["min", "最低语速"],
+                        ["max", "最高语速"],
+                        ["step", "语速步长"],
+                    ] as const
+                ).map(([key, label]) => (
+                    <Field key={key} label={label}>
+                        <InputNumber aria-label={label} className="w-full" disabled={disabled || Boolean(speed?.values?.length)} step={0.05} value={speed?.[key] ?? null} onChange={(n) => updateSpeed(key, n)} />
+                    </Field>
+                ))}
+            </div>
+            <p className="text-xs text-foreground/60">限制语速时需要同时填写最低和最高语速，步长可选。独立歌词限制仅用于单独传入歌词的请求。</p>
+            <Checkbox
+                disabled={disabled}
+                checked={required.includes("audioInstructions")}
+                onChange={(event) => update({ requiredOptions: event.target.checked ? [...required, "audioInstructions"] : required.filter((name) => name !== "audioInstructions") })}
+            >
+                必须填写演绎指令
+            </Checkbox>
+        </CapabilityGroup>
+    );
+}
+
+function ImageBoundsFields({ bounds, disabled, update }: { bounds: ImageReferenceBounds; disabled: boolean; update: (patch: ImageReferenceBounds) => void }) {
+    const fields = [
+        ["minImageWidth", "最小宽度（px）"],
+        ["maxImageWidth", "最大宽度（px）"],
+        ["minImageHeight", "最小高度（px）"],
+        ["maxImageHeight", "最大高度（px）"],
+        ["minImageAspectRatio", "最小宽高比"],
+        ["maxImageAspectRatio", "最大宽高比"],
+    ] as const;
+    return fields.map(([key, label]) => (
+        <Field key={key} label={label}>
+            <InputNumber className="w-full" value={bounds[key] ?? null} min={0} precision={key.endsWith("Ratio") ? 6 : 0} disabled={disabled} placeholder="不限" onChange={(value) => update({ [key]: value ?? undefined })} />
+        </Field>
+    ));
+}
+
+function VideoCombinationEditor({ profile, disabled, onChange }: { profile: VideoCapabilityConfig; disabled: boolean; onChange: (rules: VideoCombination[]) => void }) {
+    const rules = profile.combinations || [];
+    const add = () => {
+        const { maxImages, maxVideos, maxAudios } = profile.references;
+        onChange([...rules, { maxImages, maxVideos, maxAudios, requiresImage: false, audioRequiresImage: false, videoRequiresImage: false, allowsMute: true }]);
+    };
+    return (
+        <CapabilityGroup title="供货线路组合" description="一次生成的全部参数和参考素材须符合其中一条线路。规格留空时沿用模型范围，素材上限为 0 表示不支持。">
+            {rules.map((rule, index) => {
+                const patch = (values: Partial<VideoCombination>) => onChange(rules.map((entry, i) => (i === index ? { ...entry, ...values } : entry)));
+                return (
+                    <div key={index} className="mb-3 grid gap-3 rounded-md border border-border/60 p-3 sm:grid-cols-2 xl:grid-cols-3">
+                        <div className="col-span-full flex items-center justify-between">
+                            <span>线路 {index + 1}</span>
+                            <Button size="small" disabled={disabled} onClick={() => onChange(rules.filter((_, i) => i !== index))}>
+                                移除线路
+                            </Button>
+                        </div>
+                        {(
+                            [
+                                ["resolutions", "分辨率", profile.resolutions],
+                                ["ratios", "画面比例", profile.ratios],
+                                ["seconds", "时长（秒）", profile.durationSupported === false ? [] : videoDurationOptions(profile)],
+                            ] as const
+                        ).map(([key, label, choices]) =>
+                            choices.length ? (
+                                <Field key={key} label={label}>
+                                    <Select
+                                        className="w-full"
+                                        mode="multiple"
+                                        ariaLabel={`线路 ${index + 1} ${label}`}
+                                        allowClear
+                                        disabled={disabled}
+                                        placeholder="全部可用规格"
+                                        value={rule[key]?.map(String) || []}
+                                        options={choices.map((item) => ({ value: String(item), label: String(item) }))}
+                                        onChange={(values: string[]) => patch({ [key]: key === "seconds" ? values.map(Number) : values })}
+                                    />
+                                </Field>
+                            ) : null,
+                        )}
+                        {(
+                            [
+                                ["maxImages", "最多参考图"],
+                                ["maxVideos", "最多参考视频"],
+                                ["maxAudios", "最多参考音频"],
+                            ] as const
+                        ).map(([key, label]) => (
+                            <NumberField key={key} label={label} value={rule[key]} min={0} max={profile.references[key]} disabled={disabled} onChange={(value) => patch({ [key]: value ?? 0 })} />
+                        ))}
+                        {(
+                            [
+                                ["maxTotalReferences", "参考素材总上限"],
+                                ["maxVideoAudioReferences", "音视频合计上限"],
+                            ] as const
+                        ).map(([key, label]) => (
+                            <Field key={key} label={label}>
+                                <InputNumber className="w-full" value={rule[key] ?? null} disabled={disabled} min={0} precision={0} placeholder="不限" onChange={(value) => patch({ [key]: value ?? undefined })} />
+                            </Field>
+                        ))}
+                        <div className="col-span-full flex flex-wrap gap-3">
+                            {(
+                                [
+                                    ["requiresImage", "必须有参考图"],
+                                    ["videoRequiresImage", "参考视频须配图"],
+                                    ["audioRequiresImage", "参考音频须配图"],
+                                    ["allowsMute", "允许静音"],
+                                ] as const
+                            ).map(([key, label]) => (
+                                <Checkbox key={key} checked={rule[key]} disabled={disabled} onChange={(event) => patch({ [key]: event.target.checked })}>
+                                    {label}
+                                </Checkbox>
+                            ))}
+                        </div>
+                    </div>
+                );
+            })}
+            <Button size="small" disabled={disabled} onClick={add}>
+                添加线路
+            </Button>
+        </CapabilityGroup>
     );
 }
 

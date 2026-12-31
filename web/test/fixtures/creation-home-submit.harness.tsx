@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { SiteTrafficEvent } from "@/services/api/site-traffic";
 import type { CreateTaskInput } from "@/services/api/task-center";
@@ -52,10 +52,33 @@ const { default: CreatePage } = await import("@/pages/create");
 
 test("首页交接与创作页提交保留请求参数，且仅显式提交计入埋点", async () => {
     const requests: CreateTaskInput[] = [];
+    const assetSearches: string[] = [];
+    let installedSkills: { skillId: string; skillName: string; versionId: string; version: string; isAdded: boolean }[] = [];
     const traffic: SiteTrafficEvent[] = [];
     const submissionActions = () => traffic.flatMap((event) => (event.type === "action" && event.action.startsWith("creation_submit_") ? [event.action] : []));
     apiClient.defaults.adapter = async (config) => {
         let data: unknown = {};
+        if (config.url === "/skills/added") data = { skills: installedSkills };
+        if (config.url === "/assets") {
+            const query = config.params?.q || "";
+            assetSearches.push(query);
+            const remote = {
+                id: "remote-frame",
+                title: "云端定妆",
+                kind: "image",
+                category: "other",
+                status: "confirmed",
+                coverUrl: "",
+                tags: [],
+                createdAt: "",
+                updatedAt: "",
+                data: { storageKey: "resource:remote-frame", dataUrl: "/frame.png", width: 32, height: 32, mimeType: "image/png", bytes: 5 },
+            };
+            const page = Number(config.params?.page);
+            data = { assets: query === "云端" ? [page === 1 ? { ...remote, id: "remote-set", title: "云端场景" } : remote] : [], page, hasMore: page === 1 && query === "云端" };
+        }
+        if (config.url === "/skills/storyboard/file") data = { file: { file: { path: "SKILL.md" }, content: "按镜头拆解画面。", binary: false } };
+        if (config.url === "/skills/storyboard/files") data = { files: [] };
         if (config.url?.includes("/linghua/community/works")) data = { works: [] };
         if (config.url === "/creation-conversations") data = { items: [], next: "" };
         if (config.url === "/traffic/events") {
@@ -293,6 +316,180 @@ test("首页交接与创作页提交保留请求参数，且仅显式提交计�
                 metadata: { videoEditOperation: "image_to_video" },
             },
         });
+
+        await act(async () => router.navigate(-1));
+        installedSkills = [{ skillId: "storyboard", skillName: "分镜", versionId: "v1", version: "1", isAdded: true }];
+        (await import("@/services/api/skills")).invalidateAddedSkillsCache();
+        const frame = (id: string) => ({ id, name: id + ".png", type: "image/png", dataUrl: "", previewUrl: "/" + id + ".png", storageKey: "resource:" + id });
+        await act(async () =>
+            router.navigate("/create", {
+                state: queueHomeCreation("test-user", {
+                    prompt: "@[skill:storyboard] 镜头从街道推向窗台",
+                    mode: "video",
+                    model: "demo-ark-video::seedance-2.0",
+                    attachments: [frame("street"), frame("window")],
+                    references: [{ id: "skill:storyboard", nodeId: "skill:storyboard", kind: "skill", label: "分镜", title: "分镜", active: true, pinned: true, mentionToken: "@[skill:storyboard]" }],
+                    settings: { ratio: "16:9", seconds: "5", quality: "auto", videoQuality: "720", count: "1", imageResolution: "auto", imageParameters: "{}", videoReferenceMode: "frames" },
+                    textStreaming: true,
+                    textThinking: "off",
+                }),
+            }),
+        );
+        await waitFor(() => requests.length === 8);
+        expect(requests[7]).toMatchObject({
+            operation: "image_to_video",
+            input: { referenceImages: [{ id: "street" }, { id: "window" }], metadata: { videoEditOperation: "image_to_video", videoStartFrameNodeId: "street", videoEndFrameNodeId: "window", skillIds: ["storyboard"] } },
+        });
+        expect(requests[7].input?.metadata?.skillIds).toEqual(["storyboard"]);
+        expect(requests[7].prompt.match(/按镜头拆解画面。/g)).toHaveLength(1);
+        const clickButton = async (label: string) => {
+            const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+            expect(button?.disabled, label).toBe(false);
+            await act(async () => button.click());
+        };
+        await clickButton("编辑提示词");
+        const previews = () => Array.from(host.querySelectorAll(".creation-frame-slot .creation-reference-card-preview"), (node) => node.getAttribute("title"));
+        expect(previews()).toEqual(["street.png", "window.png"]);
+        await clickButton("互换首尾帧");
+        expect(previews()).toEqual(["window.png", "street.png"]);
+        await act(async () => host.querySelector<HTMLButtonElement>(".creation-submit")!.click());
+        await waitFor(() => requests.length === 9);
+        expect(requests[8]).toMatchObject({
+            operation: "image_to_video",
+            input: { referenceImages: [{ id: "window" }, { id: "street" }], metadata: { videoStartFrameNodeId: "window", videoEndFrameNodeId: "street" } },
+        });
+        expect(host.querySelectorAll(".creation-user-message-edit")).toHaveLength(2);
+        await clickButton("编辑提示词");
+        await act(async () => host.querySelector<HTMLButtonElement>(".creation-frame-slot .creation-reference-card-remove")!.click());
+        expect(previews()).toEqual(["window.png"]);
+        expect(host.querySelector<HTMLButtonElement>(".creation-submit")!.disabled).toBe(true);
+        expect(host.querySelector(".creation-media-notice-copy")?.textContent).toContain("请先选择首帧");
+        const upload = spyOn(await import("@/services/image-storage"), "uploadImage").mockImplementation(async (file) => ({
+            url: "/" + file.name,
+            storageKey: "resource:" + file.name,
+            mimeType: "image/png",
+            width: 64,
+            height: 64,
+            bytes: 3,
+        }));
+        const uploadMedia = spyOn(await import("@/services/file-storage"), "uploadMediaFile").mockImplementation(async (file) => ({
+            url: "/scene.mp4",
+            storageKey: "resource:scene",
+            mimeType: file.type,
+            width: 1280,
+            height: 720,
+            durationMs: 4000,
+            bytes: file.size,
+        }));
+        try {
+            const dropFrame = async (slot: number | "composer", ...names: string[]) => {
+                const files = names.map((name) => new File(["media"], name, { type: name.endsWith(".mp4") ? "video/mp4" : "image/png" }));
+                const event = new dom.Event("drop", { bubbles: true, cancelable: true });
+                Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files, getData: () => "" } });
+                const target = slot === "composer" ? host.querySelector(".creation-chat-composer")! : host.querySelectorAll(".creation-frame-slot")[slot];
+                await act(async () => target.dispatchEvent(event as unknown as Event));
+                await waitFor(() => !host.querySelector(".creation-reference-drop-hint"));
+            };
+            await dropFrame(0, "dawn.png", "extra.png");
+            expect(upload).not.toHaveBeenCalled();
+            await dropFrame(0, "dawn.png");
+            expect(previews()).toEqual(["dawn.png", "window.png"]);
+            await dropFrame(1, "dusk.png");
+            expect(previews()).toEqual(["dawn.png", "dusk.png"]);
+            expect(upload).toHaveBeenCalledTimes(2);
+            expect(host.querySelector<HTMLButtonElement>(".creation-submit")!.disabled).toBe(false);
+
+            installedSkills = [];
+            (await import("@/services/api/skills")).invalidateAddedSkillsCache();
+            await act(async () => {
+                useCreationPreferencesStore.setState({ preferences: { mode: "video" } });
+                useConfigStore.getState().updateConfig("videoModel", "demo-ark-video::seedance-2.0");
+                await router.navigate("/");
+            });
+            await enterPrompt("从日出到日落");
+            await clickButton("视频参考模式");
+            const framesMode = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent?.includes("首尾帧"));
+            expect(framesMode).toBeDefined();
+            await act(async () => framesMode!.click());
+            await dropFrame(1, "sunset.png");
+            expect(host.querySelector<HTMLButtonElement>(".creation-submit")!.disabled).toBe(true);
+            await dropFrame("composer", "sunrise.png");
+            expect(previews()).toEqual(["sunrise.png", "sunset.png"]);
+            await act(async () => host.querySelector<HTMLButtonElement>(".creation-submit")!.click());
+            await waitFor(() => requests.length === 10);
+            expect(requests[9]).toMatchObject({
+                operation: "image_to_video",
+                input: { referenceImages: [{ storageKey: "resource:sunrise.png" }, { storageKey: "resource:sunset.png" }] },
+            });
+
+            await act(async () => {
+                useConfigStore.getState().updateConfig("videoModel", "demo-veo-video::veo-3");
+                await router.navigate("/");
+            });
+            await enterPrompt("按参考视频的节奏剪辑");
+            await dropFrame("composer", "scene.mp4");
+            const sendCurrent = () => host.querySelector<HTMLButtonElement>(".creation-submit")!;
+            const mediaTitles = () => Array.from(host.querySelectorAll(".creation-chat-composer .creation-reference-card-preview"), (node) => node.getAttribute("title"));
+            expect(mediaTitles()).toEqual(["scene.mp4"]);
+            expect(host.querySelector(".creation-media-notice-copy")?.textContent).toContain("1/0");
+            expect(sendCurrent().disabled).toBe(true);
+            await dropFrame("composer", "reference.png");
+            expect(mediaTitles()).toEqual(["scene.mp4", "reference.png"]);
+            await act(async () => composer().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+            expect(requests).toHaveLength(10);
+            expect(router.state.location.pathname).toBe("/");
+            await act(async () => useConfigStore.getState().updateConfig("videoModel", "demo-ark-video::seedance-2.0"));
+            expect(sendCurrent().disabled).toBe(false);
+            await act(async () => sendCurrent().click());
+            await waitFor(() => requests.length === 11);
+            expect(requests[10]).toMatchObject({
+                operation: "reference_to_video",
+                input: { referenceImages: [{ storageKey: "resource:reference.png" }], referenceVideos: [{ storageKey: "resource:scene" }] },
+            });
+
+            await act(async () => useConfigStore.getState().updateConfig("videoModel", "demo-veo-video::veo-3"));
+            await enterPrompt("保留视频继续创作");
+            await dropFrame("composer", "scene.mp4");
+            expect(mediaTitles()).toEqual(["scene.mp4"]);
+            expect(sendCurrent().disabled).toBe(true);
+            await act(async () => composer().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+            expect(requests).toHaveLength(11);
+            await act(async () => useConfigStore.getState().updateConfig("videoModel", "demo-ark-video::seedance-2.0"));
+            expect(sendCurrent().disabled).toBe(false);
+            expect(mediaTitles()).toEqual(["scene.mp4"]);
+            await act(async () => host.querySelector<HTMLButtonElement>(".creation-chat-composer .creation-reference-card-remove")!.click());
+            await act(async () => useConfigStore.getState().updateConfig("videoModel", "demo-veo-video::veo-3"));
+            await dropFrame("composer", "1.png", "2.png", "3.png");
+            expect(mediaTitles()).toEqual(["1.png", "2.png", "3.png"]);
+            expect(sendCurrent().disabled).toBe(true);
+            await act(async () => useConfigStore.getState().updateConfig("videoModel", "demo-ark-video::seedance-2.0"));
+            expect(sendCurrent().disabled).toBe(false);
+            expect(mediaTitles()).toEqual(["1.png", "2.png", "3.png"]);
+            expect(assetSearches).toEqual([]);
+            await clickButton("输入 @ 引用素材或技能");
+            const search = document.querySelector<HTMLInputElement>(".canvas-resource-mention-search input")!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "云端");
+                search.dispatchEvent(new dom.InputEvent("input", { bubbles: true }));
+                await Bun.sleep(260);
+            });
+            const nextPage = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-canvas-resource-mention-menu] button")).find((item) => item.textContent?.includes("加载更多"));
+            await waitFor(() => !!nextPage());
+            expect(assetSearches).toContain("云端");
+            expect(nextPage()).toBeDefined();
+            await act(async () => nextPage()!.click());
+            const remoteResult = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".canvas-resource-mention-item")).find((item) => item.textContent?.includes("云端定妆"));
+            await waitFor(() => !!remoteResult());
+            expect(remoteResult()).toBeDefined();
+            await act(async () => remoteResult()!.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, cancelable: true })));
+            expect(mediaTitles()).toEqual(["1.png", "2.png", "3.png", "云端定妆"]);
+            await act(async () => sendCurrent().click());
+            await waitFor(() => requests.length === 12);
+            expect(requests[11].input?.referenceImages?.[3]?.storageKey).toBe("resource:remote-frame");
+        } finally {
+            uploadMedia.mockRestore();
+            upload.mockRestore();
+        }
     } finally {
         stopTraffic();
         apiClient.interceptors.request.eject(trafficInterceptor);

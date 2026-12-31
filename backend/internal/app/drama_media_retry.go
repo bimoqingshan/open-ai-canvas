@@ -10,7 +10,7 @@ import (
 	"yingce/backend/internal/repository"
 )
 
-var dramaMediaBackoff = [...]time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
+var dramaMediaBackoff = [...]time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 90 * time.Second, 180 * time.Second}
 
 // 优先重放已生成的媒体或恢复原单保存。只有没产生结果的失败才交给后续的重新生成。
 func (s *Service) retryDramaMediaResults(tx *repository.Repository, project *model.Project, targets repository.DramaRetryTargets, includePrompts bool) (map[string]bool, int, error) {
@@ -132,7 +132,11 @@ func (r *dramaRun) scheduleDramaRetry(job *model.DramaJob, task *model.Task) (bo
 		return false, nil
 	}
 	next := *job
-	due := time.Now().Add(dramaMediaBackoff[min(job.AutoRetry, len(dramaMediaBackoff)-1)])
+	backoff := dramaMediaBackoff[:]
+	if textJob {
+		backoff = backoff[:3]
+	}
+	due := time.Now().Add(backoff[min(job.AutoRetry, len(backoff)-1)])
 	next.AutoRetry, next.RetryLimit, next.NextRetryAt = job.AutoRetry+1, limit, &due
 	next.Status, next.TaskID, next.Error = model.DramaJobQueued, "", task.Error
 	if !textJob {

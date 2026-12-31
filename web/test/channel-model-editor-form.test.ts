@@ -4,6 +4,7 @@ import { definitionForRelease, type ModelProtocolDefinition } from "../src/lib/m
 import {
     changeChannelModelCapability,
     changeChannelModelProtocol,
+    channelModelCapabilityPayload,
     duplicateChannelModelValues,
     editorSectionForField,
     initialChannelModelValues,
@@ -253,6 +254,16 @@ describe("channel model editor drafts", () => {
     test("audio does not retain image/video configuration", () => {
         const draft = initialChannelModelValues(null, protocols);
         expect(changeChannelModelCapability({ ...draft, capability: "audio" }, protocols).capabilityConfig).toBeUndefined();
+    });
+    test("音频模型编辑保存、重开和复制保留专用限制，未配置时不写入其它模型默认值", () => {
+        const draft = changeChannelModelCapability({ ...initialChannelModelValues(null, protocols), capability: "audio" }, protocolsWithAudio);
+        expect(channelModelCapabilityPayload(draft, "tts")).toBeUndefined();
+        const audio = { promptMaxChars: 800, requiredOptions: ["audioInstructions"], options: { audioVoice: { values: ["nova"] }, audioSpeed: { min: 0.5, max: 2, step: 0.1 } } };
+        const capabilityConfig = channelModelCapabilityPayload({ ...draft, capabilityConfig: { ...defaultModelCapabilityConfig(), audio } }, "tts");
+        expect(capabilityConfig).toEqual({ version: 1, audio });
+        const item = { modelKey: "tts", providerModelKey: "tts", capability: "audio", protocol: "audio", priceTiers: [], capabilityConfig } as ChannelModel;
+        expect(initialChannelModelValues(item, protocolsWithAudio).capabilityConfig).toEqual(capabilityConfig);
+        expect(duplicateChannelModelValues(item, protocolsWithAudio).capabilityConfig).toEqual(capabilityConfig);
     });
     test("switching capability to a Midjourney protocol uses its image defaults without changing prices", () => {
         const draft = initialChannelModelValues(null, protocols);

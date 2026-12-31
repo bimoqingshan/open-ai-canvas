@@ -7,12 +7,13 @@ import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import { resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { confirmTeamGenerationTaskBatch, createGenerationTask, waitForGenerationTask, type CreateGenerationTaskOptions, type GenerationTask, type CreateTaskInput } from "@/services/api/task-center";
-import { modelCapabilityConfigFor, referenceMediaLimitError } from "@/lib/model-capabilities";
+import { modelCapabilityConfigFor, referenceImageBoundsError, referenceMediaLimitError, type AudioCapabilityConfig } from "@/lib/model-capabilities";
+import { assertVideoInputRules } from "./video-validation";
 import { grokImagePromptLimitError } from "@/lib/grok-image-prompt-limit";
 import { resolveGenerationWorkflowExecution, type GenerationWorkflowExecution } from "@/lib/generation-workflow-execution";
 import { isVolcengineArkImageProtocol, isVolcengineArkVideoProtocol } from "@/lib/model-protocols";
 import { isArkPlanBaseUrl } from "@/lib/seedance-video";
-import { resolveVideoOperation } from "@/lib/model-selection";
+import { logicalOptionMatches, resolveVideoOperation } from "@/lib/model-selection";
 import { logicalModelIDForConfig, modelOptionName, resolveModelChannel, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -27,10 +28,31 @@ export type BackendGenerationMode = "text" | "image" | "video" | "audio";
 type GeneratedVideo = GeneratedMediaFile & { width?: number; height?: number };
 type GeneratedAudio = GeneratedMediaFile & { format?: string };
 
+export type BackendGenerationImageGridMetadata = {
+    mode?: "detect-panels";
+    status?: "tile" | "not-detected";
+    rows?: number;
+    columns?: number;
+    index?: number;
+    notice?: string;
+};
+
+export type BackendGenerationImageSourceGrid = { resourceId: string; storageKey: string };
+
 export type BackendGenerationResult = {
     projectAssetImageStatus?: "bound" | "stale";
     mode?: BackendGenerationMode;
-    images?: Array<{ dataUrl: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string }>;
+    images?: Array<{
+        dataUrl: string;
+        storageKey?: string;
+        width?: number;
+        height?: number;
+        bytes?: number;
+        mimeType?: string;
+        role?: string;
+        metadata?: { imageGrid?: BackendGenerationImageGridMetadata; sourceGrid?: BackendGenerationImageSourceGrid };
+    }>;
+    sourceImages?: Array<BackendGenerationImageSourceGrid & { url?: string; dataUrl?: string; role: "grid" }>;
     video?: GeneratedVideo;
     videos?: GeneratedVideo[];
     audio?: GeneratedAudio;
@@ -272,6 +294,29 @@ function assertClientPromptLimit(mode: BackendGenerationMode, prompt: string, co
     if (promptLimitError) throw new Error(promptLimitError);
 }
 
+function audioCapabilityIssue(profile: AudioCapabilityConfig, prompt: string, values: Record<string, unknown>) {
+    if (values.audioLyrics != null && typeof values.audioLyrics !== "string") return "歌词必须为文本";
+    const units = profile.promptLengthUnit === "utf16";
+    if (profile.promptMaxChars && (units ? prompt.length : Array.from(prompt).length) > profile.promptMaxChars) return `音频提示词长度不能超过 ${profile.promptMaxChars} ${units ? "UTF-16 单元" : "字符"}`;
+    const labels: Record<string, string> = { audioVoice: "音色", audioSpeed: "语速", audioFormat: "音频格式", audioInstructions: "演绎指令", audioLyrics: "歌词" };
+    for (const [key, label] of Object.entries(labels)) {
+        if (key === "audioVoice" && values.voiceProfileId) continue;
+        const text = String(values[key] ?? "").trim();
+        if (!text) {
+            if (profile.requiredOptions?.includes(key)) return `当前音频模型要求填写${label}`;
+            continue;
+        }
+        const constraint = profile.options?.[key];
+        if (constraint && !logicalOptionMatches(key, constraint, text)) {
+            if (constraint.values?.length) return `当前音频模型的${label}可选值为 ${constraint.values.join("、")}`;
+            return `${label}应在 ${constraint.min} 到 ${constraint.max} 之间${constraint.step ? `，步长为 ${constraint.step}` : ""}`;
+        }
+        const limit = key === "audioInstructions" ? profile.instructionsMaxChars : key === "audioLyrics" ? profile.lyricsMaxChars : undefined;
+        if (limit && Array.from(text).length > limit) return `${label}长度不能超过 ${limit} 字符`;
+    }
+    return "";
+}
+
 async function prepareGenerationReferences({
     config,
     mode,
@@ -281,9 +326,15 @@ async function prepareGenerationReferences({
     mask,
     signal,
 }: Pick<BackendGenerationTaskOptions, "config" | "mode" | "referenceImages" | "referenceVideos" | "referenceAudios" | "mask" | "signal">): Promise<PreparedGenerationReferences> {
-    if (mode === "video" && (referenceVideos.length > 0 || referenceAudios.length > 0) && !logicalModelIDForConfig(config) && !resolveGenerationWorkflowExecution(config, mode)) {
-        const references = modelCapabilityConfigFor(config, config.model).video?.references;
-        if (references) {
+    // 逻辑模型的各条线路有独立限制，由后端按实测素材筛选，不能借用某一条线路提前拒绝。
+    if ((mode === "video" || (mode === "image" && referenceImages.length)) && !logicalModelIDForConfig(config) && !resolveGenerationWorkflowExecution(config, mode)) {
+        const profile = modelCapabilityConfigFor(config, config.model);
+        if (mode === "image" && profile.image) {
+            const issue = referenceImageBoundsError(profile.image.references, referenceImages);
+            if (issue) throw new Error(issue);
+        }
+        if (mode === "video" && profile.video) {
+            const references = profile.video.references;
             const issue =
                 referenceMediaLimitError(
                     "video",
@@ -296,6 +347,7 @@ async function prepareGenerationReferences({
                     referenceAudios.map((audio) => audio.durationMs),
                 );
             if (issue) throw new Error(issue);
+            if (!profile.video.processing) assertVideoInputRules(profile.video, referenceImages, referenceVideos, referenceAudios, profile.video.combinations?.length ? resolvedMediaConfig(config, mode) : config);
         }
     }
     // asset:// 仅视频生成可用；Agent Plan Seedream 与 Seedance 共用 /api/plan/v3，不能按 BaseURL 误判。
@@ -350,6 +402,16 @@ function backendGenerationTaskInput(options: BackendGenerationTaskOptions, prepa
     const layeredGeneration = mode === "image" ? parseLayeredGenerationMetadata(metadata?.layeredGeneration, modelCapabilityConfigFor(config, config.model).image?.layeredGeneration) : null;
     const workflow = resolveGenerationWorkflowExecution(config, mode);
     const logicalModelId = workflow ? "" : logicalModelIDForConfig(config);
+    const provider = backendProviderConfig(mode === "audio" && config.audioMode === "auto" && prepared.referenceAudios.length ? { ...config, audioMode: "unified_edit" } : config, mode);
+    if (mode === "audio" && !workflow) {
+        const cost = resolveModelChannel(config, config.model).modelCosts?.find((item) => item.model === modelOptionName(config.model));
+        const profile = cost?.logicalCapabilitySpec ?? cost?.capabilityConfig?.audio;
+        const options = { ...provider, audioLyrics: metadata?.audioLyrics };
+        const issue = profile && audioCapabilityIssue(profile, prompt, options);
+        if (issue) throw new Error(issue);
+        const routeIssues = cost?.logicalCapabilityProfiles?.map((route) => audioCapabilityIssue(route, prompt, options));
+        if (routeIssues?.length && routeIssues.every(Boolean)) throw new Error(routeIssues[0]);
+    }
     return {
         ...(projectId ? { projectId } : {}),
         type: `canvas_${mode}`,
@@ -362,7 +424,7 @@ function backendGenerationTaskInput(options: BackendGenerationTaskOptions, prepa
             mode,
             prompt,
             ...(workflow ? { execution: workflowPublicExecution(workflow) } : {}),
-            config: backendProviderConfig(mode === "audio" && config.audioMode === "auto" && prepared.referenceAudios.length ? { ...config, audioMode: "unified_edit" } : config, mode),
+            config: provider,
             ...(layeredGeneration ? { layering: layeredGeneration } : {}),
             capabilityOptions: logicalModelId ? { ...logicalCapabilityOptions(config, mode), ...(layeredGeneration ? { layerCount: layeredGeneration.layerCount } : {}) } : layeredGeneration ? { layerCount: layeredGeneration.layerCount } : undefined,
             textHistory: options.textHistory,
@@ -518,7 +580,7 @@ export function backendProviderConfig(config: AiConfig, mode: BackendGenerationM
         secretKey: requestConfig.secretKey,
         model: requestConfig.model,
         ...generationOptions,
-        capabilityConfig: modelCapabilityConfigFor(config, requestConfig.model),
+        capabilityConfig: mode === "audio" ? profile : modelCapabilityConfigFor(config, requestConfig.model),
         systemPrompt: config.systemPrompt,
     };
 }
@@ -588,7 +650,7 @@ function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode)
             : mode === "video"
               ? { size: config.size, videoSeconds: Number(config.videoSeconds), vquality: config.vquality, videoGenerateAudio: config.videoGenerateAudio === "true", videoWatermark: config.videoWatermark === "true" }
               : mode === "audio"
-                ? { audioVoice: config.audioVoice?.startsWith("profile:") ? undefined : config.audioVoice, audioFormat: config.audioFormat, audioSpeed: Number(config.audioSpeed), audioLanguage: config.audioLanguage, audioDialect: config.audioDialect }
+                ? { audioVoice: audioVoiceRequest(config).audioVoice, audioFormat: normalizeAudioFormatForConfig(config, config.audioFormat), audioSpeed: Number(config.audioSpeed), audioLanguage: config.audioLanguage, audioDialect: config.audioDialect }
                 : {};
     const filtered = Object.fromEntries(Object.entries(candidates).filter(([key]) => Boolean(spec?.options?.[key])));
     // 只把前台模型声明过的参数送进能力匹配。未声明的 quality 不能因为画布选了 4K 档位

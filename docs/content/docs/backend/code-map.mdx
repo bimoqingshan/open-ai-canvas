@@ -5,6 +5,29 @@ description: 从产品功能快速定位主要代码入口
 
 # 代码功能地图
 
+## 对话选材、短剧恢复与助手形象
+
+- `web/src/pages/create/creation-workspace.tsx` 负责对话引用和输入栏滚动。`creation-library.ts` 处理选材，`creation-references.ts` 校验发送条件。`web/src/pages/assets/index.tsx` 区分空库和筛选无结果。
+- `web/src/pages/projects/index.tsx` 提供空作品列表的助手操作和制作示例。`backend/internal/app/drama_media_retry.go` 管理重试间隔，`drama_job_recovery.go` 与 `drama_safe_rewrite.go` 管理候选和用户确认后的提交。
+- `backend/internal/handler/user_data.go` 注册个人形象接口，`backend/internal/app/user_appearance.go` 校验个人资源，`web/src/hooks/use-personal-appearance.ts` 读取和保存当前账号的选择。
+- `plugin-packages/generate-catalog.mjs` 生成 loopling 视频协议，`backend/internal/app/video_model_presets.json` 提供模型级预设。
+
+## 创作交互、音频校验与任务查询
+
+- `web/src/pages/create/creation-video-frames.ts` 管理首尾帧身份、操作和校验。首页和创作页复用 `creation-workspace.tsx` 的输入栏。`use-creation-skills.tsx` 管理当前选择，`creation-skill-picker.tsx` 处理安装，`creation-references.ts` 合并固定技能和提示词引用。
+- `web/src/services/creation-history-payload.ts` 和 `backend/internal/app/creation_history.go` 约束历史快照字段。编辑消息复用创作页的草稿恢复逻辑。
+- `backend/internal/app/model_capability_audio.go` 校验音频参数，`web/src/components/model-capability-editor.tsx` 和 `web/src/services/api/generation-task.ts` 分别负责配置和提交预检。
+- `backend/internal/app/cloud_agent_context_frame.go` 通过 `TaskDiagnosticsForUserIDs` 批量读取最近 32 个任务，按运行记录原序构造上下文。`backend/internal/handler/bind_error.go` 提供按请求体上限解析 JSON 的共用入口。
+
+## 参考素材、自动切图和验证码注册
+
+- `web/src/pages/create/creation-references.ts` 负责附件兼容提示，创作页和首页共用。批量原片下载由 `web/src/hooks/use-asset-batch-download.ts` 管理批次，由 `web/src/lib/asset-media-download.ts` 解析来源和文件名。
+- `web/src/lib/canvas/prompt-optimizer-context.ts` 绑定首尾帧、节点规格和提示词，`canvas-prompt-optimizer-drawer.tsx` 复核附图后应用结果。
+- `backend/internal/imagegrid/detect.go` 识别宫格边界，`backend/internal/app/resource_image_grid.go` 提供工作区原图检测，`task_media_image_grid.go` 管理渠道结果的原图、切片和恢复。画布入口在 `web/src/pages/canvas/use-canvas-media-tools.ts`。
+- `backend/internal/assettable/workbook.go` 解析 Excel，`backend/internal/app/drama_cast_spreadsheet.go` 负责预览、图片归属和批量写入，`web/src/pages/projects/studio/asset-spreadsheet-import-modal.tsx` 展示行级结果。
+- `web/src/components/model-capability-editor.tsx` 配置图像边界和视频组合，`web/src/services/api/generation-task.ts` 在准备请求时检查。服务端按 `backend/internal/app/model_capability_validate.go` 和 `model_capability_combinations.go` 校验与选线。
+- `backend/internal/auth/verification_registration.go` 处理验证码新用户注册及补验，`backend/internal/auth/auth.go` 复用注册事务。`web/src/components/auth/auth-login-form.tsx` 负责协议、补验及会话恢复。
+
 ## 云端文件与创作素材
 
 - `backend/internal/handler/external_cli.go` 和 `external_mcp.go` 共用 `backend/internal/app/external_cli.go` 中的 `ExternalCLIListResources`、`ExternalCLIGetResource`。`backend/internal/repository/repository_storage_resources.go` 的 `UserResourcesPage` 先按归属和文件类型筛选，再分页并批量解析共享存储对象。

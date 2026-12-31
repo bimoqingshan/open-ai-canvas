@@ -17,6 +17,7 @@ const choice: Shape = { supported: "boolean", values: strings, default: "string"
 const toggle: Shape = { supported: "boolean", default: "boolean" };
 const levels: Shape = { off: "string", minimal: "string", low: "string", medium: "string", high: "string", max: "string" };
 const screen: Record<string, Shape> = { ratios: strings, defaultRatio: "string", resolutions: strings, defaultResolution: "string" };
+const imageBounds: Record<string, Shape> = { minImageWidth: "number", minImageHeight: "number", maxImageWidth: "number", maxImageHeight: "number", minImageAspectRatio: "number", maxImageAspectRatio: "number" };
 // 只保存能力表单字段，模板不能携带模型身份、价格或连接凭据。
 const shapes: Record<SavedCapabilityTemplate["capability"], Shape> = {
     text: {
@@ -34,7 +35,7 @@ const shapes: Record<SavedCapabilityTemplate["capability"], Shape> = {
         },
     },
     image: {
-        references: { promptMaxChars: "number", maxImages: "number", maxImageBytes: "number", maskSupported: "boolean" },
+        references: { promptMaxChars: "number", maxImages: "number", maxImageBytes: "number", maskSupported: "boolean", ...imageBounds },
         size: { parameter: "string", values: strings, default: "string", allowCustom: "boolean", presets: [{ size: "string", tier: "string", ratio: "string", width: "number", height: "number" }], defaultTier: "string", defaultRatio: "string" },
         resolution: choice,
         quality: choice,
@@ -65,7 +66,24 @@ const shapes: Record<SavedCapabilityTemplate["capability"], Shape> = {
         ],
     },
     video: {
+        combinations: [
+            {
+                resolutions: strings,
+                ratios: strings,
+                seconds: ["number"],
+                maxImages: "number",
+                maxVideos: "number",
+                maxAudios: "number",
+                maxTotalReferences: "number",
+                maxVideoAudioReferences: "number",
+                requiresImage: "boolean",
+                audioRequiresImage: "boolean",
+                videoRequiresImage: "boolean",
+                allowsMute: "boolean",
+            },
+        ],
         references: {
+            ...imageBounds,
             promptMaxChars: "number",
             minImages: "number",
             maxImages: "number",

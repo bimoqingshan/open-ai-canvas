@@ -68,7 +68,7 @@ describe("release readiness frontend regressions", () => {
     it("applies canvas-agent-launcher-media and is-poster-only for builtinIdlePosterOnly state", () => {
         const tsx = readFileSync(resolve(import.meta.dir, "../src/components/canvas/canvas-agent-launcher.tsx"), "utf8");
         const css = readFileSync(resolve(import.meta.dir, "../src/components/canvas/canvas-agent-launcher.css"), "utf8");
-        expect(tsx).toContain('(media || bundleManifestLoading || builtinIdlePosterOnly) && "canvas-agent-launcher-media"');
+        expect(tsx).toContain('(media || staticImage || bundleManifestLoading || builtinIdlePosterOnly) && "canvas-agent-launcher-media"');
         expect(tsx).toContain('keepsAvatarSize && builtinIdlePosterOnly && "is-poster-only"');
         expect(css).toContain(".canvas-agent-launcher-media:not(.is-loading):not(.is-poster-only) > .canvas-agent-launcher-poster");
     });

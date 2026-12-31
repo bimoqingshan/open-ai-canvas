@@ -605,12 +605,12 @@ func (s *Service) channelModelMatchesIntent(cm *model.ChannelModel, intent *Mode
 	if normalizeCapability(intent.Capability) != "" && normalizeCapability(cm.Capability) != normalizeCapability(intent.Capability) {
 		return false, nil
 	}
-	if normalizeCapability(cm.Capability) == "audio" {
-		return true, nil
-	}
 	config, err := normalizedChannelModelCapability(cm, s.protocolRegistry())
 	if err != nil {
 		return false, err
+	}
+	if cm.Capability == "audio" && config == nil {
+		return true, nil
 	}
 	spec, err := CapabilitySpecFromModelCapabilityConfig(config, cm.Capability)
 	if err != nil {

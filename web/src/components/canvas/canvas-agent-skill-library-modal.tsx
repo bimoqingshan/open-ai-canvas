@@ -21,6 +21,7 @@ type CanvasAgentSkillLibraryModalProps = {
     installedSkills: Skill[];
     marketSkills: Skill[];
     selectedSkillIds: string[];
+    creationLimit?: number;
     categories: SkillCategory[];
     libraryCategories: SkillLibraryCategory[];
     category: string;
@@ -46,6 +47,7 @@ export function CanvasAgentSkillLibraryModal({
     installedSkills,
     marketSkills,
     selectedSkillIds,
+    creationLimit,
     categories,
     libraryCategories,
     category,
@@ -68,6 +70,7 @@ export function CanvasAgentSkillLibraryModal({
     const loadMoreRef = useRef<HTMLDivElement>(null);
     const wasOpenRef = useRef(false);
     const selectedCount = selectedSkillIds.length;
+    const limit = creationLimit ?? AGENT_PINNED_SKILL_LIMIT;
 
     useEffect(() => {
         if (open && !wasOpenRef.current) {
@@ -137,9 +140,16 @@ export function CanvasAgentSkillLibraryModal({
         return [...unique.values()];
     }, [categories]);
 
-    const marketplaceCategoryTotal = useMemo(() => categoryItems.reduce((total, item) => total + (item.count || 0), 0), [categoryItems]);
+    const marketplaceCategoryTotal = categories.find((item) => item.value === "all")?.count ?? (categoryItems.reduce((total, item) => total + (item.count || 0), 0) || marketSkills.length);
 
-    const emptyText = tab === "enabled" ? (selectedCount === 0 ? t("canvasA.skillLibrary.emptyPinned") : t("canvasA.skillLibrary.noPinnedMatch")) : tab === "installed" ? t("canvasA.skillLibrary.noInstalledMatch") : t("canvasA.skillLibrary.noMarketMatch");
+    const emptyText =
+        tab === "enabled"
+            ? selectedCount === 0
+                ? t(creationLimit ? "canvasA.skillLibrary.creationEmpty" : "canvasA.skillLibrary.emptyPinned")
+                : t("canvasA.skillLibrary.noPinnedMatch")
+            : tab === "installed"
+              ? t("canvasA.skillLibrary.noInstalledMatch")
+              : t("canvasA.skillLibrary.noMarketMatch");
 
     const changeTab = (value: SkillLibraryTab) => {
         setTab(value);
@@ -181,7 +191,13 @@ export function CanvasAgentSkillLibraryModal({
             onCancel={onClose}
             flush
         >
-            <section className="canvas-agent-skill-library-shell" style={{ color: theme.node.text, background: theme.node.panel }} data-canvas-no-zoom data-canvas-wheel-scroll aria-label={t("canvasA.skillLibrary.label")}>
+            <section
+                className="canvas-agent-skill-library-shell"
+                style={{ color: theme.node.text, background: theme.node.panel }}
+                data-canvas-no-zoom
+                data-canvas-wheel-scroll
+                aria-label={t(creationLimit ? "canvasB.mention.skillLibrary" : "canvasA.skillLibrary.label")}
+            >
                 <aside className="canvas-agent-skill-library-sidebar">
                     <Input
                         allowClear
@@ -244,9 +260,9 @@ export function CanvasAgentSkillLibraryModal({
                 <div className="canvas-agent-skill-library-content">
                     <header className="canvas-agent-skill-library-header">
                         <h2>{t("canvasA.skillLibrary.title")}</h2>
-                        <button type="button" className="canvas-agent-skill-library-count" onClick={() => changeTab("enabled")} aria-label={t("canvasA.skillLibrary.pinnedCountLabel", { count: selectedCount, limit: AGENT_PINNED_SKILL_LIMIT })}>
+                        <button type="button" className="canvas-agent-skill-library-count" onClick={() => changeTab("enabled")} aria-label={t("canvasA.skillLibrary.pinnedCountLabel", { count: selectedCount, limit })}>
                             {t("canvasA.skillLibrary.pinned")} <strong>{selectedCount}</strong>
-                            <span> / {AGENT_PINNED_SKILL_LIMIT}</span>
+                            <span> / {limit}</span>
                         </button>
                     </header>
 
@@ -261,7 +277,8 @@ export function CanvasAgentSkillLibraryModal({
                                 theme={theme}
                                 categories={categories}
                                 selected={selectedSkillIds.includes(skill.skillId)}
-                                canSelect={selectedCount < AGENT_PINNED_SKILL_LIMIT || selectedSkillIds.includes(skill.skillId)}
+                                canSelect={selectedCount < limit || selectedSkillIds.includes(skill.skillId)}
+                                creationLimit={creationLimit}
                                 onToggle={() => onToggle(skill.skillId)}
                                 onInstall={() => onInstall(skill)}
                             />
@@ -291,7 +308,7 @@ export function CanvasAgentSkillLibraryModal({
                             {tab === "enabled"
                                 ? t("canvasA.skillLibrary.footerPinned", { count: visibleSkills.length })
                                 : tab === "installed"
-                                  ? t("canvasA.skillLibrary.footerInstalled", { count: visibleSkills.length })
+                                  ? t(creationLimit ? "canvasA.skillLibrary.creationInfo" : "canvasA.skillLibrary.footerInstalled", { count: visibleSkills.length })
                                   : loadError && visibleSkills.length > 0
                                     ? loadError
                                     : t("canvasA.skillLibrary.footerMarket", { count: marketSkills.length })}
@@ -301,7 +318,7 @@ export function CanvasAgentSkillLibraryModal({
                                 {loading ? t("canvasA.skillLibrary.loadingShort") : loadError ? t("common.retry") : t("canvasA.toolPicker.loadMore")}
                             </Button>
                         ) : (
-                            <span>{tab === "market" ? t("canvasA.skillLibrary.allLoaded") : t("canvasA.skillLibrary.pinLimit", { limit: AGENT_PINNED_SKILL_LIMIT })}</span>
+                            <span>{tab === "market" ? t("canvasA.skillLibrary.allLoaded") : t("canvasA.skillLibrary.pinLimit", { limit })}</span>
                         )}
                     </footer>
                 </div>
@@ -327,6 +344,7 @@ function SkillLibraryCard({
     categories,
     selected,
     canSelect,
+    creationLimit,
     onToggle,
     onInstall,
 }: {
@@ -336,6 +354,7 @@ function SkillLibraryCard({
     categories: SkillCategory[];
     selected: boolean;
     canSelect: boolean;
+    creationLimit?: number;
     onToggle: () => void;
     onInstall: () => Promise<void>;
 }) {
@@ -386,14 +405,21 @@ function SkillLibraryCard({
                                 className={selected ? "is-selected" : ""}
                                 disabled={!canSelect}
                                 aria-pressed={selected}
-                                title={!canSelect ? t("canvasA.skillLibrary.pinLimitTitle", { limit: AGENT_PINNED_SKILL_LIMIT }) : t("canvasA.skillLibrary.pinHint")}
+                                title={!canSelect ? t("canvasA.skillLibrary.pinLimitTitle", { limit: creationLimit ?? AGENT_PINNED_SKILL_LIMIT }) : creationLimit ? t("canvasA.skillLibrary.creationInfo") : t("canvasA.skillLibrary.pinHint")}
                                 onClick={onToggle}
                             >
                                 {selected ? t("canvasA.skillLibrary.pinned") : t("canvasA.skillLibrary.pin")}
                             </Button>
                         ) : (
-                            <Button size="small" icon={<Plus className="size-3.5" />} loading={installing} disabled={installing} onClick={() => void install()}>
-                                {t("canvasA.skillLibrary.add")}
+                            <Button
+                                size="small"
+                                icon={<Plus className="size-3.5" />}
+                                loading={installing}
+                                disabled={installing || (Boolean(creationLimit) && !canSelect)}
+                                title={creationLimit && !canSelect ? t("canvasA.skillLibrary.pinLimitTitle", { limit: creationLimit }) : undefined}
+                                onClick={() => void install()}
+                            >
+                                {t(creationLimit ? "canvasA.skillLibrary.installAndPin" : "canvasA.skillLibrary.add")}
                             </Button>
                         )}
                     </div>

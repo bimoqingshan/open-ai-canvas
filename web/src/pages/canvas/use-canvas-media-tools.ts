@@ -11,7 +11,7 @@ import type { CanvasImageLayerDecompositionPayload } from "@/components/canvas/c
 import { buildCanvasTextEditPrompt, type CanvasImageTextEditPayload, type CanvasImageTextLine } from "@/lib/canvas/canvas-text-edit-prompt";
 import { canvasTextDetectionModel, canvasTextDetectionSupportError } from "@/components/canvas/canvas-node-text-detection";
 import type { CanvasImageAnnotationPayload } from "@/components/canvas/canvas-node-annotation-dialog";
-import type { CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
+import type { GridSplitRequest } from "@/components/canvas/canvas-grid-split-picker";
 import type { CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { CanvasVideoSegmentParams } from "@/components/canvas/canvas-video-segment-dialog";
@@ -24,7 +24,7 @@ import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-i
 import { isValidGridSplit, layoutGridSplitCells } from "@/lib/canvas/canvas-grid-split";
 import { audioMetadata, buildSourceImageLayerNodeResult, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
-import { resourceIdFromStorageKey } from "@/services/api/resources";
+import { detectResourceImageGrid, resourceIdFromStorageKey } from "@/services/api/resources";
 import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, imageGenerationGroupSize } from "@/lib/canvas/canvas-generation-layout";
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
 import { cancelIncompleteImageBatch, reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
@@ -781,24 +781,39 @@ export function useCanvasMediaTools({
         [connectionsRef, isSameProjectSession, message, persistMediaNodes, setConnections, setNodes],
     );
 
+    const splittingImages = useRef(new Set<string>());
     const splitImageNode = useCallback(
-        async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
-            if (!node.metadata?.content || !isValidGridSplit(params)) return;
+        async (node: CanvasNodeData, params: GridSplitRequest) => {
+            if (!node.metadata?.content || (params !== "auto" && !isValidGridSplit(params)) || splittingImages.current.has(node.id)) return;
             const sessionKey = projectSessionRef.current;
+            const storageKey = node.metadata.storageKey;
+            const resourceId = resourceIdFromStorageKey(storageKey);
+            if (params === "auto" && !resourceId) {
+                message.info(translate("canvasPage.mediaTools.gridNeedsResource"));
+                return;
+            }
+            splittingImages.current.add(node.id);
+            const stillCurrent = () => isSameProjectSession(sessionKey) && nodesRef.current.some((current) => current.id === node.id && current.metadata?.storageKey === storageKey && current.metadata?.content === node.metadata?.content);
             let releaseSource = () => {};
             try {
+                const grid = params === "auto" ? await detectResourceImageGrid(resourceId) : params;
+                if (!stillCurrent()) return;
+                if (!grid) {
+                    message.info(translate("canvasPage.mediaTools.gridNotDetected"));
+                    return;
+                }
                 const source = await resolveProcessableImageSource(node);
                 releaseSource = source.release;
-                if (!isSameProjectSession(sessionKey)) return;
-                const pieces = await splitDataUrl(source.url, params);
-                if (!isSameProjectSession(sessionKey)) return;
+                if (!stillCurrent()) return;
+                const pieces = await splitDataUrl(source.url, grid);
+                if (!stillCurrent()) return;
                 const sizedPieces = await Promise.all(
                     pieces.map(async (piece) => {
                         const image = await uploadImage(piece.dataUrl);
                         return { piece, image, size: fitImageNodeSize(image.width, image.height) };
                     }),
                 );
-                if (!isSameProjectSession(sessionKey)) return;
+                if (!stillCurrent()) return;
                 const positions = layoutGridSplitCells(
                     { x: node.position.x + node.width + 96, y: node.position.y },
                     sizedPieces.map(({ piece, size }) => ({ row: piece.row, column: piece.column, width: size.width, height: size.height })),
@@ -825,10 +840,11 @@ export function useCanvasMediaTools({
             } catch (error) {
                 if (isSameProjectSession(sessionKey)) message.error(error instanceof Error ? translate("canvasPage.mediaTools.splitFailedWithReason", { error: error.message }) : translate("canvasPage.mediaTools.splitFailed"));
             } finally {
+                splittingImages.current.delete(node.id);
                 releaseSource();
             }
         },
-        [isSameProjectSession, message, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+        [isSameProjectSession, message, nodesRef, persistMediaNodes, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
     );
 
     const regionEditImageNode = useCallback(

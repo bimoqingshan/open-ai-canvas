@@ -10,6 +10,19 @@ Copyright (c) 2026 ddcat and Open AI Canvas contributors
 The complete terms for those portions are in LICENSE-MITNC-1.1.
 Source: https://github.com/ddcat-ai/open-ai-canvas
 Selected post-change upstream references for this integration
+  Loopling MAGI-2.5 and Muse Video 2         b0f957597
+  Conversation references and overflow      e6003331d
+  Filtered asset results and drama examples 1b98973f0, 9db1d6e65
+  Drama retry intervals and prompt review   cef5600a0, ddf2fdad8
+  Personal assistant appearance sync        a4830a219
+  Library original file downloads            2af53f0cf
+  Image bounds, video routes and audio rules 8fed02dda, da6bb86ff
+  Drama spreadsheet import                   00f7f88af
+  Image grid detection and recovery          6162ae740
+  Prompt optimization and reference handling f73a9609d, e6003331d
+  Frame slots, skill picker and draft editing e6003331d
+  Agent task lookup and asset request limits 934669839, 759b4e197, ed03e63da
+  Sign-in dialog and verified registration   5aeb884ab, 7f6ca750b, 5864abf83
   Channel checks and storyboard timeouts   bc3138e7b, bc4487ab2
   Task billing and details                  10e65514b, da9083b2f
   Audio transcription                       4510a625e
@@ -68,7 +81,8 @@ Selected post-change upstream references for this integration
   Plugin, Eagle and wallet accessibility     b20123dfe, 0827434d8
   Team member scrolling and invitations     5aecc1ebc
 
-Additional pre-change upstream sources include 267b021e5 (canvas batch editing),
+Additional pre-change upstream sources include 4d3fc49a9 (assistant avatar presets),
+267b021e5 (canvas batch editing),
 51e5f98ea (dependency ordering for fan and ring layouts),
 934669839 (resource lookup, provider error handling, payments, plugin retries, video playback,
 task admission and results, video recovery lease release logging,

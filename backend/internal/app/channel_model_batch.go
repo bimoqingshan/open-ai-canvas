@@ -344,11 +344,9 @@ func (s *Service) prepareBatchModelContract(channel *model.ModelChannel, before 
 			return nil, "", err
 		}
 	}
-	if capability == "text" || capability == "image" || capability == "video" {
-		config, err = NormalizeModelCapabilityConfigForModel(capability, string(protocol), upstream, config, release.Registry)
-		if err != nil {
-			return nil, "", err
-		}
+	config, err = NormalizeModelCapabilityConfigForModel(capability, string(protocol), upstream, config, release.Registry)
+	if err != nil {
+		return nil, "", err
 	}
 	after.Capability, after.Protocol = capability, protocol
 	if changes.Capability != nil || changes.Protocol != nil || changes.ProtocolRelease != nil || changes.CapabilityTemplate != nil {

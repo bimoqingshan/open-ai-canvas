@@ -210,16 +210,28 @@ export type PluginHostContext = {
 
 export type PromptOptimizationMode = "expand" | "refine" | "style" | "model-adapt" | "reference";
 
+export type PromptOptimizationGenerationMode = "image" | "video" | "audio";
+
+export type OptimizerImageBinding = {
+    nodeId: string;
+    mentionToken?: string;
+    role?: string;
+    assetId?: string;
+    storageKey?: string;
+    label?: string;
+};
+
 export type PromptOptimizationInput = {
     prompt: string;
     mode: PromptOptimizationMode;
-    generationMode: "image" | "video";
+    generationMode: PromptOptimizationGenerationMode;
     targetModel?: string;
     targetProtocol?: string;
+    targetSpec?: string;
     optimizerModel?: string;
     context?: {
         texts?: Array<{ title: string; text: string }>;
-        images?: Array<{ title: string; url: string }>;
+        images?: Array<{ title: string; url: string; role?: string }>;
     };
 };
 
@@ -235,6 +247,7 @@ export type PromptOptimizationResult = {
     assumptions: string[];
     variants: PromptOptimizationVariant[];
     modelProfile?: { id: string; label: string };
+    imageBindings?: OptimizerImageBinding[];
 };
 
 export type PromptOptimizerProvider = {

@@ -106,7 +106,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         switchMode: "{{mode}}モードに切り替えますか？",
         replace: "置き換え",
         append: "追記",
-        referenceWarning: "{{mode}}モードに切り替えると、非対応の参照素材とモデルの上限を超えた参照素材、およびプロンプト内の該当するメンションが削除されます。",
+        referenceWarning: "{{mode}}モードに切り替えても参照素材は保持されます。モデルが対応していない素材は送信前に調整してください。",
         busy: "送信または参照素材のアップロードが完了してから、モードの切り替えや新しいプロンプトの使用を行ってください。",
     },
     workbenchSearch: {
@@ -219,7 +219,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         submitInProgress: "前のメッセージを送信中です。少し待ってから送信してください",
         configureModel: "先に設定で{{mode}}モデルを構成してください",
         durationUnsupported: "現在のモデルは選択した動画の長さに対応していません。選び直してください",
-        referencesAdjusting: "参照内容を現在のモデルに合わせて調整中です。しばらくしてから再試行してください",
+        referencesIncompatible: "参照素材は保持されます。対応モデルに切り替えるか、非対応の素材を削除してから送信してください。",
         runtimeLoadFailed: "生成ランタイムを読み込めませんでした",
         skillContextFailed: "スキルのコンテキストを読み込めませんでした",
         noTextResult: "タスクからテキストが返されませんでした",

@@ -34,6 +34,13 @@ func (e *modelCapabilityArgumentError) withAllowed(values any) *modelCapabilityA
 func modelCapabilityMismatchError(match CapabilityMatch) error {
 	details := map[string]any{"capabilityIssues": match.Issues}
 	for _, issue := range match.Issues {
+		if issue.Kind == "reference_image_bounds" || issue.Kind == "combination" {
+			details["field"], details["issue"], details["message"] = issue.Name, "unsupported_value", issue.Reason
+			if issue.Kind == "combination" {
+				details["field"], details["issue"] = "durationSeconds", "invalid_combination"
+			}
+			return NewModelError(ErrCodeModelCapabilityNotSupported, issue.Reason).WithDetails(details)
+		}
 		if issue.Kind != "option" && issue.Kind != "image_parameter" {
 			continue
 		}

@@ -646,6 +646,9 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         overlayItem: "{{number}}: {{title}}",
     },
     skillLibrary: {
+        creationEmpty: "고정한 스킬이 없습니다. 라이브러리에서 이번 작업에 사용할 스킬을 선택하세요.",
+        creationInfo: "고정 스킬과 @로 언급한 스킬을 함께 사용합니다. 중복 스킬은 한 번만 계산됩니다.",
+        installAndPin: "설치 및 고정",
         emptyPinned: '고정한 스킬이 없습니다. 설치한 스킬은 Agent가 작업에 맞게 자동으로 찾습니다. 지정이 필요하면 "내 스킬"에서 고정하세요',
         noPinnedMatch: "일치하는 고정 스킬이 없습니다",
         noInstalledMatch: '일치하는 추가된 스킬이 없습니다. "전체"에서 추가할 수 있습니다',

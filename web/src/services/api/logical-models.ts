@@ -12,7 +12,7 @@ export type CapabilityImageSize = {
     allowCustom?: boolean;
     presets?: CapabilityImageSizePreset[];
 };
-export type CapabilitySpec = {
+export type CapabilitySpec = import("@/lib/model-capabilities").AudioOptionRules & {
     imageParameters?: import("@/lib/image-parameters").ImageParameter[];
     version: 1;
     capability: "text" | "image" | "video" | "audio";

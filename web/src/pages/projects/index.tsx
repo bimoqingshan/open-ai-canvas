@@ -5,6 +5,8 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { App, Button, Dropdown } from "antd";
 import { ArrowUpRight, BookOpenText, ClipboardPaste, Clapperboard, ExternalLink, FileUp, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
+import { SegmentedControl } from "@/components/ui/base/segmented-control";
+import { AppModal } from "@/components/ui/product/app-modal";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { agentCommandRef } from "@/lib/agent-page-controls";
 import { Link, useNavigate } from "react-router";
@@ -23,6 +25,11 @@ import "./drama.css";
 
 const PAGE_SIZES = [24, 48, 96];
 const PIPELINE = ["解析章节", "建立角色、道具与场景", "分集改编与段提示词", "按剧情段生成视频", "合成成片"];
+const PRODUCTION_EXAMPLES = [
+    { value: "scene-adaptation", label: "原文改编", description: "把「听见动静」写成三个能拍出来的动作。她停下脚步，握紧手杖，再抬头寻找声音的来源。" },
+    { value: "shot-breakdown", label: "镜头拆解", description: "把 8 秒拆成三个镜头。先用 4 秒远景交代山谷，再用 2.5 秒全身镜头拍她停步，最后用 1.5 秒近景看她的表情。" },
+    { value: "edit-points", label: "剪辑节奏", description: "试试 J-cut。让下一场的人声提前 0.6 秒响起，等观众听见声音，再从山谷远景切到人物近景。" },
+];
 const STATUS_FILTERS: Array<{ value: DramaStatus | "all"; label: string }> = [
     { value: "all", label: "全部" },
     { value: "running", label: "制作中" },
@@ -235,6 +242,7 @@ export default function DramaListPage() {
 
 /** 还没有作品时的上传引导；有作品后整页都可拖入，不再常驻占位。 */
 function UploadHero({ onPick, onPaste }: { onPick: () => void; onPaste: () => void }) {
+    const [example, setExample] = useState<(typeof PRODUCTION_EXAMPLES)[number]>();
     return (
         <div className="drama-drop drama-library-hero">
             <span className="drama-drop-icon">
@@ -246,10 +254,27 @@ function UploadHero({ onPick, onPaste }: { onPick: () => void; onPaste: () => vo
                 <Button type="primary" size="large" icon={<FileUp className="size-4" />} onClick={onPick}>
                     选择小说文件
                 </Button>
-                <Button size="large" icon={<ClipboardPaste className="size-4" />} onClick={onPaste}>
+                <Button ref={agentCommandRef("pasteScript")} size="large" icon={<ClipboardPaste className="size-4" />} onClick={onPaste}>
                     粘贴正文
                 </Button>
+                <Button type="text" size="large" aria-haspopup="dialog" onClick={() => setExample(PRODUCTION_EXAMPLES[0])}>
+                    查看示例
+                </Button>
             </div>
+            <AppModal open={Boolean(example)} title="短剧制作示例" centered width={688} footer={null} onCancel={() => setExample(undefined)}>
+                {example && (
+                    <div className="flex flex-col gap-3">
+                        <SegmentedControl ariaLabel="制作示例" block size="sm" options={PRODUCTION_EXAMPLES} value={example.value} onChange={(value) => setExample(PRODUCTION_EXAMPLES.find((item) => item.value === value))} />
+                        <figure className="m-0">
+                            <img className="h-auto max-h-[50dvh] w-full rounded-md object-contain" src={`/skill-covers/${example.value}.webp`} alt={`《Spring》${example.label}示例`} width="640" height="360" decoding="async" />
+                            <figcaption className="mt-2 text-xs text-muted-foreground">画面选自 Blender Foundation《Spring》 · CC BY 4.0</figcaption>
+                        </figure>
+                        <p className="m-0" aria-live="polite">
+                            {example.description}
+                        </p>
+                    </div>
+                )}
+            </AppModal>
             <div className="drama-drop-steps">
                 {PIPELINE.map((step, index) => (
                     <span key={step}>

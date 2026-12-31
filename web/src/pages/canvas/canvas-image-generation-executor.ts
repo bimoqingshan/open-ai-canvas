@@ -293,6 +293,8 @@ export async function executeImageGeneration(
                                               naturalWidth: child.metadata?.naturalWidth,
                                               naturalHeight: child.metadata?.naturalHeight,
                                               assetId: child.metadata?.assetId,
+                                              imageGrid: child.metadata?.imageGrid,
+                                              sourceGrid: child.metadata?.sourceGrid,
                                               primaryImageId: targetId,
                                               status: NODE_STATUS_SUCCESS,
                                           },

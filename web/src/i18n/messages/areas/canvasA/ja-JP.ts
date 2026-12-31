@@ -646,6 +646,9 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         overlayItem: "{{number}}：{{title}}",
     },
     skillLibrary: {
+        creationEmpty: "固定したスキルはありません。今回の制作に使うスキルをライブラリから選んでください。",
+        creationInfo: "固定したスキルと @ で指定したスキルを併用します。重複するスキルは 1 件として数えます。",
+        installAndPin: "インストールして固定",
         emptyPinned: "固定したスキルはまだありません。インストール済みのスキルは Agent がタスクに応じて自動で探します。指定したい場合は「マイスキル」で固定してください",
         noPinnedMatch: "一致する固定済みスキルはありません",
         noInstalledMatch: "一致する追加済みスキルはありません。「すべて」から追加できます",

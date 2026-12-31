@@ -9,6 +9,7 @@ import { fetchPluginRuntimeState, setUserPluginEnabled } from "@/services/api/pl
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { appQueryClient } from "@/lib/query-client";
+import { usePersonalAppearanceQuery } from "@/hooks/use-personal-appearance";
 
 export function parseImportedBaseUrl(raw: string | null): string | null {
     const value = raw?.trim();
@@ -48,6 +49,7 @@ export function applyImportedBaseUrlToChannels(channels: ModelChannel[], baseUrl
 export function ClientRootInit() {
     const { t } = useTranslation();
     const userId = useUserStore((state) => state.user?.id || "");
+    usePersonalAppearanceQuery(userId);
     const { message } = App.useApp();
     const handledConfigParams = useRef(false);
     const updateConfig = useConfigStore((state) => state.updateConfig);

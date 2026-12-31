@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/service"
@@ -416,6 +417,28 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return nil, err
 		}
 		return svc.ImportDramaCast(userID, c.Param("id"), req)
+	}))
+	r.POST("/dramas/:id/cast/spreadsheet-import", dramaRoute(svc, 52<<20, func(c *gin.Context, userID string) (any, error) {
+		header, err := c.FormFile("file")
+		if err != nil || !strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
+			return nil, service.BadAuthRequest("请上传 .xlsx 资产表格文件")
+		}
+		dryRun, err := parseOptionalBool(c.DefaultPostForm("dryRun", c.Query("dryRun")))
+		if err != nil {
+			return nil, service.BadAuthRequest("dryRun 必须为布尔值")
+		}
+		replace, err := parseOptionalBool(c.DefaultPostForm("replaceExisting", c.Query("replaceExisting")))
+		if err != nil {
+			return nil, service.BadAuthRequest("replaceExisting 必须为布尔值")
+		}
+		file, err := header.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return svc.ImportDramaCastSpreadsheet(c.Request.Context(), userID, c.Param("id"), file, header.Size, service.DramaSpreadsheetImportOptions{
+			DryRun: dryRun, ReplaceExisting: replace,
+		})
 	}))
 	r.POST("/dramas/:id/cast/:castId/image-prompt", dramaRoute(svc, 64<<10, func(c *gin.Context, userID string) (any, error) {
 		var req service.DramaCastImagePromptRequest

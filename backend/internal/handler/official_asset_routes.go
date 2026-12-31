@@ -24,6 +24,8 @@ import (
 
 var errEmptyProjectID = errors.New("请选择要导入的项目")
 
+const officialAssetJSONBodyLimit = 64 << 10
+
 // RegisterOfficialAssetRoutes 注册官方素材库的全部路由。
 func RegisterOfficialAssetRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/official-assets", listOfficialAssetsHandler(svc))
@@ -135,8 +137,7 @@ func importOfficialAssetToProjectHandler(svc *service.Service) gin.HandlerFunc {
 			return
 		}
 		var req importOfficialAssetToProjectRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			failBind(c, err)
+		if !bindLimitedJSON(c, &req, officialAssetJSONBodyLimit) {
 			return
 		}
 		if strings.TrimSpace(req.ProjectID) == "" {
@@ -223,8 +224,7 @@ func createOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 			return
 		}
 		var req service.CreateOfficialAssetRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			failBind(c, err)
+		if !bindLimitedJSON(c, &req, officialAssetJSONBodyLimit) {
 			return
 		}
 		detail, err := svc.CreateOfficialAsset(user, req)
@@ -295,8 +295,7 @@ func sortOfficialAssetHandler(svc *service.Service) gin.HandlerFunc {
 			return
 		}
 		var req sortOfficialAssetRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			failBind(c, err)
+		if !bindLimitedJSON(c, &req, officialAssetJSONBodyLimit) {
 			return
 		}
 		if err := svc.UpdateOfficialAssetSortOrder(user, strings.TrimSpace(c.Param("id")), req.SortOrder); err != nil {

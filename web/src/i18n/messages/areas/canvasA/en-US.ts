@@ -646,6 +646,9 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         overlayItem: "{{number}}: {{title}}",
     },
     skillLibrary: {
+        creationEmpty: "No pinned skills. Choose skills from the library for this creation.",
+        creationInfo: "Pinned skills and @ mentions are used together. Duplicate skills count once.",
+        installAndPin: "Install and pin",
         emptyPinned: 'No pinned skills yet. Agent finds installed skills automatically for each task. Pin one under "My skills" when you need it specifically.',
         noPinnedMatch: "No matching pinned skills",
         noInstalledMatch: 'No matching added skills. Add some from "All".',

@@ -21,6 +21,15 @@ description: 主流官方视频接口的输入模式、渠道配置与模型级�
 
 对照 `video-canvas`，值得采用的是模型绑定具体插件版本、枚举值直接点星选默认，以及用真实节点控件预览设置。它的 `backend/plugins/kling.js` 根据有没有图片选择旧 `/v1/videos/text2video` 或 `image2video`；一张图作首帧还是作特征参考在这里无法区分，这条路由规则不适用于可灵 4.0。
 
+## loopling 视频 1.0.1
+
+渠道模型选择 `loopling-video` 插件 1.0.1 后，按账号开通的型号和价格配置。以下预设均为 4–30 秒，默认 5 秒。两款型号始终生成声音，关闭声音选项也会按有声提交。
+
+| 上游模型 ID | 分辨率 | 输入方式 | 素材上限 |
+| --- | --- | --- | --- |
+| `magi-2.5` | 1080p | 文生、全能参考 | 50 张图片、10 条视频、10 条音频。视频和音频分别合计不超过 30 秒 |
+| `muse-video-2` | 720p | 文生、图生、图片参考 | 20 张参考图。首尾帧模式与普通参考图互斥，不接收视频或音频参考 |
+
 ## 可灵 4.0 接入与恢复
 
 1. `kling-v4-official.yingce-plugin` **1.2.0** 由社区维护，调用可灵官方 API。SHA-256 为 `db91510fd014f549afa4ff87784dd7f4a9d206e9c331de0ed8c84d9aae61a1c6`。从仓库根目录运行 `node plugin-packages/generate-catalog.mjs kling-v4-official` 和 `sh plugin-packages/build-packages.sh --protocol kling-v4-official` 可重建该包。旧接口保留独立的 `kling-video` 协议。

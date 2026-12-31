@@ -6,9 +6,39 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestLooplingVideoPresets(t *testing.T) {
+	center, err := newPluginRuntime(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, resolution       string
+		images, videos, audios int
+		frames                 bool
+	}{
+		{"magi-2.5", "1080p", 50, 10, 10, false},
+		{"muse-video-2", "720p", 20, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := DefaultModelCapabilityConfigForModel("loopling-video", tc.name)
+			profile, err := NormalizeModelCapabilityConfigForModel("video", "loopling-video", tc.name, raw, center.registry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := profile.Video
+			if v == nil || v.Duration.Min != 4 || v.Duration.Max != 30 || !slices.Equal(v.Resolutions, []string{tc.resolution}) ||
+				v.References.MaxImages != tc.images || v.References.MaxVideos != tc.videos || v.References.MaxAudios != tc.audios ||
+				!slices.Contains(v.Operations, "reference_to_video") || slices.Contains(v.Operations, "image_to_video") != tc.frames {
+				t.Fatalf("unexpected loopling preset: %+v", v)
+			}
+		})
+	}
+}
 
 func TestLooplingVideoUploadsThenPollsDetachedAndDownloads(t *testing.T) {
 	allowLoopbackProviderTest(t)

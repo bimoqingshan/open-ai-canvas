@@ -68,7 +68,12 @@ func (r *Repository) OfficialAssetHasReferences(officialID string, resourceIDs [
 		for _, table := range []struct {
 			model  any
 			column string
-		}{{&model.AssetRepresentation{}, "resource_id IN ?"}, {&model.VoiceProfile{}, "sample_resource_id IN ?"}, {&model.CanvasSnapshotResource{}, "resource_id IN ?"}} {
+		}{
+			{&model.AssetRepresentation{}, "resource_id IN ?"},
+			{&model.VoiceProfile{}, "sample_resource_id IN ?"},
+			{&model.CanvasSnapshotResource{}, "resource_id IN ?"},
+			{&model.UserAppearance{}, "assistant_resource_id IN ?"},
+		} {
 			var n int64
 			if err := r.db.Model(table.model).Where(table.column, sanitizedIDs).Count(&n).Error; err != nil {
 				return false, err

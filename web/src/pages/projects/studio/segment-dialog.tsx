@@ -9,6 +9,7 @@ import { TRANSITION_LABEL } from "@/lib/drama/storyboard";
 import type { DramaCast, DramaEpisodeDetail, DramaModelChoice, DramaSegment, DramaSegmentReferencePatch, DramaShot, DramaShotPatch, DramaTake, DramaTransition } from "@/services/api/drama";
 import { ReferenceBoard } from "./segment-references";
 import { SegmentPromptRewrite } from "./segment-prompt-rewrite";
+import { JobDetailModal } from "./job-detail";
 import { dramaChoiceKey, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 
@@ -657,7 +658,7 @@ export function SegmentPrompt({
     inline = false,
     onDraftChange,
     onOpenModal,
-    onRegenerate,
+    showFailureDetails,
     highlightLabels = true,
 }: {
     segment: DramaSegment;
@@ -672,10 +673,11 @@ export function SegmentPrompt({
     inline?: boolean;
     onDraftChange?: (text: string) => void;
     onOpenModal?: () => void;
-    onRegenerate?: () => void;
+    showFailureDetails?: boolean;
     highlightLabels?: boolean;
 }) {
     const [draft, setDraft] = useState(segment.videoPrompt);
+    const [showFailedJob, setShowFailedJob] = useState(false);
     const [editorHeight, setEditorHeight] = useState(PROMPT_EDITOR_MIN);
     const [showHeader, setShowHeader] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -750,9 +752,13 @@ export function SegmentPrompt({
             <section className="drama-sheet-prompt" aria-label="视频提示词">
                 <div className="drama-sheet-editor">{editor}</div>
                 <div className="drama-sheet-prompt-foot">
-                    {promptModel && (
-                        <SegmentPromptRewrite projectId={projectId} episodeId={episodeId} segment={segment} prompt={draft} model={promptModel} disabled={editingDisabled} onApply={savePrompt} inlineReferences={references} onRegenerate={onRegenerate} />
+                    {promptModel && <SegmentPromptRewrite projectId={projectId} episodeId={episodeId} segment={segment} prompt={draft} model={promptModel} disabled={editingDisabled} onApply={savePrompt} inlineReferences={references} />}
+                    {showFailureDetails && segment.videoJob?.status === "failed" && segment.videoStatus === "failed" && !segment.videoReprocessable && (
+                        <button type="button" className="drama-sheet-link" disabled={editingDisabled || dirty} onClick={() => setShowFailedJob(true)}>
+                            失败详情
+                        </button>
                     )}
+                    {showFailedJob && <JobDetailModal projectId={projectId} job={segment.videoJob} onClose={() => setShowFailedJob(false)} onLocate={() => onOpenModal?.()} />}
                     {onOpenModal && (
                         <button type="button" className="drama-sheet-link" onMouseDown={(e) => e.preventDefault()} onClick={onOpenModal}>
                             <Pencil size={11} />

@@ -117,6 +117,11 @@ func TestDramaBatchReferencesAndDeleteUndo(t *testing.T) {
 }
 
 func TestDramaBatchMediaRetriesThroughDispatcher(t *testing.T) {
+	t.Run("default", func(t *testing.T) { checkDramaBatchRetries(t, []int{5, 15, 30}) })
+	t.Run("extended", func(t *testing.T) { checkDramaBatchRetries(t, []int{5, 15, 30, 90, 180}) })
+}
+
+func checkDramaBatchRetries(t *testing.T, delays []int) {
 	svc, upstream := newDramaTestService(t)
 	attempts := map[string]int{}
 	svc.dramaTaskHook = func(user string, req CreateTaskRequest, timeline *renderProject) (*model.Task, error) {
@@ -139,7 +144,7 @@ func TestDramaBatchMediaRetriesThroughDispatcher(t *testing.T) {
 			key = "other"
 		}
 		attempts[key]++
-		if key == "other" || (key == "recover" && attempts[key] > 3) {
+		if key == "other" || (key == "recover" && attempts[key] > len(delays)) {
 			return task, nil
 		}
 		task.Status, task.ResultJSON, task.Error = model.TaskStatusFailed, "", code
@@ -154,7 +159,15 @@ func TestDramaBatchMediaRetriesThroughDispatcher(t *testing.T) {
 	}
 	summary := createBatchStoryboard(t, svc, "镜号,时长,动作\n01,4.5,候雨\n02,4,等船\n03,3,到站\n04,4,登船", DramaMediaAuto)
 	projectID := summary.Project.ID
-	for i, delay := range dramaMediaBackoff {
+	if len(delays) != 3 {
+		settings := summary.Production.Settings
+		settings.MediaRetries = len(delays)
+		if _, err := svc.UpdateDramaSettings("usr-drama", projectID, UpdateDramaSettingsRequest{Settings: &settings}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, seconds := range delays {
+		delay := time.Duration(seconds) * time.Second
 		runDramaTicks(t, svc, projectID, 5)
 		var jobs []model.DramaJob
 		if err := upstream.db.Where("project_id=? AND status=? AND next_retry_at IS NOT NULL", projectID, model.DramaJobQueued).Find(&jobs).Error; err != nil {
@@ -164,7 +177,7 @@ func TestDramaBatchMediaRetriesThroughDispatcher(t *testing.T) {
 			t.Fatalf("round=%d queued=%d attempts=%v", i, len(jobs), attempts)
 		}
 		for _, job := range jobs {
-			if job.AutoRetry != i+1 || job.RetryLimit != 3 || time.Until(*job.NextRetryAt) > delay+time.Second || time.Until(*job.NextRetryAt) < delay-2*time.Second {
+			if job.AutoRetry != i+1 || job.RetryLimit != len(delays) || time.Until(*job.NextRetryAt) > delay+time.Second || time.Until(*job.NextRetryAt) < delay-2*time.Second {
 				t.Fatalf("round %d delay %+v", i, job)
 			}
 		}
@@ -181,7 +194,7 @@ func TestDramaBatchMediaRetriesThroughDispatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Status == model.DramaStatusPaused || attempts["recover"] != 4 || attempts["outage"] != 4 || attempts["hold"] != 1 ||
+	if row.Status == model.DramaStatusPaused || attempts["recover"] != len(delays)+1 || attempts["outage"] != len(delays)+1 || attempts["hold"] != 1 ||
 		detail.Segments[0].VideoStatus != "ready" || detail.Segments[1].VideoStatus != "failed" || detail.Segments[2].VideoStatus != "ready" || detail.Segments[3].VideoStatus != "failed" {
 		t.Fatalf("status=%s attempts=%v segments=%+v", row.Status, attempts, detail.Segments)
 	}

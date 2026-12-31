@@ -107,7 +107,7 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         switchMode: "Zum Modus „{{mode}}“ wechseln?",
         replace: "Ersetzen",
         append: "Anhängen",
-        referenceWarning: "Beim Wechsel zu „{{mode}}“ werden inkompatible und überzählige Referenzen sowie deren Erwähnungen im Prompt entfernt.",
+        referenceWarning: "Beim Wechsel zu „{{mode}}“ bleiben die Referenzen erhalten. Passe nicht unterstützte Referenzen vor dem Senden an.",
         busy: "Warte, bis das Senden oder der Upload der Referenzen abgeschlossen ist, bevor du den Modus oder Prompt änderst.",
     },
     workbenchSearch: {
@@ -220,7 +220,7 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         submitInProgress: "Die vorherige Nachricht wird noch gesendet. Bitte einen Moment warten.",
         configureModel: "Richte zuerst in den Einstellungen ein {{mode}}-Modell ein",
         durationUnsupported: "Das aktuelle Modell unterstützt diese Videolänge nicht. Bitte eine andere wählen.",
-        referencesAdjusting: "Die Referenzen werden an das aktuelle Modell angepasst. Versuche es gleich noch einmal.",
+        referencesIncompatible: "Referenzen beibehalten. Vor dem Senden ein kompatibles Modell wählen oder nicht unterstützte Referenzen entfernen.",
         runtimeLoadFailed: "Generierungs-Laufzeit konnte nicht geladen werden",
         skillContextFailed: "Skill-Kontext konnte nicht geladen werden",
         noTextResult: "Die Aufgabe hat keinen Text zurückgegeben",

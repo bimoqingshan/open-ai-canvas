@@ -6,7 +6,7 @@ import { AlertCircle, CheckCircle2, Clock3, Copy, Crosshair, Loader2, XCircle } 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { formatCredits as formatReservedCredits } from "@/constant/credits";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
-import { getDramaJob, recoverDramaJob, type DramaJob, type DramaJobAttempt, type DramaJobDetail, type DramaJobTask } from "@/services/api/drama";
+import { getDramaJob, recoverDramaJob, type DramaJob, type DramaJobAttempt, type DramaJobDetail, type DramaJobTask, type DramaSafeRewritePreview } from "@/services/api/drama";
 
 import { formatCredits, MediaThumb, useResourceMediaUrl } from "../drama-shared";
 
@@ -105,6 +105,49 @@ const PARAM_LABEL: Record<string, string> = {
     videoGenerateAudio: "同步生成声音",
 };
 
+const recoveryActions = {
+    repair_json: { reason: "上次输出的格式有误", label: "整理原输出", title: "重新整理原输出？", confirm: "确认整理", description: "整理上次输出的格式。", success: "整理请求已提交" },
+    redraw_image: { reason: "参考图画幅不符", label: "用备用模型重绘", title: "重绘画幅不符的参考图？", confirm: "确认重绘", description: "按作品要求重绘一张参考图。", success: "重绘请求已提交" },
+    safe_rewrite: {
+        reason: "内容未通过审核，可生成一次合规修改建议",
+        label: "合规润色",
+        title: "生成合规润色候选？",
+        confirm: "生成候选",
+        description: "生成一次修改建议，按文本模型计费。预览并确认后才会重新生成媒体，届时单独计费并重新审核。",
+        success: "润色请求已提交，可稍后返回作业详情查看候选",
+    },
+    apply_safe_rewrite: {
+        reason: "请核对润色稿和原有参考素材",
+        label: "采用并重新生成",
+        title: "用这版润色稿重新生成？",
+        confirm: "确认重新生成",
+        description: "沿用原任务的参考素材和参数重新生成，媒体任务另计费，仍须通过审核。此次修改只用于本次生成，不覆盖作品原稿。",
+        success: "重新生成请求已提交",
+    },
+};
+
+function SafeRewritePreview({ preview }: { preview: DramaSafeRewritePreview }) {
+    return (
+        <section className="space-y-2 rounded-lg bg-muted p-3 text-sm" aria-label="合规润色预览">
+            <strong>原提示词</strong>
+            <p className="max-h-44 overflow-y-auto break-words whitespace-pre-wrap">{preview.originalPrompt}</p>
+            {preview.status === "pending" && <p role="status">正在生成润色稿，暂未重新生成媒体。可关闭后再回来查看。</p>}
+            {preview.candidatePrompt && (
+                <>
+                    <strong>润色稿</strong>
+                    <p className="max-h-44 overflow-y-auto break-words whitespace-pre-wrap">{preview.candidatePrompt}</p>
+                    <small className="text-muted-foreground">关闭后保留候选，原稿不变。重新生成媒体需另付费并再次审核。</small>
+                </>
+            )}
+            {preview.error && (
+                <p role="alert" className="text-destructive">
+                    {preview.error}
+                </p>
+            )}
+        </section>
+    );
+}
+
 export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectId: string; job?: DramaJob; onClose: () => void; onLocate: (job: DramaJob) => void }) {
     const { modal, message } = App.useApp();
     const queryClient = useQueryClient();
@@ -113,30 +156,29 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
         queryKey: detailKey,
         queryFn: ({ signal }) => getDramaJob(projectId, job!.id, signal),
         enabled: Boolean(job),
-        refetchInterval: (state) => (state.state.data?.job.status === "running" || state.state.data?.job.status === "queued" ? 3_000 : false),
+        refetchInterval: (state) => (state.state.data?.job.status === "running" || state.state.data?.job.status === "queued" || state.state.data?.safeRewrite?.status === "pending" ? 3_000 : false),
         refetchIntervalInBackground: false,
     });
     const detail = query.data;
     const current = detail?.job || job;
     const status = current?.cancelable ? "queued" : current?.status;
     const recovery = status === "failed" && !query.isError ? detail?.recovery : undefined;
-    const repair = recovery?.action === "repair_json";
-    const actionLabel = repair ? "整理原输出" : "用备用模型重绘";
+    const action = recovery && recoveryActions[recovery.action];
     const chargeHint = recovery && recovery.reservedMicrocredits > 0 ? `预计冻结 ${formatReservedCredits(recovery.reservedMicrocredits)} 积分，可能再次扣除积分。` : "本次不冻结积分。";
     const confirmRecovery = () => {
-        if (!current || !recovery) return;
+        if (!current || !recovery || !action) return;
         modal.confirm({
-            title: repair ? "重新整理原输出？" : "重绘画幅不符的参考图？",
-            content: `将使用「${recovery.modelLabel}」${repair ? "整理上次输出的格式" : "按作品要求重绘一张参考图"}。${chargeHint}原请求记录会保留。仅处理这条作业，已暂停的作品不会自动继续。`,
-            okText: repair ? "确认整理" : "确认重绘",
+            title: action.title,
+            content: `将使用「${recovery.modelLabel}」${action.description}${chargeHint}原请求记录会保留。仅处理这条作业，已暂停的作品不会自动继续。`,
+            okText: action.confirm,
             cancelText: "返回",
             centered: true,
             onOk: async () => {
                 try {
                     const updated = await recoverDramaJob(projectId, current.id, recovery);
-                    queryClient.setQueryData<DramaJobDetail>(detailKey, (previous) => previous && { ...previous, job: updated, recovery: undefined });
+                    queryClient.setQueryData<DramaJobDetail>(detailKey, (previous) => previous && { ...previous, job: updated, recovery: undefined, safeRewrite: undefined });
                     window.dispatchEvent(new CustomEvent("wallet:updated"));
-                    message.success(repair ? "整理请求已提交" : "重绘请求已提交");
+                    message.success(action.success);
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : "提交失败，请刷新作业详情");
                 } finally {
@@ -212,16 +254,17 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
                                 </Button>
                             </div>
                         ) : null}
-                        {recovery ? (
+                        {detail?.safeRewrite && !query.isError && <SafeRewritePreview preview={detail.safeRewrite} />}
+                        {recovery && action ? (
                             <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted p-3">
                                 <div className="min-w-0 flex-1 text-sm">
-                                    <strong>{repair ? "上次输出的格式有误" : "参考图画幅不符"}</strong>
+                                    <strong>{action.reason}</strong>
                                     <p className="mt-1 text-xs break-words text-muted-foreground">
                                         使用「{recovery.modelLabel}」处理。{chargeHint}
                                     </p>
                                 </div>
                                 <Button disabled={query.isFetching} onClick={confirmRecovery}>
-                                    {actionLabel}
+                                    {action.label}
                                 </Button>
                             </div>
                         ) : null}

@@ -1,6 +1,6 @@
 import "@/styles/features/canvas-mention-editor.css";
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ClipboardEvent, DragEvent, KeyboardEvent, TextareaHTMLAttributes } from "react";
+import type { CSSProperties, ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { observeMovablePopupAnchor } from "@/lib/movable-popup-anchor";
@@ -77,6 +77,7 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "onS
     sendOnEnter?: boolean | "both";
     onContentSizeChange?: (height: number) => void;
     includeAssetLibrary?: boolean;
+    mentionLibrary?: { items: Asset[]; onSearch: (query: string | null) => void; footer: ReactNode };
     referenceTargetType?: CanvasNodeTypeId;
     activeDropReferenceId?: string | null;
     onReferenceFilesDrop?: (reference: CanvasResourceReference, files: File[]) => void;
@@ -112,6 +113,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         sendOnEnter = true,
         onContentSizeChange,
         includeAssetLibrary = false,
+        mentionLibrary,
         referenceTargetType,
         activeDropReferenceId,
         onReferenceFilesDrop,
@@ -124,7 +126,8 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     forwardedRef,
 ) {
     const rawTheme = useActiveTheme();
-    const assets = useAssetStore((state) => (includeAssetLibrary ? state.assets : EMPTY_ASSETS));
+    const localAssets = useAssetStore((state) => (includeAssetLibrary && !mentionLibrary ? state.assets : EMPTY_ASSETS));
+    const assets = mentionLibrary?.items ?? localAssets;
     const theme = canvasThemes[rawTheme as keyof typeof canvasThemes] ?? canvasThemes.dark;
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -152,6 +155,10 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const lastRenderedValueRef = useRef("");
     const [mention, setMentionState] = useState<MentionState | null>(null);
     const mentionOpen = Boolean(mention);
+    const onLibrarySearch = mentionLibrary?.onSearch;
+    useEffect(() => {
+        onLibrarySearch?.(readOnly ? null : (mention?.query ?? null));
+    }, [onLibrarySearch, readOnly, mention?.query]);
     useEffect(() => {
         onMentionMenuOpenChange?.(mentionOpen);
     }, [mentionOpen, onMentionMenuOpenChange]);
@@ -563,6 +570,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 cursorOffset={mention.end}
                 preferredWidth={mentionMenuWidth}
                 keyboardRef={mentionKeyboardRef}
+                footer={mentionLibrary?.footer}
                 onQueryChange={(query) => {
                     if (mention) setMention({ ...mention, query });
                 }}

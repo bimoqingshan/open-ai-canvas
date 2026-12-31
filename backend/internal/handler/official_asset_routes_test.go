@@ -580,6 +580,47 @@ func TestOfficialAssetAdminCreateValidation(t *testing.T) {
 	}
 }
 
+func TestOfficialAssetJSONLimits(t *testing.T) {
+	env := setupOfficialAssetTestEnv(t)
+	env.requireOfficialAssetPluginGate(t)
+	for _, tc := range []struct {
+		method, path, cookie, body string
+	}{
+		{http.MethodPost, "/api/official-assets/oa-published-video/import-to-project", env.userCookie, `{"projectId":"project-1"}`},
+		{http.MethodPost, "/api/admin/official-assets", env.adminCookie, `{"resourceId":"res-image","title":"新官方图","mediaType":"image","category":"material"}`},
+		{http.MethodPatch, "/api/admin/official-assets/oa-draft/sort", env.adminCookie, `{"sortOrder":42}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			request := func(body string, chunked bool) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(body))
+				if chunked {
+					req.ContentLength = -1
+					req.TransferEncoding = []string{"chunked"}
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: tc.cookie})
+				res := httptest.NewRecorder()
+				env.router.ServeHTTP(res, req)
+				return res
+			}
+			body := tc.body + strings.Repeat(" ", (64<<10)-len(tc.body))
+			for _, chunked := range []bool{false, true} {
+				res := request(body+" ", chunked)
+				got := decodeFailureEnvelope(t, res)
+				if res.Code != http.StatusRequestEntityTooLarge || got.Code != res.Code || got.Reason != string(service.ReasonForStatus(res.Code)) {
+					t.Fatalf("chunked=%v: got HTTP %d, %+v", chunked, res.Code, got)
+				}
+			}
+			if res := request(`{"broken":`, false); res.Code != http.StatusBadRequest || decodeFailureEnvelope(t, res).Msg != "请求参数格式无效" {
+				t.Fatalf("malformed JSON: HTTP %d, %s", res.Code, res.Body)
+			}
+			if res := request(body, true); res.Code != http.StatusOK {
+				t.Fatalf("valid 64 KiB: HTTP %d, %s", res.Code, res.Body)
+			}
+		})
+	}
+}
+
 func TestUpdateOfficialAssetEnforcesAdminEarlyAndBoundsBodySize(t *testing.T) {
 	env := setupOfficialAssetTestEnv(t)
 	oversized := `{"title":"` + strings.Repeat("a", (1<<20)+1024) + `"}`

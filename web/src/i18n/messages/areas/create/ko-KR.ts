@@ -106,7 +106,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         switchMode: "{{mode}} 모드로 전환할까요?",
         replace: "바꾸기",
         append: "뒤에 추가",
-        referenceWarning: "{{mode}} 모드로 전환하면 지원되지 않거나 모델의 허용 개수를 초과하는 참조 자료와 해당 프롬프트 멘션이 삭제됩니다.",
+        referenceWarning: "{{mode}} 모드로 전환해도 참조 자료가 유지됩니다. 모델이 지원하지 않는 자료는 전송 전에 조정하세요.",
         busy: "제출 또는 참조 자료 업로드가 완료된 후 모드를 전환하거나 새 프롬프트를 사용하세요.",
     },
     workbenchSearch: {
@@ -219,7 +219,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         submitInProgress: "이전 메시지를 아직 보내는 중입니다. 잠시 후 보내세요",
         configureModel: "먼저 설정에서 {{mode}} 모델을 구성하세요",
         durationUnsupported: "현재 모델은 선택한 영상 길이를 지원하지 않습니다. 다시 선택하세요",
-        referencesAdjusting: "참고 내용을 현재 모델에 맞게 조정하는 중입니다. 잠시 후 다시 시도하세요",
+        referencesIncompatible: "참조 자료를 유지했습니다. 호환 모델을 선택하거나 지원하지 않는 자료를 제거한 후 전송하세요.",
         runtimeLoadFailed: "생성 런타임을 불러오지 못했습니다",
         skillContextFailed: "스킬 컨텍스트를 불러오지 못했습니다",
         noTextResult: "작업에서 텍스트가 반환되지 않았습니다",

@@ -33,7 +33,7 @@ const { CreationMessageView, CreationMessageReferences } = await import("../../s
 const { defaultConfig } = await import("../../src/stores/use-config-store");
 const { defaultModelCapabilityConfig } = await import("../../src/lib/model-capabilities");
 const { CREATION_IMAGE_DRAG_TYPE, creationAttachmentFromResult } = await import("../../src/pages/create/creation-reference-drop");
-const { buildCreationMentionReferences } = await import("../../src/pages/create/creation-references");
+const { buildCreationMentionReferences, creationReferenceIssue } = await import("../../src/pages/create/creation-references");
 const { canvasResourceMentionToken } = await import("../../src/lib/canvas/canvas-resource-references");
 afterAll(() => dom.happyDOM.abort());
 
@@ -146,14 +146,25 @@ test("文件与生成图片拖到编辑区均追加；标签替换只消费一�
         await act(async () => root.render(<CreationComposer {...props} />));
         const editor = host.querySelector("textarea, [contenteditable]")!;
         expect(await fire(editor, "dragover", transfer)).toBe(true);
-        expect(host.textContent).toContain("松开添加参考图");
+        expect(host.textContent).toContain("松开添加参考素材");
         expect(await fire(editor, "drop", transfer)).toBe(true);
         expect(drops).toEqual([{ kind: "files", files: [file] }]);
         await fire(editor, "drop", { types: [CREATION_IMAGE_DRAG_TYPE], files: [], items: [], getData: () => JSON.stringify({ messageId: "done", resultKey: "resource:image" }) });
         expect(drops[1]).toEqual({ kind: "result", image: { messageId: "done", resultKey: "resource:image" } });
         const attachment = { id: "image", name: "old.png", type: "image/png", dataUrl: "/old.png", previewUrl: "/old.png" };
         const references = buildCreationMentionReferences([], [attachment]);
-        await act(async () => root.render(<CreationComposer {...props} attachments={[attachment]} references={references} prompt={canvasResourceMentionToken(references[0])} />));
+        const renderWithLimit = async (maxReferences: number) => {
+            const referenceIssue = creationReferenceIssue([attachment], props.mode, maxReferences);
+            await act(async () => root.render(<CreationComposer {...props} maxReferences={maxReferences} referenceIssue={referenceIssue} attachments={[attachment]} references={references} prompt={canvasResourceMentionToken(references[0])} />));
+        };
+        const submit = () => host.querySelector<HTMLButtonElement>(".creation-submit")!;
+        await renderWithLimit(0);
+        expect(submit().disabled).toBe(true);
+        expect(submit().title).toContain("1/0");
+        expect(host.querySelector("[data-mention-reference-id] .canvas-resource-inline-label")?.textContent).toBe("old.png");
+        expect(host.querySelector(".creation-reference-card-preview")?.getAttribute("title")).toBe("old.png");
+        await renderWithLimit(3);
+        expect(submit().disabled).toBe(false);
         const chip = host.querySelector("[data-mention-reference-id]")!;
         expect(chip).not.toBeNull();
         expect(chip.querySelector(".canvas-resource-inline-label")?.textContent).toBe("old.png");
@@ -161,7 +172,32 @@ test("文件与生成图片拖到编辑区均追加；标签替换只消费一�
         await fire(chip, "drop", transfer);
         expect(replacements).toHaveLength(1);
         expect(drops).toHaveLength(2);
-        await act(async () => root.render(<CreationComposer {...props} attachments={[attachment]} references={references} prompt="@" />));
+        const { useAssetStore } = await import("../../src/stores/use-asset-store");
+        const libraryImage = { id: "sky", kind: "image" as const, title: "天空参考", coverUrl: "", tags: [], createdAt: "", updatedAt: "", category: "other" as const, data: { dataUrl: "/sky.png", width: 20, height: 20, bytes: 3, mimeType: "image/png" } };
+        const previousAssets = useAssetStore.getState().assets;
+        useAssetStore.setState({ assets: [libraryImage] });
+        const attached: string[] = [];
+        const prompts: string[] = [];
+        const addAsset: NonNullable<typeof props.onAddMentionAsset> = (_, media) => {
+            attached.push(media.id);
+            return true;
+        };
+        await act(async () =>
+            root.render(
+                <CreationComposer
+                    {...props}
+                    variant="empty"
+                    mode="video"
+                    videoProfile={{ ...props.videoProfile, references: { ...props.videoProfile.references, maxImages: 0 } }}
+                    videoReferenceLimits={{ maxImages: 2, maxVideos: 0, maxAudios: 0 }}
+                    attachments={[attachment]}
+                    references={references}
+                    prompt="@"
+                    setPrompt={(text) => prompts.push(text)}
+                    onAddMentionAsset={addAsset}
+                />,
+            ),
+        );
         const mentionEditor = host.querySelector<HTMLElement>('[role="textbox"]')!;
         await act(async () => {
             mentionEditor.focus();
@@ -177,6 +213,50 @@ test("文件与生成图片拖到编辑区均追加；标签替换只消费一�
         expect(menu).not.toBeNull();
         expect(menu?.querySelector("h4")?.textContent).toContain("当前参考内容");
         expect(menu?.querySelector(".canvas-resource-mention-item strong")?.textContent).toBe("old.png");
+        const folder = menu!.querySelector<HTMLButtonElement>(".canvas-resource-mention-folder");
+        expect(folder).not.toBeNull();
+        await act(async () => folder!.click());
+        const asset = menu!.querySelector<HTMLButtonElement>(".canvas-resource-mention-item")!;
+        expect(asset.textContent).toContain("天空参考");
+        await act(async () => asset.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, cancelable: true })));
+        expect(attached).toEqual(["asset:sky"]);
+        expect(prompts.at(-1)).toContain("@[attachment:asset:sky]");
+        await act(async () =>
+            root.render(
+                <CreationComposer
+                    {...props}
+                    imageProfile={{ ...props.imageProfile, references: { ...props.imageProfile.references, maxImages: 0 } }}
+                    maxReferences={0}
+                    prompt="已有对话"
+                    onAddMentionAsset={addAsset}
+                    setPrompt={(value) => prompts.push(value)}
+                />,
+            ),
+        );
+        expect(host.querySelector<HTMLButtonElement>('[aria-label="参考内容"]')?.disabled).toBe(false);
+        const atButton = host.querySelector<HTMLButtonElement>('[aria-label="输入 @ 引用素材或技能"]')!;
+        await act(async () => atButton.click());
+        const threadMenu = document.querySelector<HTMLElement>("[data-canvas-resource-mention-menu]")!;
+        await act(async () => threadMenu.querySelector<HTMLButtonElement>(".canvas-resource-mention-folder")!.click());
+        const threadAsset = threadMenu.querySelector<HTMLButtonElement>(".canvas-resource-mention-item")!;
+        await act(async () => threadAsset.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, cancelable: true })));
+        expect(attached).toEqual(["asset:sky", "asset:sky"]);
+        expect(prompts.at(-1)).toContain("@[attachment:asset:sky]");
+        expect(prompts.at(-1)).toContain("已有对话");
+        const controls = host.querySelector<HTMLElement>(".creation-chat-controls")!;
+        const more = () => host.querySelector<HTMLButtonElement>('[aria-label="查看更多工具"]');
+        expect(more()).toBeNull();
+        Object.defineProperties(controls, { clientWidth: { value: 220 }, scrollWidth: { value: 370 } });
+        await act(async () => controls.dispatchEvent(new dom.Event("scroll")));
+        expect(more()).not.toBeNull();
+        controls.scrollBy = (options) => {
+            controls.scrollLeft = Math.min(150, (typeof options === "object" && options.left) || 0);
+            controls.dispatchEvent(new dom.Event("scroll"));
+        };
+        await act(async () => more()!.click());
+        expect(controls.scrollLeft).toBe(150);
+        expect(more()).toBeNull();
+        await act(async () => useAssetStore.setState({ assets: previousAssets }));
         await act(async () => root.render(<CreationComposer {...props} referenceDropBusy />));
         await fire(host.querySelector(".creation-chat-composer")!, "drop", transfer);
         expect(drops).toHaveLength(2);

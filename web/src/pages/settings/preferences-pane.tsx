@@ -1,4 +1,4 @@
-import { Button, InputNumber, Select } from "antd";
+import { App, Button, InputNumber, Select } from "antd";
 import { lazy, Suspense, useState } from "react";
 import { Moon, Sun, Volume2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -14,10 +14,12 @@ import { useThemeStore, type ThemeName } from "@/stores/use-theme-store";
 import { useAppearancePreferencesStore, usePersonalAppearancePreferences, type PersonalAppearancePreferences } from "@/stores/use-appearance-preferences-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { registeredThemePacks } from "@/themes/registry";
+import { usePersonalAppearanceQuery, useSavePersonalAssistant } from "@/hooks/use-personal-appearance";
+import { AGENT_AVATAR_PRESETS } from "@/lib/canvas/agent-appearance";
 
 const PersonalAvatarDialog = lazy(() => import("./personal-avatar-dialog").then((module) => ({ default: module.PersonalAvatarDialog })));
 
-/** 偏好设置：外观与语言、通知、画布生成默认值。前两组只保存在本设备，生成默认值随账号保存。 */
+/** 主题、语言和通知保存在本设备，助手形象和生成默认值随账号保存。 */
 export function PreferencesPane() {
     const { t } = useTranslation();
     const config = useConfigStore((state) => state.config);
@@ -31,6 +33,10 @@ export function PreferencesPane() {
     const userId = useUserStore((state) => state.user?.id);
     const preferences = usePersonalAppearancePreferences();
     const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
+    const { message } = App.useApp();
+    const assistant = usePersonalAppearanceQuery(userId || "");
+    const save = useSavePersonalAssistant(userId || "");
+    const assistantDisabled = !userId || !assistant.isSuccess || save.isPending;
     const updateAppearance = (patch: Partial<PersonalAppearancePreferences>) => {
         if (userId) useAppearancePreferencesStore.getState().update(userId, patch);
     };
@@ -85,26 +91,43 @@ export function PreferencesPane() {
                                 <Select
                                     aria-label={t("personalAppearance.avatar")}
                                     className="min-w-[160px] flex-1"
-                                    disabled={!userId}
+                                    disabled={assistantDisabled}
+                                    loading={assistant.isFetching || save.isPending}
                                     value={preferences.avatar}
-                                    onChange={(avatar: PersonalAppearancePreferences["avatar"]) => updateAppearance({ avatar })}
+                                    onChange={(choice: PersonalAppearancePreferences["avatar"]) => {
+                                        save.mutate({ choice, customAvatar: preferences.customAvatar }, { onError: (error) => void message.error(error.message) });
+                                    }}
                                     options={[
                                         { value: "site", label: t("personalAppearance.site") },
                                         { value: "classic", label: t("personalAppearance.whale") },
                                         { value: "orb", label: t("personalAppearance.orb") },
+                                        ...AGENT_AVATAR_PRESETS.map((id) => ({
+                                            value: `preset:${id}`,
+                                            label: (
+                                                <span className="inline-flex items-center gap-2">
+                                                    <img src={`/doll/presets/${id}.webp`} className="size-5 object-contain" alt="" />
+                                                    {t(`personalAppearance.${id}`)}
+                                                </span>
+                                            ),
+                                        })),
                                         ...(preferences.customAvatar ? [{ value: "custom", label: t("personalAvatar.custom") }] : []),
                                     ]}
                                 />
-                                <Button disabled={!userId} onClick={() => setAvatarDialogOpen(true)}>
+                                <Button disabled={assistantDisabled} onClick={() => setAvatarDialogOpen(true)}>
                                     {t("personalAvatar.upload")}
                                 </Button>
+                                {assistant.isError ? (
+                                    <Button title={assistant.error.message} onClick={() => void assistant.refetch()}>
+                                        {t("personalAvatar.retry")}
+                                    </Button>
+                                ) : null}
                             </div>
                         }
                         controlClassName="w-full sm:w-[340px]"
                     />
                     {avatarDialogOpen && userId ? (
                         <Suspense fallback={null}>
-                            <PersonalAvatarDialog key={userId} userId={userId} onClose={() => setAvatarDialogOpen(false)} />
+                            <PersonalAvatarDialog key={userId} userId={userId} onApply={(customAvatar) => save.mutateAsync({ choice: customAvatar ? "custom" : "site", customAvatar })} onClose={() => setAvatarDialogOpen(false)} />
                         </Suspense>
                     ) : null}
                     <SettingsRow label={t("language.label")} description={t("language.description")} align="top" control={null} className="border-b-0 pb-3" />

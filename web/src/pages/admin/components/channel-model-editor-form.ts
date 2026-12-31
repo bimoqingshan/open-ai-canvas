@@ -56,7 +56,7 @@ export function initialChannelModelValues(item: ChannelModel | null, protocols: 
     const rawCapabilityConfig = item?.capabilityConfig || defaultModelCapabilityConfig(protocol, upstreamModel);
     let capabilityConfig =
         capability === "audio"
-            ? undefined
+            ? item?.capabilityConfig
             : (() => {
                   const normalized = normalizeModelCapabilityConfig(rawCapabilityConfig);
                   return normalized.image ? { ...normalized, image: normalizeLegacyImageResolutionConfig(protocol, normalized.image) } : normalized;
@@ -105,6 +105,11 @@ export function duplicateChannelModelValues(item: ChannelModel, protocols: Model
         providerModelKey: "",
         priceTiers: values.priceTiers.map((tier) => (normalizeUpstreamModelKey(tier.providerModelKey) === sourceUpstream ? { ...tier, providerModelKey: "" } : tier)),
     };
+}
+
+export function channelModelCapabilityPayload(values: ChannelModelFormValues, upstreamModel: string) {
+    if (values.capability === "audio") return values.capabilityConfig?.audio ? { version: 1, audio: values.capabilityConfig.audio } : undefined;
+    return normalizeModelCapabilityConfig(values.capabilityConfig || defaultModelCapabilityConfig(values.protocol, upstreamModel));
 }
 
 // Clear incompatible selectors, but never silently convert prices or billing units.

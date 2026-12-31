@@ -57,6 +57,7 @@ import {
     type CanvasResourceReference,
 } from "@/lib/canvas/canvas-resource-references";
 import { promptOptimizerPlugin, PROMPT_OPTIMIZER_PLUGIN_ID } from "@/lib/plugins/builtin/prompt-optimizer";
+import { buildOptimizerNegativePatch, buildOptimizerTargetSpec, resolveOptimizerNegativeField } from "@/lib/canvas/prompt-optimizer-context";
 import { createPluginHostContext } from "@/services/plugin-host";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useResolvedCanvasResourceReferences } from "./use-resolved-canvas-resource-references";
@@ -342,7 +343,7 @@ export function CanvasNodePromptPanel({
     const pendingReferenceIssue = !hasMissingRemakeImage && connectedReferences.length !== activeReferences.length ? "参考素材未生成或生成中，生成完成后可继续" : "";
     const isSubmitDisabled = Boolean(settingsError || videoIssue || teamGenerationIssue || pendingReferenceIssue || (!prompt.trim() && !hasDraftReferences) || isRunning || pickingCanvasReference);
     const canExpandPrompt = mode === "image" || mode === "video";
-    const canOptimizePrompt = Boolean(promptOptimizerProvider) && canExpandPrompt;
+    const canOptimizePrompt = Boolean(promptOptimizerProvider) && mode !== "text";
     const isPortraitTexture = mode === "image" && Boolean(node.metadata?.portraitTexture);
     const autoMentionedPrompt = useMemo(() => autoMentionCanvasResourceReferences(prompt, resolvedMentionReferences), [prompt, resolvedMentionReferences]);
     const canAutoMention = autoMentionedPrompt !== prompt;
@@ -1030,22 +1031,35 @@ export function CanvasNodePromptPanel({
         </div>
     );
 
-    if (!promptOptimizerOpen) return composer;
+    if (!promptOptimizerOpen || mode === "text") return composer;
+
+    const frameSlots = mode === "video" && videoMode === "frames" ? { startId: node.metadata?.videoStartFrameNodeId, endId: singleFrame ? undefined : node.metadata?.videoEndFrameNodeId } : undefined;
+    const optimizerReferences = frameSlots && singleFrame ? usedReferences.filter((item) => item.kind === "text" || item.nodeId === frameSlots.startId) : usedReferences;
+    const { field: negativeField, current: currentNegativePrompt } = resolveOptimizerNegativeField(mode, config);
+    const targetProtocol = priceChannel.modelCosts?.find((item) => item.model === modelOptionName(config.model))?.protocol || priceChannel.interfaceType;
 
     return (
         <Suspense fallback={composer}>
             <CanvasPromptOptimizerDrawer
                 open={promptOptimizerOpen}
                 prompt={prompt}
-                generationMode={mode === "image" || mode === "video" ? mode : "image"}
+                generationMode={mode}
                 targetModel={modelOptionName(config.model) || config.model}
-                targetProtocol={priceChannel.modelCosts?.find((item) => item.model === modelOptionName(config.model))?.protocol || priceChannel.interfaceType}
+                targetProtocol={targetProtocol}
+                targetSpec={buildOptimizerTargetSpec({ mode, config, videoMode, frameSlots, videoSupportsAudio: videoProfile?.generateAudio.supported, targetProtocol })}
+                frameSlots={frameSlots}
+                negativeField={negativeField}
+                currentNegativePrompt={currentNegativePrompt}
                 config={globalConfig}
                 optimizerModel={globalConfig.textModel}
-                references={activeReferences}
+                references={optimizerReferences}
                 provider={promptOptimizerProvider}
                 onClose={() => setPromptOptimizerOpen(false)}
-                onApply={(nextPrompt) => updatePrompt(nextPrompt)}
+                onApply={(nextPrompt, nextNegative) => {
+                    if (!updatePrompt(nextPrompt)) return false;
+                    if (negativeField && nextNegative !== undefined) onConfigChange(node.id, buildOptimizerNegativePatch(config, negativeField, nextNegative));
+                    return true;
+                }}
             >
                 {composer}
             </CanvasPromptOptimizerDrawer>

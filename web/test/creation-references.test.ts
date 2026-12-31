@@ -6,7 +6,10 @@ import {
     buildCreationMentionReferences,
     displayCreationPrompt,
     expandCreationPrompt,
-    reconcileCreationAttachmentLimit,
+    creationReferenceIssue,
+    creationHistoryReferences,
+    creationSkillIssue,
+    pinnedCreationSkills,
     reconcileCreationAttachmentLimits,
     removeCreationReferenceTokens,
     replaceCreationAttachmentReference,
@@ -28,26 +31,40 @@ function mediaAttachment(id: string, type: string): CreationAttachment {
 }
 
 describe("creation references", () => {
-    test("removes attachments and prompt tokens beyond the current model limit", () => {
+    test("技能挂载与 @ 引用去重，跨设备只恢复身份，超过 4 个或已取消安装时拦截", () => {
+        const installed = Array.from({ length: 5 }, (_, i) => ({ skillId: "s" + i, skillName: "技能" + i, isAdded: true, description: "说明" })) as Parameters<typeof buildCreationMentionReferences>[0];
+        const prompt = "@[skill:s0] @[skill:s1] 完成分镜";
+        const references = buildCreationMentionReferences(installed);
+        const selected = selectedCreationReferences(prompt, references, ["s0", "s2", "s3"]);
+        expect(selected.map((item) => item.id)).toEqual(["skill:s0", "skill:s1", "skill:s2", "skill:s3"]);
+        expect(creationSkillIssue(prompt, selected, ["s0", "s2", "s3"], installed, true)).toBe("");
+        expect(creationSkillIssue(prompt, selected, ["s0", "s2", "s3", "s4"], installed, true)).toContain("4");
+        expect(creationSkillIssue(prompt, selected, ["s0"], installed.slice(1), true)).toContain("不可用");
+        const snapshots = creationHistoryReferences(selected);
+        expect(snapshots[0]).not.toHaveProperty("skill");
+        expect(pinnedCreationSkills(snapshots)).toEqual(["s0", "s2", "s3"]);
+        expect(displayCreationPrompt(prompt, snapshots)).toEqual("@技能0 @技能1 完成分镜");
+        const restored = buildCreationMentionReferences(installed, [], snapshots);
+        expect(selectedCreationReferences(prompt, restored, []).map((item) => item.id)).toEqual(["skill:s0", "skill:s1"]);
+    });
+    test("切到较低上限的模型后保留全部素材及 @ 引用，切回后立即可用", () => {
         const attachments = [imageAttachment("first"), imageAttachment("second"), imageAttachment("third")];
         const references = buildCreationMentionReferences([], attachments);
-        const result = reconcileCreationAttachmentLimit(attachments, references, 1);
         const prompt = references.map(canvasResourceMentionToken).join(" ");
-        const nextPrompt = removeCreationReferenceTokens(prompt, result.removedReferences);
-
-        expect(result.attachments).toEqual([attachments[0]]);
-        expect(result.removedReferences.map((reference) => reference.attachmentId)).toEqual(["second", "third"]);
-        expect(nextPrompt).toContain(canvasResourceMentionToken(references[0]));
-        expect(nextPrompt).not.toContain(canvasResourceMentionToken(references[1]));
-        expect(nextPrompt).not.toContain(canvasResourceMentionToken(references[2]));
+        expect(creationReferenceIssue(attachments, "image", 1)).toContain("3/1");
+        expect(creationReferenceIssue(attachments, "image", 3)).toBe("");
+        expect(selectedCreationReferences(prompt, buildCreationMentionReferences([], attachments)).map((ref) => ref.attachmentId)).toEqual(["first", "second", "third"]);
     });
 
-    test("returns the original attachment list when it is already within the limit", () => {
-        const attachments = [imageAttachment("first")];
-        const result = reconcileCreationAttachmentLimit(attachments, buildCreationMentionReferences([], attachments), 1);
-
-        expect(result.attachments).toBe(attachments);
-        expect(result.removedReferences).toEqual([]);
+    test("超限提示区分类型，团队视频不能绕过音频约束", () => {
+        const items = [mediaAttachment("video", "video/mp4"), mediaAttachment("audio", "audio/mpeg")];
+        const limits = { maxImages: 2, maxVideos: 1, maxAudios: 1 };
+        expect(creationReferenceIssue(items, "image", 5)).toContain("1/0");
+        expect(creationReferenceIssue(items, "video", 4, limits)).toBe("");
+        expect(creationReferenceIssue(items, "video", 4, limits, true)).toContain("1/0");
+        expect(creationReferenceIssue(items, "text", 1)).toContain("2/1");
+        expect(creationReferenceIssue(items.slice(1), "audio", 1)).toBe("");
+        expect(creationReferenceIssue([], "image", 0)).toBe("");
     });
 
     test("视频参考内容分别遵守图片、视频和音频上限", () => {

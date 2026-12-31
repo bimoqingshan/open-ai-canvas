@@ -18,6 +18,12 @@ export interface ImageSplitParams {
     rows: number;
     columns: number;
 }
+export type DetectedImageGrid = PixelSize & { columns: number; cells: ImageCropRect[] };
+
+export function detectedImageTiles(size: PixelSize, grid: DetectedImageGrid) {
+    if (size.width !== grid.width || size.height !== grid.height) throw new Error("检测尺寸与当前原图不一致，请手动选择行列");
+    return grid.cells.map((cell, index) => ({ ...cell, row: Math.floor(index / grid.columns), column: index % grid.columns }));
+}
 export interface ImageSplitPiece {
     row: number;
     column: number;

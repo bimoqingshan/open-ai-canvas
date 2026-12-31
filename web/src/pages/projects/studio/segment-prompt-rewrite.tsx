@@ -15,7 +15,6 @@ export function SegmentPromptRewrite({
     disabled,
     onApply,
     inlineReferences,
-    onRegenerate,
 }: {
     projectId: string;
     episodeId: string;
@@ -25,7 +24,6 @@ export function SegmentPromptRewrite({
     disabled: boolean;
     onApply: (prompt: string) => Promise<unknown>;
     inlineReferences?: CanvasResourceReference[];
-    onRegenerate?: () => void;
 }) {
     const [instruction, setInstruction] = useState("");
     const [candidate, setCandidate] = useState("");
@@ -42,7 +40,7 @@ export function SegmentPromptRewrite({
     const stale = Boolean(source && source !== currentSource);
     useEffect(() => () => abortRef.current?.abort(), []);
 
-    const rewrite = async (quick = false, rerun = false) => {
+    const rewrite = async (quick = false) => {
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
@@ -57,7 +55,7 @@ export function SegmentPromptRewrite({
                 episodeId,
                 segment,
                 prompt: !stale && candidate ? candidate : prompt,
-                instruction: quick ? (rerun ? "将受拦截内容改写成适合公开呈现的非暴力或含蓄表达，保留镜号、台词与随图引用。" : "精简并润色镜头表达，保持时长、台词、分镜和所有随图引用。") : instruction,
+                instruction: quick ? "精简并润色镜头表达，保持时长、台词、分镜和所有随图引用。" : instruction,
                 model,
                 signal: controller.signal,
                 onTextDelta: setStreamed,
@@ -72,7 +70,6 @@ export function SegmentPromptRewrite({
                 setCandidate("");
                 setSource("");
                 setShowCandidate(false);
-                if (rerun) onRegenerate?.();
             }
         } catch (reason) {
             if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "AI 修改失败");
@@ -100,11 +97,6 @@ export function SegmentPromptRewrite({
                     <PenLine size={12} />
                     {busy ? "润色中…" : "润色"}
                 </button>
-                {onRegenerate && segment.videoStatus === "failed" && !segment.videoReprocessable && (
-                    <button type="button" className="drama-sheet-link" disabled={disabled || busy || applying || !prompt.trim()} onMouseDown={(e) => e.preventDefault()} onClick={() => void rewrite(true, true)}>
-                        降敏改写并重跑
-                    </button>
-                )}
                 {showCandidate && (busy || candidate) && (
                     <div className="drama-sheet-stream" role="status">
                         {stale && <small>原稿已更新，请重新润色。</small>}

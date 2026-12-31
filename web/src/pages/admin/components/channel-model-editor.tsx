@@ -9,7 +9,7 @@ import { ModelIcon } from "@/components/model-picker";
 import { ModelProtocolBrowser } from "@/components/model-protocol-browser";
 import { MediaTransportFields } from "./media-transport-fields";
 import { ModelCapabilityEditor } from "@/components/model-capability-editor";
-import { defaultModelCapabilityConfig, normalizeModelCapabilityConfig, type ModelCapabilityConfig } from "@/lib/model-capabilities";
+import type { ModelCapabilityConfig } from "@/lib/model-capabilities";
 import { definitionForRelease, type ModelProtocolDefinition } from "@/lib/model-protocols";
 import { createAdminChannelModel, getAdminChannelProtocolSuggestion, testAdminChannelModel, updateAdminChannelModel, type ChannelModel, type ChannelProtocolSuggestion } from "@/services/api/wallet";
 import type { ModelChannel } from "@/stores/use-config-store";
@@ -30,6 +30,7 @@ import {
     replaceChannelModelFormValues,
     updateChannelModelUpstreamCapabilities,
     PriceTierIssue,
+    channelModelCapabilityPayload,
     validateChannelModelPrices,
     validateChannelModelProtocol,
     type ChannelModelFormValues as FormValues,
@@ -213,8 +214,7 @@ export function ChannelModelEditor({
         const values = await validateEditor();
         if (!values || useUserStore.getState().user?.id !== openedBy) return;
         const upstreamModel = values.providerModelKey?.trim() || values.modelKey.trim();
-        const capabilityConfig =
-            values.capability === "text" || values.capability === "image" || values.capability === "video" ? normalizeModelCapabilityConfig(values.capabilityConfig || defaultModelCapabilityConfig(values.protocol, upstreamModel)) : undefined;
+        const capabilityConfig = channelModelCapabilityPayload(values, upstreamModel);
         busyRef.current = true;
         setSaving(true);
         try {
@@ -259,8 +259,7 @@ export function ChannelModelEditor({
         const values = await validateEditor(["modelKey", "providerModelKey", "capability", "protocol", "protocolRelease", "capabilityConfig"]);
         if (!values || useUserStore.getState().user?.id !== openedBy) return;
         const upstreamModel = values.providerModelKey?.trim() || values.modelKey.trim();
-        const capabilityConfig =
-            values.capability === "text" || values.capability === "image" || values.capability === "video" ? normalizeModelCapabilityConfig(values.capabilityConfig || defaultModelCapabilityConfig(values.protocol, upstreamModel)) : undefined;
+        const capabilityConfig = channelModelCapabilityPayload(values, upstreamModel);
         busyRef.current = true;
         setTesting(true);
         try {
@@ -530,8 +529,7 @@ export function ChannelModelEditor({
                                         }
                                         parameters={
                                             modelCapability &&
-                                            modelCapability !== "audio" &&
-                                            (modelCapability === "video" || modelCapability === "image" ? (
+                                            (modelCapability !== "text" ? (
                                                 <ModelCapabilityEditor {...capabilityEditorProps} capability={modelCapability} disabled={busy} section="protocol" />
                                             ) : (
                                                 <section className="admin-model-editor-section admin-model-editor-section-stacked admin-model-editor-parameters">
@@ -543,7 +541,6 @@ export function ChannelModelEditor({
                                             ))
                                         }
                                     />
-                                    {modelCapability === "audio" && <Alert type="info" title="音频模型无需额外配置引用与参数" description="调用协议和积分定价仍需在对应分组中配置。" />}
                                 </div>
                             ),
                         },

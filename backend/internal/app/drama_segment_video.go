@@ -25,6 +25,7 @@ const dramaTailReferenceHeader = "以上一段尾帧作为本段的开场参考�
 const dramaTailReferenceLabel = "参考图0"
 
 type dramaRevisionPayload struct {
+	SafeRewriteTaskID  string `json:"safeRewriteTaskId,omitempty"`
 	ReplayOnly         bool   `json:"replayOnly,omitempty"`
 	AcceptVideo        bool   `json:"acceptVideo,omitempty"`
 	KeyframePending    bool   `json:"keyframePending,omitempty"`

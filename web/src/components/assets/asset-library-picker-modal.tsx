@@ -2,7 +2,7 @@ import { App, Button, Dropdown, Popconfirm } from "antd";
 import { useTranslation } from "react-i18next";
 import { Kbd } from "@/components/ui/base/kbd";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { Check, ChevronDown, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LibraryBig, LoaderCircle, Music2, Puzzle, RotateCcw, Search, Trash2, Upload, UserRound, Video, X } from "lucide-react";
+import { Check, ChevronDown, Download, FileText, FolderOpen, HardDrive, Image as ImageIcon, Info, LibraryBig, LoaderCircle, Music2, Puzzle, RotateCcw, Search, Trash2, Upload, UserRound, Video, X } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useUserStore } from "@/stores/use-user-store";
@@ -15,6 +15,8 @@ import { CachedResourceImage } from "@/components/cached-resource-image";
 import { PaginationBar } from "@/components/layout/workspace-page";
 import { cn } from "@/lib/utils";
 import { assetCategoryLabel } from "@/lib/asset-category";
+import { useAssetBatchDownload } from "@/hooks/use-asset-batch-download";
+import { resolveAssetMediaDownload } from "@/lib/asset-media-download";
 import { translate } from "@/i18n";
 import type { ExternalAssetPickerReference } from "@/lib/plugins/plugin-types";
 import { flushAssetStorePersistence, useAssetStore, type Asset } from "@/stores/use-asset-store";
@@ -240,6 +242,7 @@ export function AssetLibraryPickerModal({
     const [mediaKind, setMediaKind] = useState<AssetPickerMediaKind | "all">("all");
     const [folderId, setFolderId] = useState(initialFolderId);
     const [source, setSource] = useState<"local" | "plugin" | "official">("local");
+    const { downloading, download } = useAssetBatchDownload(open ? source : "closed", projectId);
     const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -645,6 +648,17 @@ export function AssetLibraryPickerModal({
     const itemById = new Map<string, AssetLibraryPickerItem>();
     for (const item of [...pickedRemoteRef.current.values(), ...remoteItems, ...allItems]) itemById.set(item.id, item);
     const trayItems = selectedIds.map((id) => itemById.get(id)).filter((item): item is AssetLibraryPickerItem => Boolean(item));
+    const originals = trayItems.map((item) =>
+        resolveAssetMediaDownload({
+            title: item.title,
+            mediaType: item.mediaKind,
+            storageKey: item.imageStorageKey,
+            url: item.imageUrl,
+            asset: item.asset,
+            external: item.external,
+        }),
+    );
+    const downloadableCount = originals.filter(Boolean).length;
     const totalCount = effectivePagination ? effectivePagination.total : visibleItems.length;
     const localSourceCount = remoteEnabled && !remoteQuery.isError ? (remoteQuery.isPlaceholderData || !remoteQuery.data ? "…" : remoteQuery.data.total) : filterPickerItems(localItems, category, folderId, keyword, remoteKind || mediaKind).length;
     const officialSourceCount = officialQuery.isPlaceholderData || !officialQuery.data ? "…" : officialQuery.data.total;
@@ -988,8 +1002,20 @@ export function AssetLibraryPickerModal({
                         ) : (
                             <>
                                 {onFolderAction && folderId !== "all" && (folderActionSource !== "local" || source === "local") ? (
-                                    <Button type="text" icon={<FolderOpen />} disabled={working} onClick={() => void runFolderAction()}>
+                                    <Button type="text" icon={<FolderOpen />} disabled={working || downloading} onClick={() => void runFolderAction()}>
                                         {folderActionLabel}
+                                    </Button>
+                                ) : null}
+                                {trayItems.length ? (
+                                    <Button
+                                        type="text"
+                                        icon={<Download className="size-3.5" />}
+                                        disabled={working || downloading || !downloadableCount}
+                                        loading={downloading}
+                                        title={downloadableCount ? `下载所选素材中的 ${downloadableCount} 个原片` : "所选素材没有可下载的媒体文件"}
+                                        onClick={() => void download(() => originals)}
+                                    >
+                                        下载原片{downloadableCount > 1 ? `（${downloadableCount}）` : ""}
                                     </Button>
                                 ) : null}
                                 <Button type="text" onClick={onClose} disabled={working}>

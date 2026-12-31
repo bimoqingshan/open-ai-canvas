@@ -685,6 +685,8 @@ export function applyBatchPrimaryImage(root: CanvasNodeData, primary: CanvasNode
             content: primary.metadata?.content,
             storageKey: primary.metadata?.storageKey,
             assetId: primary.metadata?.assetId,
+            imageGrid: primary.metadata?.imageGrid,
+            sourceGrid: primary.metadata?.sourceGrid,
             status: primary.metadata?.status,
             naturalWidth: primary.metadata?.naturalWidth,
             naturalHeight: primary.metadata?.naturalHeight,

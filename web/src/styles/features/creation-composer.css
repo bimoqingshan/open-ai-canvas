@@ -2353,6 +2353,72 @@ html:not(.dark) .creation-duration-menu strong {
     z-index: auto;
 }
 
+.creation-home .creation-frame-pair,
+.creation-home .creation-frame-slot,
+.creation-home .creation-frame-pair > button,
+.creation-home .creation-frame-slot > button {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.creation-home .creation-frame-pair {
+    padding-block: var(--space-2);
+    overflow-x: auto;
+}
+
+.creation-home .creation-frame-slot {
+    flex: none;
+    min-height: 48px;
+    padding: var(--space-1);
+    border: var(--stroke-1) dashed var(--creation-border);
+    border-radius: var(--r-md);
+}
+
+.creation-home .creation-frame-slot + .creation-frame-slot {
+    order: 1;
+}
+
+.creation-home .creation-frame-pair > button,
+.creation-home .creation-frame-slot > button {
+    padding-inline: var(--space-2);
+    height: var(--button-height-sm);
+    color: var(--creation-muted);
+    border-radius: var(--r-sm);
+    font-size: var(--fs-ui);
+    white-space: nowrap;
+}
+
+.creation-home .creation-frame-pair button:disabled {
+    opacity: 0.4;
+}
+
+.creation-home .creation-frame-pair button:focus-visible {
+    outline: var(--stroke-2) solid var(--control-focus-ring);
+    outline-offset: -2px;
+}
+
+.creation-home .creation-frame-pair > button:hover,
+.creation-home .creation-frame-slot > button:hover {
+    background: var(--creation-surface-muted);
+    color: var(--creation-text);
+}
+
+.creation-home .creation-frame-pair > button svg,
+.creation-home .creation-frame-slot > button svg {
+    width: var(--space-4);
+    height: var(--space-4);
+}
+
+.creation-home .creation-frame-slot .creation-reference-card-content {
+    width: 48px;
+    height: 48px;
+}
+
+.creation-home .creation-frame-slot .creation-reference-card-remove {
+    opacity: 1;
+}
+
 .creation-home .creation-reference-card-content {
     position: relative;
     width: 100%;
@@ -4653,6 +4719,13 @@ html:not(.dark) .creation-home .creation-user-avatar {
 
 .app-user-workspace .creation-chat-controls > * {
     flex-shrink: 0;
+}
+
+.creation-chat-dock .creation-controls-next {
+    flex: none;
+    width: var(--button-height-sm);
+    padding-inline: 0;
+    justify-content: center;
 }
 
 .app-user-workspace .creation-chat-controls > :has(> .creation-model-picker) {

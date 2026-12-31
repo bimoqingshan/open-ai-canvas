@@ -17,11 +17,11 @@ import { getActiveUserScope, GUEST_SCOPE } from "@/lib/user-scope";
 import { modelOptionName, useConfigStore, useEffectiveConfig, selectableModelsByCapability } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
-import { captureSkillLibraryAccess, isSkillLibraryAccessCurrent, useSkillLibraryAccess } from "@/lib/skill-access";
-import type { Skill } from "@/services/api/skills";
-import { creationAudioAsset, creationImageAsset, creationVideoAsset, creationUploadAccept, creationAttachmentKind, type CreationAttachment, type CreationMode } from "@/pages/create/creation-assets";
-import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments } from "@/pages/create/creation-library";
-import { buildCreationMentionReferences, reconcileCreationAttachmentLimit, reconcileCreationAttachmentLimits, selectedCreationReferences } from "@/pages/create/creation-references";
+import { useCreationSkills } from "@/pages/create/use-creation-skills";
+import { creationVideoIssue, creationVideoRequirements, useCreationFrames, type FrameSelection, type FrameSlot } from "@/pages/create/creation-video-frames";
+import { creationAudioAsset, creationImageAsset, creationVideoAsset, creationAttachmentKind, type CreationAttachment, type CreationMode } from "@/pages/create/creation-assets";
+import { creationLibraryDisabledReason, creationLibrarySelectionToAttachments, creationPickerMediaKinds, creationPickerMode, type CreationPickerMode } from "@/pages/create/creation-library";
+import { buildCreationMentionReferences, creationReferenceIssue, creationSkillIssue, selectedCreationReferences, replaceCreationAttachmentReference, removeCreationReferenceTokens } from "@/pages/create/creation-references";
 import { creationVideoConfig } from "@/pages/create/creation-generation-config";
 import type { HomeCreationDraft } from "@/pages/create/creation-home-launch";
 import { useCreationDraftSession } from "@/pages/create/use-creation-draft-session";
@@ -37,7 +37,7 @@ const TEXT_STREAMING_PREF_KEY = "creation.composer.text-streaming";
 const TEXT_THINKING_PREF_KEY = "creation.composer.text-thinking";
 const homeAssetCategoryLabels = { ...creationAssetCategoryLabels };
 
-const homeDrafts = new WeakMap<AbortSignal, { prompt: string; items: AssetLibraryPickerItem[] }>();
+const homeDrafts = new WeakMap<AbortSignal, { prompt: string; items: AssetLibraryPickerItem[]; frames: FrameSelection; skillIDs: string[] }>();
 
 function readPreference(key: string, fallback: boolean) {
     try {
@@ -68,17 +68,17 @@ function readThinkingPreference(): ThinkingRequest {
     return "off";
 }
 
-function pickerItemsForAssets(assets: Asset[], mode: CreationMode, videoLimits?: ReturnType<typeof modelGroupReferenceLimits>, kindLabels?: { image: string; video: string; audio: string }) {
+function pickerItemsForAssets(assets: Asset[], mode: CreationPickerMode, kindLabels: { image: string; video: string; audio: string }) {
     return assets
         .filter((asset): asset is Extract<Asset, { kind: "image" | "video" | "audio" }> => asset.kind === "image" || asset.kind === "video" || asset.kind === "audio")
         .map((asset) => ({
             id: asset.id,
             title: asset.title,
             category: asset.category || "other",
-            kindLabel: asset.kind === "video" ? kindLabels?.video || "Video" : asset.kind === "audio" ? kindLabels?.audio || "Audio" : kindLabels?.image || "Image",
+            kindLabel: kindLabels[asset.kind],
             asset,
             searchText: (asset.tags || []).join(" "),
-            disabledReason: creationLibraryDisabledReason(mode, asset.kind, videoLimits || undefined),
+            disabledReason: creationLibraryDisabledReason(mode, asset.kind),
         }));
 }
 
@@ -106,10 +106,10 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const preferencesHydrated = useCreationPreferencesStore((state) => state.hydrated);
     const promptOptimizerInstallation = usePluginStore((state) => state.installations.find((item) => item.manifest.id === PROMPT_OPTIMIZER_PLUGIN_ID));
     const promptOptimizerEnabled = usePluginStore((state) => state.pluginStates[PROMPT_OPTIMIZER_PLUGIN_ID]?.effectiveEnabled ?? Boolean(state.installations.find((item) => item.manifest.id === PROMPT_OPTIMIZER_PLUGIN_ID)?.enabled));
-    const canUseSkills = useSkillLibraryAccess();
+    const savedDraft = session ? homeDrafts.get(session.signal) : undefined;
+    const skills = useCreationSkills(savedDraft?.skillIDs);
+    const { enabled: canUseSkills, installed: addedSkills, selectedIDs: skillIDs } = skills;
     const modeWasChanged = useRef(false);
-    const addedSkillsRequestedRef = useRef(false);
-    const [addedSkills, setAddedSkills] = useState<Skill[]>([]);
     const [mode, setMode] = useState<CreationMode>(preferences.mode || "text");
     const [ratio, setRatio] = useState("16:9");
     const [seconds, setSeconds] = useState("6");
@@ -131,22 +131,6 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const referenceDropLockRef = useRef(false);
     const referenceReplacementLockRef = useRef(false);
     const mountedRef = useRef(true);
-
-    useLayoutEffect(() => {
-        const previous = owner.current;
-        owner.current = session;
-        // 游客在登录弹窗里完成登录时保留正在输入的内容。
-        if (previous && previous.userId !== GUEST_SCOPE && previous.signal !== session?.signal) {
-            onPromptChange("");
-            setSelectedItems([]);
-            setSelectedIds([]);
-            setLibraryOpen(false);
-            return;
-        }
-        if (!session || session.signal.aborted) return;
-        if (prompt || selectedItems.length) homeDrafts.set(session.signal, { prompt, items: selectedItems });
-        else homeDrafts.delete(session.signal);
-    }, [session, prompt, selectedItems]);
 
     useEffect(() => {
         selectedItemsRef.current = selectedItems;
@@ -176,21 +160,43 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
             }),
         [selectedItems],
     );
+    const frames = useCreationFrames(mode, attachments, savedDraft?.frames);
+    const { selection: frameSelection, setSelection: setFrameSelection, setPicker: setFramePicker } = frames;
+    useLayoutEffect(() => {
+        const previous = owner.current;
+        owner.current = session;
+        // 游客在登录弹窗里完成登录时保留正在输入的内容。
+        if (previous && previous.userId !== GUEST_SCOPE && previous.signal !== session?.signal) {
+            onPromptChange("");
+            setSelectedItems([]);
+            setSelectedIds([]);
+            setFrameSelection({ mode: "auto" });
+            setFramePicker(undefined);
+            setLibraryOpen(false);
+            return;
+        }
+        if (!session || session.signal.aborted) return;
+        if (prompt || selectedItems.length || skillIDs.length || frameSelection.mode !== "auto") homeDrafts.set(session.signal, { prompt, items: selectedItems, frames: frameSelection, skillIDs });
+        else homeDrafts.delete(session.signal);
+    }, [session, prompt, selectedItems, skillIDs, frameSelection, setFrameSelection, setFramePicker]);
     const hasPrompt = Boolean(prompt.trim());
     const modelRequirements = useMemo<ModelRequirements>(() => {
+        if (mode === "video")
+            return {
+                ...creationVideoRequirements(frameSelection.mode, attachments, hasPrompt),
+                videoSeconds: seconds,
+                options: { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality },
+            };
         const imageCount = attachments.filter((item) => creationAttachmentKind(item) === "image").length;
         return {
             capability: mode,
             input: {
                 textCount: hasPrompt ? 1 : 0,
                 imageCount,
-                referenceImageCount: mode === "video" ? imageCount : undefined,
                 videoCount: attachments.filter((item) => creationAttachmentKind(item) === "video").length,
                 audioCount: attachments.filter((item) => creationAttachmentKind(item) === "audio").length,
                 characterCount: 0,
             },
-            videoReferenceFallback: mode === "video" ? true : undefined,
-            videoSeconds: mode === "video" ? seconds : undefined,
             imageSize: mode === "image" ? ratio : undefined,
             options:
                 mode === "image"
@@ -201,11 +207,9 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
                           count: Number(count),
                           transparentBackground: config.transparentBackground === "true",
                       })
-                    : mode === "video"
-                      ? { size: ratio, videoSeconds: Number(seconds), vquality: videoQuality }
-                      : {},
+                    : {},
         };
-    }, [attachments, config, count, hasPrompt, imageParameters, imageResolution, mode, preferredModel, quality, ratio, seconds, videoQuality]);
+    }, [attachments, config, count, hasPrompt, imageParameters, imageResolution, mode, preferredModel, quality, ratio, seconds, videoQuality, frameSelection.mode]);
     const selectedModel = resolveCompatibleModel(config, preferredModel, modelRequirements) || preferredModel;
     const textThinkingConfig = mode === "text" ? modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG : undefined;
     const textThinkingLevels = useMemo(() => thinkingLevelsFor(textThinkingConfig), [textThinkingConfig]);
@@ -213,7 +217,8 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const imageProfile = useMemo(() => modelCapabilityConfigFor(config, selectedModel).image!, [config, selectedModel]);
     const videoProfile = useMemo(() => modelCapabilityConfigFor(config, selectedModel).video!, [config, selectedModel]);
     const videoReferenceLimits = useMemo(() => (mode === "video" ? modelGroupReferenceLimits(config, preferredModel || selectedModel, "video") || { maxImages: 0, maxVideos: 0, maxAudios: 0 } : undefined), [config, mode, preferredModel, selectedModel]);
-    const pickerVideoLimits = useMemo(() => (mode === "video" ? modelGroupReferenceLimits(config, selectedModel, "video", modelRequirements) : undefined), [config, mode, modelRequirements, selectedModel]);
+    const pickerMode = creationPickerMode(mode, frames.active);
+    const uploadKinds = creationPickerMediaKinds(pickerMode);
     const maxReferences = mode === "video" ? (videoReferenceLimits?.maxImages || 0) + (videoReferenceLimits?.maxVideos || 0) + (videoReferenceLimits?.maxAudios || 0) : mode === "image" ? imageProfile.references.maxImages : 6;
     const generationConfig = useMemo(
         () =>
@@ -230,13 +235,13 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         const { width, height } = images[0];
         return typeof width === "number" && typeof height === "number" && width > 0 && height > 0 ? { width, height } : undefined;
     }, [attachments]);
-    const references = useMemo(() => buildCreationMentionReferences(canUseSkills ? addedSkills : [], attachments, []), [addedSkills, attachments, canUseSkills]);
+    const references = useMemo(() => buildCreationMentionReferences(canUseSkills ? addedSkills : [], frames.ordered, []), [addedSkills, frames.ordered, canUseSkills]);
     const promptOptimizerProvider = useMemo<PromptOptimizerProvider | null>(() => {
         if (!promptOptimizerEnabled || !promptOptimizerInstallation || !promptOptimizerPlugin.createPromptOptimizer) return null;
         return promptOptimizerPlugin.createPromptOptimizer(createPluginHostContext(promptOptimizerPlugin, promptOptimizerInstallation, config));
     }, [config, promptOptimizerEnabled, promptOptimizerInstallation]);
     const kindLabels = useMemo(() => ({ image: t("create.composer.image"), video: t("create.composer.video"), audio: t("create.composer.audio") }), [t]);
-    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => (shouldComputeLibraryItems ? pickerItemsForAssets(assets, mode, pickerVideoLimits, kindLabels) : []), [assets, kindLabels, mode, pickerVideoLimits, shouldComputeLibraryItems]);
+    const libraryItems = useMemo<AssetLibraryPickerItem[]>(() => (shouldComputeLibraryItems ? pickerItemsForAssets(assets, pickerMode, kindLabels) : []), [assets, kindLabels, pickerMode, shouldComputeLibraryItems]);
     const selectableLibraryItems = useMemo(() => {
         if (!selectedIds.length) return [];
         const itemsById = new Map([...libraryItems, ...selectedItems].map((item) => [item.id, item]));
@@ -285,27 +290,9 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         }
     }, [textStreaming, textThinkingRequest]);
 
-    useEffect(() => {
-        setAddedSkills([]);
-        addedSkillsRequestedRef.current = false;
-    }, [canUseSkills]);
-
     const loadAddedSkills = () => {
-        void ensureI18nAreas(["canvasB"]).catch(() => undefined);
-        const access = captureSkillLibraryAccess();
-        if (!access || addedSkillsRequestedRef.current) return;
-        addedSkillsRequestedRef.current = true;
-        void import("@/services/api/skills")
-            .then(({ listAddedSkills }) => listAddedSkills())
-            .then(({ skills }) => {
-                if (isSkillLibraryAccessCurrent(access)) setAddedSkills(skills);
-            })
-            .catch(() => {
-                if (isSkillLibraryAccessCurrent(access)) {
-                    addedSkillsRequestedRef.current = false;
-                    setAddedSkills([]);
-                }
-            });
+        void ensureI18nAreas(["canvasB", "library"]).catch(() => undefined);
+        skills.load();
     };
 
     const selectMode = (next: CreationMode) => {
@@ -320,11 +307,9 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const modePicker = <CreationModeDropdown mode={mode} onModeChange={selectMode} />;
 
     const uploadLibraryAssets = async (files: File[]) => {
-        const accepted = files.filter((file) => file.type.startsWith("image/") || ((mode === "video" || mode === "text") && (file.type.startsWith("video/") || file.type.startsWith("audio/"))));
-        if (!accepted.length) {
-            message.warning(t("create.composer.unsupportedFiles"));
-            return [];
-        }
+        const accepted = files.filter((file) => uploadKinds.some((kind) => file.type.startsWith(`${kind}/`)));
+        if (accepted.length !== files.length) message.warning(t("create.composer.unsupportedFiles"));
+        if (!accepted.length) return [];
         const scope = getActiveUserScope();
         const isCurrent = () => mountedRef.current && getActiveUserScope() === scope;
         const runtime = await import("@/pages/create/creation-runtime");
@@ -348,8 +333,28 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         return ids;
     };
 
+    const applyFrame = (slot: FrameSlot, item: AssetLibraryPickerItem) => {
+        const [replacement] = creationLibrarySelectionToAttachments([item.id], [item], "image");
+        const target = frames[slot];
+        frames.assign(slot, replacement);
+        if (target) onPromptChange(replaceCreationAttachmentReference(prompt, frames.ordered, target.id, replacement).prompt);
+        const next = [slot === "first" ? replacement : frames.first, slot === "last" ? replacement : frames.last];
+        const byId = new Map([...selectedItems, item].map((entry) => [attachmentIdForItem(entry), entry]));
+        const items = next.flatMap((attachment) => (attachment ? [byId.get(attachment.id)!] : []));
+        setSelectedItems(items);
+        setSelectedIds(items.map((entry) => entry.id));
+    };
+
     const handleLibrarySelect = (ids: string[], pickedItems: AssetLibraryPickerItem[] = libraryItems) => {
         const itemsById = new Map([...libraryItems, ...pickedItems, ...selectedItems].map((item) => [item.id, item]));
+        if (frames.picker && ids.length) {
+            const item = itemsById.get(ids[0]);
+            if (!item) throw new Error(t("create.library.selectionMissing"));
+            applyFrame(frames.picker, item);
+            frames.setPicker(undefined);
+            setLibraryOpen(false);
+            return;
+        }
         setSelectedIds(ids);
         setSelectedItems(
             ids.flatMap((id) => {
@@ -363,6 +368,12 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const removeReferenceAttachment = (attachmentId: string) => {
         const item = selectedItems.find((entry) => attachmentIdForItem(entry) === attachmentId);
         if (!item) return;
+        onPromptChange((text) =>
+            removeCreationReferenceTokens(
+                text,
+                references.filter((ref) => ref.attachmentId === attachmentId),
+            ),
+        );
         setSelectedIds((current) => current.filter((id) => id !== item.id));
         setSelectedItems((current) => current.filter((entry) => entry.id !== item.id));
     };
@@ -384,6 +395,7 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         const target = selectedItems.find((item) => attachmentIdForItem(item) === targetAttachmentId);
         const replacementItem = selectedItems.find((item) => attachmentIdForItem(item) === replacement.id);
         if (!target || !replacementItem || target.id === replacementItem.id) return;
+        onPromptChange((text) => replaceCreationAttachmentReference(text, attachments, targetAttachmentId, replacement).prompt);
         const next = selectedItems.filter((item) => item.id !== target.id && item.id !== replacementItem.id);
         const index = selectedItems.findIndex((item) => item.id === target.id);
         next.splice(Math.min(index, next.length), 0, replacementItem);
@@ -391,9 +403,20 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         setSelectedIds(next.map((item) => item.id));
     };
 
-    const handleReferenceDrop = async (drop: CreationReferenceDrop) => {
+    const selectedReferences = selectedCreationReferences(prompt, references, skillIDs);
+    const attachmentIssue = creationReferenceIssue(attachments, mode, maxReferences, videoReferenceLimits);
+    const referenceIssue = attachmentIssue || creationVideoIssue(config, selectedModel, modelRequirements, frames) || creationSkillIssue(prompt, selectedReferences, skillIDs, addedSkills, skills.ready);
+    const handleReferenceDrop = async (drop: CreationReferenceDrop, slot?: FrameSlot) => {
         if (drop.kind !== "files" || !drop.files.length || referenceDropLockRef.current) return;
-        if (maxReferences <= 0) {
+        if (pickerMode !== "media" && attachmentIssue) {
+            message.warning(attachmentIssue);
+            return;
+        }
+        if (frames.active && (drop.files.some((file) => !file.type.startsWith("image/")) || (!slot && attachments.length + drop.files.length > 2))) {
+            message.warning(t("create.composer.framesOnly"));
+            return;
+        }
+        if (pickerMode !== "media" && !slot && attachments.length + drop.files.length > maxReferences) {
             message.warning(t("create.page.referenceLimitExceeded"));
             return;
         }
@@ -403,7 +426,7 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
             const uploadedIds = await uploadLibraryAssets(drop.files);
             if (!mountedRef.current || !uploadedIds.length) return;
             const uploadedById = new Map(
-                pickerItemsForAssets(useAssetStore.getState().assets, mode, pickerVideoLimits, kindLabels)
+                pickerItemsForAssets(useAssetStore.getState().assets, pickerMode, kindLabels)
                     .filter((item) => uploadedIds.includes(item.id))
                     .map((item) => [item.id, item]),
             );
@@ -412,30 +435,10 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
                 return item ? [item] : [];
             });
             if (!orderedUploaded.length) return;
+            if (slot) return applyFrame(slot, orderedUploaded[0]);
             const currentItems = selectedItemsRef.current;
             const existingIds = new Set(currentItems.map((item) => item.id));
-            const merged = [...currentItems, ...orderedUploaded.filter((item) => !existingIds.has(item.id))];
-            const limited = merged.slice(0, maxReferences);
-            if (merged.length > maxReferences) {
-                message.warning(t("create.page.referenceLimitExceeded"));
-            }
-            const nextAttachments = limited.flatMap((item) => {
-                try {
-                    return creationLibrarySelectionToAttachments([item.id], [{ ...item, disabledReason: undefined }], "text");
-                } catch {
-                    return [];
-                }
-            });
-            const reconciled = reconcileCreationAttachmentLimits(nextAttachments, references, {
-                maxImages: mode === "video" ? videoReferenceLimits?.maxImages || 0 : mode === "image" ? imageProfile.references.maxImages : maxReferences,
-                maxVideos: mode === "video" ? videoReferenceLimits?.maxVideos || 0 : mode === "text" ? maxReferences : 0,
-                maxAudios: mode === "video" ? videoReferenceLimits?.maxAudios || 0 : mode === "text" ? maxReferences : 0,
-            });
-            const allowedAttachmentIds = new Set(reconciled.attachments.map((attachment) => attachment.id));
-            const nextItems = limited.filter((item) => allowedAttachmentIds.has(attachmentIdForItem(item)));
-            if (nextItems.length < limited.length) {
-                message.warning(t("create.page.referenceLimitExceeded"));
-            }
+            const nextItems = [...currentItems, ...orderedUploaded.filter((item) => !existingIds.has(item.id))];
             setSelectedItems(nextItems);
             setSelectedIds(nextItems.map((item) => item.id));
         } catch (error) {
@@ -450,15 +453,17 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
 
     const replaceReferenceFiles = async (targetAttachmentId: string, files: File[]) => {
         if (referenceReplacementLockRef.current) return;
+        const file = files.find((item) => item.type.startsWith("image/"));
+        if (!file) return void message.warning(t("create.page.dropImageToReplace"));
         const target = selectedItemsRef.current.find((item) => attachmentIdForItem(item) === targetAttachmentId);
-        if (!target) return;
+        if (!target || (target.asset?.kind || target.external?.item.kind) !== "image") return void message.warning(t("create.page.replaceImageOnly"));
         referenceReplacementLockRef.current = true;
         setReferenceReplacementBusy(true);
         try {
-            const uploadedIds = await uploadLibraryAssets(files);
+            const uploadedIds = await uploadLibraryAssets([file]);
             if (!mountedRef.current || !uploadedIds.length) return;
             const uploadedById = new Map(
-                pickerItemsForAssets(useAssetStore.getState().assets, mode, pickerVideoLimits, kindLabels)
+                pickerItemsForAssets(useAssetStore.getState().assets, pickerMode, kindLabels)
                     .filter((item) => uploadedIds.includes(item.id))
                     .map((item) => [item.id, item]),
             );
@@ -467,9 +472,12 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
                 return item ? [item] : [];
             });
             if (!uploadedItems.length) return;
+            if (frames.active && attachments.length <= 2 && attachments.every((item) => creationAttachmentKind(item) === "image")) return applyFrame(frames.first?.id === targetAttachmentId ? "first" : "last", uploadedItems[0]);
             const currentItems = selectedItemsRef.current;
             const targetIndex = currentItems.findIndex((item) => item.id === target.id);
             if (targetIndex < 0) return;
+            const [replacement] = creationLibrarySelectionToAttachments(uploadedIds, uploadedItems, "image");
+            onPromptChange((text) => replaceCreationAttachmentReference(text, attachments, targetAttachmentId, replacement).prompt);
             const nextItems = currentItems.filter((item) => item.id !== target.id);
             nextItems.splice(Math.min(targetIndex, nextItems.length), 0, ...uploadedItems);
             setSelectedItems(nextItems);
@@ -513,6 +521,10 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
     const start = () => {
         const text = prompt.trim();
         if (!text) return;
+        if (referenceIssue) {
+            message.warning(referenceIssue);
+            return;
+        }
         let launchAttachments: CreationAttachment[];
         try {
             launchAttachments = creationLibrarySelectionToAttachments(
@@ -525,18 +537,14 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
             message.error(error instanceof Error ? error.message : t("create.composer.referenceUnreadable"));
             return;
         }
-        const reconciled = videoReferenceLimits ? reconcileCreationAttachmentLimits(launchAttachments, [], videoReferenceLimits) : reconcileCreationAttachmentLimit(launchAttachments, [], maxReferences);
-        if (reconciled.attachments !== launchAttachments) {
-            message.warning(t("create.page.referenceLimitExceeded"));
-            return;
-        }
         onStart({
             prompt: text,
             mode,
             model: selectedModel,
-            attachments: launchAttachments,
-            references: selectedCreationReferences(text, references),
-            settings: { ratio, seconds, quality, videoQuality, count, imageResolution, imageParameters },
+            attachments: frames.active ? frames.ordered : launchAttachments,
+            references: selectedReferences,
+            pinnedSkillIDs: skillIDs,
+            settings: { ratio, seconds, quality, videoQuality, count, imageResolution, imageParameters, videoReferenceMode: frameSelection.mode },
             textStreaming,
             textThinking: textThinkingRequest,
         });
@@ -551,6 +559,17 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         generationActive: false,
         referenceReplacementBusy,
         attachments,
+        referenceIssue,
+        skills: skills.selection(references),
+        onAddMentionAsset: (item: AssetLibraryPickerItem) => {
+            handleLibrarySelect([...selectedIds, item.id], [item]);
+            return true;
+        },
+        frames,
+        onPickFrame: (slot: FrameSlot) => {
+            frames.setPicker(slot);
+            setLibraryOpen(true);
+        },
         referenceImageSize,
         maxReferences,
         references,
@@ -558,6 +577,7 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         onClearAttachments: () => handleLibrarySelect([]),
         onClearComposer: () => {
             onPromptChange("");
+            skills.setSelectedIDs([]);
             handleLibrarySelect([]);
         },
         onReorderAttachments: reorderAttachments,
@@ -570,6 +590,7 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
         modelRequirements,
         imageProfile,
         videoProfile,
+        videoReferenceLimits,
         config: generationConfig,
         onModelChange: (value: string) => updateConfig(modelKey, value),
         ratio,
@@ -607,6 +628,7 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
 
     return (
         <>
+            {skills.modal}
             <div className="creation-home">
                 <div className="creation-launchpad">
                     <div className="creation-composer-stage is-home-mode">
@@ -620,15 +642,18 @@ export function HomeCreationComposer({ onStart }: { onStart: (draft: HomeCreatio
                 <Suspense fallback={null}>
                     <HomeAssetPickerModal
                         open={libraryOpen}
-                        mode={mode}
-                        pickerVideoLimits={pickerVideoLimits}
+                        mode={pickerMode}
+                        singleImage={Boolean(frames.picker)}
                         localItems={libraryItems}
                         categoryLabels={homeAssetCategoryLabels}
-                        initialSelectedIds={selectedIds}
-                        uploadAccept={creationUploadAccept(mode)}
-                        uploadDescription={mode === "image" ? t("create.composer.uploadImageHint") : t("create.composer.uploadMediaHint")}
+                        initialSelectedIds={frames.picker ? [] : selectedIds}
+                        uploadAccept={uploadKinds.map((kind) => `${kind}/*`).join(",")}
+                        uploadDescription={pickerMode === "image" ? t("create.composer.uploadImageHint") : pickerMode === "audio" ? t("create.composer.audio") : t("create.composer.uploadMediaHint")}
                         onUploadLocal={(files) => uploadLibraryAssets(Array.from(files))}
-                        onClose={() => setLibraryOpen(false)}
+                        onClose={() => {
+                            frames.setPicker(undefined);
+                            setLibraryOpen(false);
+                        }}
                         onConfirm={handleLibrarySelect}
                     />
                 </Suspense>

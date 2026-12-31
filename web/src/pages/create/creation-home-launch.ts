@@ -10,6 +10,7 @@ export type HomeCreationDraft = {
     model: string;
     attachments: CreationAttachment[];
     references: CreationReference[];
+    pinnedSkillIDs?: string[];
     settings: CreationSettings & { imageResolution: string; imageParameters: string };
     textStreaming: boolean;
     textThinking: ThinkingRequest;

@@ -645,6 +645,9 @@ export const zhCN = {
         overlayItem: "{{number}}：{{title}}",
     },
     skillLibrary: {
+        creationEmpty: "暂无固定技能。可以从技能库选择要用于本次创作的技能。",
+        creationInfo: "固定的技能会与提示词中的 @ 技能一起使用，重复选择只计一次。",
+        installAndPin: "安装并固定",
         emptyPinned: "还没有固定技能。已安装的技能 Agent 会按任务自动查找，需要指定时再在“我的技能”里固定",
         noPinnedMatch: "没有匹配的已固定技能",
         noInstalledMatch: "还没有匹配的已加入技能，可前往“全部”添加",

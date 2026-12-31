@@ -59,13 +59,15 @@ describe("creation library button", () => {
         expect(createZh.page.uploadSucceeded).toContain("个素材已上传到素材库并自动选中");
     });
 
-    test("视频创作使用同名模型组的全部参考能力开放素材入口", () => {
+    test("个人图片和视频草稿可先选素材，视频发送按同名模型组能力检查", () => {
         const source = readCreateSource();
         const workspace = readCreateWorkspaceSource();
 
         expect(source).toContain('modelGroupReferenceLimits(config, preferredModel || selectedModel, "video")');
-        expect(source).toContain("reconcileCreationAttachmentLimits(attachments, mentionReferences, videoReferenceLimits)");
-        expect(workspace).toContain('const referencesSupported = props.mode === "image" ? imageReferencesSupported : true;');
+        expect(source).toContain("creationReferenceIssue(attachments, mode, maxReferences, videoReferenceLimits");
+        expect(source).not.toContain("setAttachments(reconciled.attachments)");
+        expect(workspace).toContain("!props.referenceIssue");
+        expect(workspace).toContain('const canAddMoreReferences = pickerMode === "media" ||');
         expect(workspace).not.toContain('props.videoProfile.operations.includes("image_to_video")');
     });
 

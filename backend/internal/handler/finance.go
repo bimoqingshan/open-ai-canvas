@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -43,7 +42,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req struct {
 			Code string `json:"code"`
 		}
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		account, err := svc.RedeemCredits(user, req.Code, c.ClientIP())
@@ -91,7 +90,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.CaptchaSettingRequest
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		setting, err := svc.UpdateCaptchaSetting(user, req)
@@ -122,7 +121,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.LinuxDOSettingRequest
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		setting, err := svc.UpdateLinuxDOSetting(user, req)
@@ -152,7 +151,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.RegistrationSettingRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		setting, err := svc.UpdateRegistrationSetting(user, req)
@@ -182,7 +181,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.CreditPolicy
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		policy, err := svc.UpdateCreditPolicy(user, req)
@@ -212,7 +211,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.BillingAutoRefundSetting
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		setting, err := svc.UpdateBillingAutoRefundSetting(user, req)
@@ -242,7 +241,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.EmailSettingRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		setting, err := svc.UpdateEmailSetting(user, req)
@@ -310,7 +309,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req struct {
 			Enabled *bool `json:"enabled"`
 		}
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		if req.Enabled == nil {
@@ -351,7 +350,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.AdminChannelModelImportRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		result, err := svc.ImportAdminChannelModels(c.Request.Context(), user, c.Param("id"), req.Models)
@@ -371,7 +370,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.ChannelModelRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		result, err := svc.TestAdminChannelModel(c.Request.Context(), user, c.Param("id"), req)
@@ -393,7 +392,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req struct {
 			ModelIDs []string `json:"modelIds"`
 		}
-		if !bindFinanceJSON(c, &req, 32<<10) {
+		if !bindLimitedJSON(c, &req, 32<<10) {
 			return
 		}
 		deleted, err := svc.DeleteAdminChannelModels(user, c.Param("id"), req.ModelIDs)
@@ -412,7 +411,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req struct {
 			Models []service.ChannelModelRepriceRequest `json:"models" binding:"required"`
 		}
-		if !bindFinanceJSON(c, &req, 2<<20) {
+		if !bindLimitedJSON(c, &req, 2<<20) {
 			return
 		}
 		updated, err := svc.RepriceAdminChannelModels(user, c.Param("id"), req.Models)
@@ -439,7 +438,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		var req struct {
 			Models []service.ChannelModelRepriceRequest `json:"models" binding:"required"`
 		}
-		if !bindFinanceJSON(c, &req, 2<<20) {
+		if !bindLimitedJSON(c, &req, 2<<20) {
 			return
 		}
 		updated, err := svc.RepriceAdminAllChannelModels(user, req.Models)
@@ -459,7 +458,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.ChannelModelSortRequest
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		if err := svc.UpdateAdminChannelModelSort(user, c.Param("id"), c.Param("modelId"), req); err != nil {
@@ -509,7 +508,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.CreateRedeemBatchRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		result, err := svc.AdminCreateRedeemBatch(user, req)
@@ -571,7 +570,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.AdminCreditAdjustmentRequest
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		account, err := svc.AdminAdjustCredits(user, c.Param("id"), req)
@@ -606,7 +605,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.ResolveBillingBatchRequest
-		if !bindFinanceJSON(c, &req, 64<<10) {
+		if !bindLimitedJSON(c, &req, 64<<10) {
 			return
 		}
 		result, err := svc.ResolveBillingOrders(user, req)
@@ -623,7 +622,7 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		var req service.ResolveBillingRequest
-		if !bindFinanceJSON(c, &req, 16<<10) {
+		if !bindLimitedJSON(c, &req, 16<<10) {
 			return
 		}
 		order, err := svc.ResolveBillingOrder(user, c.Param("id"), req)
@@ -643,7 +642,7 @@ func saveChannelModel(c *gin.Context, svc *service.Service, id string) {
 	}
 	var req service.ChannelModelRequest
 	// 单模型也可带完整规格价格档和能力配置，沿用批量更新的容量。
-	if !bindFinanceJSON(c, &req, 2<<20) {
+	if !bindLimitedJSON(c, &req, 2<<20) {
 		return
 	}
 	item, err := svc.SaveAdminChannelModel(user, c.Param("id"), id, req)
@@ -654,33 +653,6 @@ func saveChannelModel(c *gin.Context, svc *service.Service, id string) {
 	ok(c, gin.H{"model": adminChannelModel(*item)})
 }
 
-func bindFinanceJSON(c *gin.Context, dst any, limit int64) bool {
-	return bindFinanceBody(c, limit, func() error { return c.ShouldBindJSON(dst) })
-}
-
 func bindStrictFinanceJSON(c *gin.Context, dst any, limit int64) bool {
-	return bindFinanceBody(c, limit, func() error { return decodeStrictJSON(c, dst, 0) })
-}
-
-func bindFinanceBody(c *gin.Context, limit int64, decode func() error) bool {
-	if c.Request.ContentLength > limit {
-		fail(c, http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制"))
-		return false
-	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-	err := decode()
-	// 分块请求没有已知长度。解码器可能在首个对象处停止，或在读第二个对象时把超限归为格式错误。
-	if _, readErr := io.Copy(io.Discard, c.Request.Body); readErr != nil {
-		err = readErr
-	}
-	if err == nil {
-		return true
-	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		fail(c, http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制"))
-	} else {
-		failBind(c, err)
-	}
-	return false
+	return bindLimitedBody(c, limit, func() error { return decodeStrictJSON(c, dst, 0) })
 }

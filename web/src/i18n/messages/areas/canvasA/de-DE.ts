@@ -646,6 +646,9 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         overlayItem: "{{number}}: {{title}}",
     },
     skillLibrary: {
+        creationEmpty: "Keine angehefteten Skills. Wähle für diese Erstellung Skills aus der Bibliothek.",
+        creationInfo: "Angeheftete und mit @ erwähnte Skills werden zusammen verwendet. Jeder Skill zählt nur einmal.",
+        installAndPin: "Installieren und anheften",
         emptyPinned: "Noch keine angehefteten Skills. Der Agent findet installierte Skills je nach Aufgabe automatisch; hefte sie unter „Meine Skills“ an, wenn du sie gezielt brauchst.",
         noPinnedMatch: "Keine passenden angehefteten Skills",
         noInstalledMatch: "Keine passenden hinzugefügten Skills. Füge welche unter „Alle“ hinzu.",

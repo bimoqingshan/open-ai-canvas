@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -235,6 +236,70 @@ func TestCreationHistoryRejectsTransientAndCredentialPayloads(t *testing.T) {
 	}
 	if _, err := s.SyncCreationHistory("", "c1", CreationHistoryMutation{Delete: true}); err == nil {
 		t.Fatal("empty user accepted")
+	}
+}
+
+func TestCreationHistoryRestoresGenerationSettingsAndSkillIDs(t *testing.T) {
+	s, _ := historyTestService(t)
+	image := historyMessage("image", "@[skill:director]", 0)
+	image.Data["role"] = "user"
+	image.Data["mode"] = "image"
+	image.Data["settings"] = map[string]any{
+		"ratio": "16:9", "imageResolution": "2K",
+		"imageParameters": `{"steps":30,"style":"cartoon","transparentBackground":true}`,
+	}
+	image.Data["references"] = []any{
+		map[string]any{"kind": "skill", "id": "skill:director", "nodeId": "skill:director", "label": "导演", "pinned": true, "mentionToken": "@[skill:director]"},
+		map[string]any{"kind": "skill", "id": "skill:editor", "label": "剪辑"},
+	}
+	messages := []CreationHistoryMessage{image}
+	for _, mode := range []string{"auto", "all", "frames"} {
+		video := historyMessage("video-"+mode, "运镜", 0)
+		video.Data["mode"] = "video"
+		video.Data["settings"] = map[string]any{"videoReferenceMode": mode, "seconds": "5"}
+		messages = append(messages, video)
+	}
+	syncHistory(t, s, "edit", CreationHistoryMutation{Messages: messages})
+	detail, err := s.GetCreationHistory("u1", "edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Messages) != len(messages) {
+		t.Fatalf("messages = %d, want %d", len(detail.Messages), len(messages))
+	}
+	for i, got := range detail.Messages {
+		if !reflect.DeepEqual(got.Data, messages[i].Data) {
+			t.Fatalf("message %d changed: %#v", i, got.Data)
+		}
+	}
+}
+
+func TestCreationHistoryRejectsInvalidGenerationSettingsAndSkillSnapshots(t *testing.T) {
+	for _, settings := range []map[string]any{
+		{"videoReferenceMode": "unknown"}, {"imageResolution": 2048}, {"config": map[string]any{"model": "m"}},
+		{"imageParameters": "[]"}, {"imageParameters": "null"}, {"imageParameters": "broken"},
+		{"imageParameters": `{"apiKey":"test-only"}`}, {"imageParameters": `{"config":{"model":"hidden"}}`},
+		{"imageParameters": `{"seed":[42]}`}, {"imageParameters": `{"size":null}`}, {"imageParameters": map[string]any{"seed": 42}},
+	} {
+		message := historyMessage("m", "hello", 0)
+		message.Data["settings"] = settings
+		if _, _, _, err := historyPayload(message.Data, message.ID); err == nil {
+			t.Fatalf("accepted settings %#v", settings)
+		}
+	}
+	for _, reference := range []map[string]any{
+		{"kind": "image", "pinned": true},
+		{"kind": "skill", "id": "skill:", "pinned": true},
+		{"kind": "skill", "id": "skill:x", "pinned": "yes"},
+		{"kind": "skill", "id": "skill:x", "mentionToken": "@[skill:y]"},
+		{"kind": "skill", "id": "skill:x", "skill": map[string]any{"description": "x"}},
+		{"kind": "skill", "id": "skill:x", "storageKey": "resource:media"},
+	} {
+		message := historyMessage("m", "hello", 0)
+		message.Data["references"] = []any{reference}
+		if _, _, _, err := historyPayload(message.Data, message.ID); err == nil {
+			t.Fatalf("accepted reference %#v", reference)
+		}
 	}
 }
 

@@ -3,6 +3,21 @@ import type { SkinDefinition } from "@/lib/skin-themes";
 import type { AgentAvatarBundleManifest, CanvasAppearance } from "@/lib/canvas/agent-appearance";
 import { apiBaseURL } from "@/services/api/request";
 import type { UpdateAnnouncement } from "@/lib/update-announcement";
+import type { PersonalAppearancePreferences, PersonalAssistantAvatar } from "@/stores/use-appearance-preferences-store";
+
+export type AssistantAvatarPreference = { choice: PersonalAppearancePreferences["avatar"]; customAvatar?: PersonalAssistantAvatar };
+
+export function getPersonalAppearance(userId: string, signal?: AbortSignal) {
+    return http.get<{ assistantAvatar?: AssistantAvatarPreference }>("/user-data/appearance", { personal: true, headers: { "X-Canvas-Expected-User": userId }, signal });
+}
+
+export function savePersonalAssistant(userId: string, assistantAvatar: AssistantAvatarPreference) {
+    return http.patch<{ assistantAvatar: AssistantAvatarPreference }>("/user-data/appearance", { assistantAvatar }, { personal: true, headers: { "X-Canvas-Expected-User": userId } });
+}
+
+export function assistantImageURL(resourceId: string) {
+    return `${apiBaseURL.replace(/\/$/, "")}/resources/${encodeURIComponent(resourceId)}/file`;
+}
 
 export type PublicAppearance = {
     updates?: UpdateAnnouncement;
@@ -146,14 +161,14 @@ export function updateAnnouncementPreviewURL(resourceId: string) {
 export async function uploadLive2D(file: File, scope: "admin" | "personal" = "admin") {
     const body = new FormData();
     body.append("file", file);
-    const result = await http.post<{ model: { resourceId: string; entry: string } }>(`${appearanceEndpoint(scope)}/live2d`, body);
+    const result = await http.post<{ model: { resourceId: string; entry: string } }>(`${appearanceEndpoint(scope)}/live2d`, body, { personal: scope === "personal" });
     return result.model;
 }
 
 export async function uploadAgentAvatarBundle(file: File, scope: "admin" | "personal" = "admin") {
     const body = new FormData();
     body.append("file", file);
-    const result = await http.post<{ bundle: AgentAvatarBundleImport }>(`${appearanceEndpoint(scope)}/avatar-bundles`, body);
+    const result = await http.post<{ bundle: AgentAvatarBundleImport }>(`${appearanceEndpoint(scope)}/avatar-bundles`, body, { personal: scope === "personal" });
     return result.bundle;
 }
 

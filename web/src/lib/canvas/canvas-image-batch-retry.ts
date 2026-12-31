@@ -170,6 +170,8 @@ export function reconcileImageBatchRoot(root: CanvasNodeData, nodes: CanvasNodeD
         metadata.content = primary.metadata?.content;
         metadata.storageKey = primary.metadata?.storageKey;
         metadata.assetId = primary.metadata?.assetId;
+        metadata.imageGrid = primary.metadata?.imageGrid;
+        metadata.sourceGrid = primary.metadata?.sourceGrid;
         metadata.mimeType = primary.metadata?.mimeType;
         metadata.bytes = primary.metadata?.bytes;
         metadata.naturalWidth = primary.metadata?.naturalWidth;
@@ -186,6 +188,8 @@ export function reconcileImageBatchRoot(root: CanvasNodeData, nodes: CanvasNodeD
         delete metadata.producedModel;
         delete metadata.storageKey;
         delete metadata.assetId;
+        delete metadata.imageGrid;
+        delete metadata.sourceGrid;
         delete metadata.mimeType;
         delete metadata.bytes;
         delete metadata.naturalWidth;

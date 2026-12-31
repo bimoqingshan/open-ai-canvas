@@ -27,6 +27,33 @@ func decodeStrictJSON(c *gin.Context, dest any, maxBytes int64) error {
 	return nil
 }
 
+func bindLimitedJSON(c *gin.Context, dst any, limit int64) bool {
+	return bindLimitedBody(c, limit, func() error { return c.ShouldBindJSON(dst) })
+}
+
+func bindLimitedBody(c *gin.Context, limit int64, decode func() error) bool {
+	if c.Request.ContentLength > limit {
+		fail(c, http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制"))
+		return false
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	err := decode()
+	// 分块请求没有已知长度。解码器可能在首个对象处停止，或在读第二个对象时把超限归为格式错误。
+	if _, readErr := io.Copy(io.Discard, c.Request.Body); readErr != nil {
+		err = readErr
+	}
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		fail(c, http.StatusRequestEntityTooLarge, errors.New("请求体超过大小限制"))
+	} else {
+		failBind(c, err)
+	}
+	return false
+}
+
 // failBind 统一请求体解析失败的响应。解码错误会带上 Go 结构体字段名和类型，
 // 不能直接作为 msg 回显给客户端。
 func failBind(c *gin.Context, err error) {

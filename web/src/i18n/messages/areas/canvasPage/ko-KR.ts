@@ -82,6 +82,8 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         },
     },
     mediaTools: {
+        gridNeedsResource: "자동 감지에는 저장된 원본이 필요합니다. 이미지를 동기화하거나 행과 열을 직접 선택하세요.",
+        gridNotDetected: "2×2 또는 3×3 경계를 찾지 못했습니다. 원본은 유지됩니다. 행과 열을 직접 선택하세요.",
         mediaNodeAssetWriteFailed: "미디어 노드는 생성되었지만 에셋 라이브러리 저장에 실패했습니다: {{error}}",
         emptyImageReversePrompt: "이미지 노드가 비어 있어 프롬프트를 추출할 수 없습니다",
         reversePromptTitle: "프롬프트 추출",

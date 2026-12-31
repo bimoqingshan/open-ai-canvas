@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { planImageTiles, resolveCropPixels, resolveUpscaleSize } from "../src/lib/canvas/image-operation-plan";
+import { detectedImageTiles, planImageTiles, resolveCropPixels, resolveUpscaleSize } from "../src/lib/canvas/image-operation-plan";
+
+test("识别宫格使用原图像素边界并排除分隔带，尺寸不一致时停止裁切", () => {
+    const size = { width: 322, height: 322 };
+    const cells = [0, 162].flatMap((y) => [0, 162].map((x) => ({ x, y, width: 160, height: 160 })));
+    const grid = { ...size, columns: 2, cells };
+    const tiles = detectedImageTiles(size, grid);
+    expect(tiles[2]).toEqual({ x: 0, y: 162, width: 160, height: 160, row: 1, column: 0 });
+    expect(() => detectedImageTiles({ ...size, height: 161 }, grid)).toThrow("尺寸");
+});
 import { resizeSelection, selectAspect, translateSelection, type CropGrip } from "../src/lib/canvas/image-crop-selection";
 import { invertSelectionAlpha } from "../src/lib/canvas/image-mask-document";
 

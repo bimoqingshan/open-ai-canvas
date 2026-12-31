@@ -71,6 +71,27 @@ func TestPersonalAvatarUploadOwnershipAndSiteIsolation(t *testing.T) {
 	if _, _, err := svc.Live2DAsset(nil, imported.ResourceID, imported.Entry); err == nil {
 		t.Fatal("private Live2D model became public")
 	}
+	for _, asset := range []PersonalAvatarAsset{
+		{Type: "bundle", ResourceID: bundle.ResourceID, ClipStates: map[string]string{"idle": "idle", "waiting_user": "idle"}},
+		{Type: "live2d", ResourceID: imported.ResourceID, Entry: imported.Entry},
+	} {
+		patch := UserAppearancePatch{AssistantAvatar: &PersonalAvatarPreference{Choice: "custom", CustomAvatar: &asset}}
+		if _, err := svc.PatchUserAppearance(owner, patch); err != nil {
+			t.Fatal(err)
+		}
+		found, err := svc.UserAppearance(owner)
+		if err != nil || !reflect.DeepEqual(found.AssistantAvatar, patch.AssistantAvatar) {
+			t.Fatalf("restore %s: %+v %v", asset.Type, found, err)
+		}
+		if asset.Type == "bundle" {
+			asset.ClipStates["idle"] = "missing"
+		} else {
+			asset.Entry = "wrong.model3.json"
+		}
+		if _, err := svc.PatchUserAppearance(owner, patch); err == nil {
+			t.Fatalf("bad %s metadata accepted", asset.Type)
+		}
+	}
 	after, err := svc.Appearance()
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("personal upload changed site appearance: %v", err)

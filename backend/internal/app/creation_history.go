@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -93,6 +94,84 @@ func (s *Service) GetCreationHistory(userID, id string) (*CreationHistoryDetail,
 	return detail, err
 }
 
+// 插件可定义图片参数名，历史仅保留扁平的参数值，不存渠道配置。
+var historyImageParameterName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+
+func validateHistoryImageParameters(raw string) error {
+	var options map[string]any
+	if err := json.Unmarshal([]byte(raw), &options); err != nil || len(options) == 0 {
+		return BadAuthRequest("无效的创作图片参数")
+	}
+	for name, value := range options {
+		if !historyImageParameterName.MatchString(name) {
+			return BadAuthRequest("无效的创作图片参数名称")
+		}
+		switch strings.ToLower(strings.ReplaceAll(name, "_", "")) {
+		case "config", "apikey", "secretkey", "authorization", "cookie", "headers", "baseurl", "token", "accesstoken", "refreshtoken":
+			return BadAuthRequest("图片参数不能包含渠道配置")
+		}
+		switch value.(type) {
+		case string, float64, bool:
+		default:
+			return BadAuthRequest("无效的创作图片参数值")
+		}
+	}
+	return validateCreationContent(options)
+}
+
+func validateHistorySettings(value any) error {
+	settings, ok := value.(map[string]any)
+	if !ok {
+		return BadAuthRequest("无效的创作参数")
+	}
+	for key, raw := range settings {
+		v, ok := raw.(string)
+		if !ok {
+			return BadAuthRequest("无效的创作参数值")
+		}
+		switch key {
+		case "ratio", "seconds", "quality", "videoQuality", "count", "imageResolution":
+		case "videoReferenceMode":
+			if v != "auto" && v != "all" && v != "frames" {
+				return BadAuthRequest("无效的视频参考模式")
+			}
+		case "imageParameters":
+			if err := validateHistoryImageParameters(v); err != nil {
+				return err
+			}
+		default:
+			return BadAuthRequest("不支持的创作参数")
+		}
+	}
+	return nil
+}
+
+func validateHistorySkillReference(record map[string]any) error {
+	id := historyString(record["id"])
+	if !strings.HasPrefix(id, "skill:") || !historyID.MatchString(strings.TrimPrefix(id, "skill:")) {
+		return BadAuthRequest("无效的技能引用")
+	}
+	for field, value := range record {
+		switch field {
+		case "id", "kind", "nodeId", "label", "title", "text":
+			if _, ok := value.(string); !ok {
+				return BadAuthRequest("无效的技能引用字段")
+			}
+		case "pinned", "active":
+			if _, ok := value.(bool); !ok {
+				return BadAuthRequest("无效的技能引用状态")
+			}
+		case "mentionToken":
+			if value != "@["+id+"]" {
+				return BadAuthRequest("技能引用与标识不一致")
+			}
+		default:
+			return BadAuthRequest("技能引用包含未支持的字段")
+		}
+	}
+	return nil
+}
+
 // Explicit message schemas keep provider credentials, configurations and temporary URLs out of history.
 func historyPayload(input map[string]any, id string) (string, []string, time.Time, error) {
 	allowed := strings.Fields("id role mode content reasoning createdAt status model resultStorageKeys error generationErrorCode generationOperation attachments references settings taskIds clientOperationId retryOf attemptGroupId generationStage generationEffectKeys errorKind mediaRecoverable syncInterrupted")
@@ -135,14 +214,20 @@ func historyPayload(input map[string]any, id string) (string, []string, time.Tim
 			if !ok || len(items) > 100 {
 				return "", nil, time.Time{}, BadAuthRequest("无效的消息引用")
 			}
-			fields := "id name type storageKey previewStorageKey bytes width height durationMs nodeId kind label title text active sourceType assetId category mentionToken attachmentId toolId toolType toolIcon"
+			fields := strings.Fields("id name type storageKey previewStorageKey bytes width height durationMs nodeId kind label title text active sourceType assetId category mentionToken attachmentId toolId toolType toolIcon")
 			for _, item := range items {
 				record, ok := item.(map[string]any)
 				if !ok {
 					return "", nil, time.Time{}, BadAuthRequest("无效的消息引用")
 				}
+				if key == "references" && record["kind"] == "skill" {
+					if err := validateHistorySkillReference(record); err != nil {
+						return "", nil, time.Time{}, err
+					}
+					continue
+				}
 				for field, v := range record {
-					if !strings.Contains(" "+fields+" ", " "+field+" ") {
+					if !slices.Contains(fields, field) {
 						return "", nil, time.Time{}, BadAuthRequest("消息引用包含临时地址或未支持的字段")
 					}
 					if field == "storageKey" || field == "previewStorageKey" {
@@ -176,17 +261,8 @@ func historyPayload(input map[string]any, id string) (string, []string, time.Tim
 				}
 			}
 		case "settings":
-			settings, ok := value.(map[string]any)
-			if !ok {
-				return "", nil, time.Time{}, BadAuthRequest("无效的创作参数")
-			}
-			for k, v := range settings {
-				if !strings.Contains(" ratio seconds quality videoQuality count ", " "+k+" ") {
-					return "", nil, time.Time{}, BadAuthRequest("不支持的创作参数")
-				}
-				if _, ok := v.(string); !ok {
-					return "", nil, time.Time{}, BadAuthRequest("无效的创作参数值")
-				}
+			if err := validateHistorySettings(value); err != nil {
+				return "", nil, time.Time{}, err
 			}
 		default:
 			if _, ok := value.(string); !ok {

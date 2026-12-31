@@ -18,6 +18,7 @@ type ModelCapabilityConfig struct {
 	Text           *TextCapabilityConfig    `json:"text,omitempty"`
 	Image          *ImageCapabilityConfig   `json:"image,omitempty"`
 	Video          *VideoCapabilityConfig   `json:"video,omitempty"`
+	Audio          *AudioCapabilityConfig   `json:"audio,omitempty"`
 }
 
 type TextCapabilityConfig struct {
@@ -69,7 +70,17 @@ type ImageLayeringCapabilityConfig struct {
 	DefaultLayers int  `json:"defaultLayers"`
 }
 
+type ReferenceImageBounds struct {
+	MinImageWidth       int     `json:"minImageWidth,omitempty"`
+	MinImageHeight      int     `json:"minImageHeight,omitempty"`
+	MaxImageWidth       int     `json:"maxImageWidth,omitempty"`
+	MaxImageHeight      int     `json:"maxImageHeight,omitempty"`
+	MinImageAspectRatio float64 `json:"minImageAspectRatio,omitempty"`
+	MaxImageAspectRatio float64 `json:"maxImageAspectRatio,omitempty"`
+}
+
 type ImageReferenceConfig struct {
+	ReferenceImageBounds
 	PromptMaxChars int   `json:"promptMaxChars"`
 	MaxImages      int   `json:"maxImages"`
 	MaxImageBytes  int64 `json:"maxImageBytes"`
@@ -115,6 +126,7 @@ type VideoCapabilityConfig struct {
 	providerModel     string
 	referenceContract *protocolcontract.VideoReferenceContract
 	attachmentsOnly   bool
+	Combinations      []VideoCombination                         `json:"combinations,omitempty"`
 	References        VideoReferenceConfig                       `json:"references"`
 	Duration          VideoDurationConfig                        `json:"duration"`
 	DurationSupported *bool                                      `json:"durationSupported,omitempty"`
@@ -179,6 +191,7 @@ type VideoScreenSpecConfig struct {
 }
 
 type VideoReferenceConfig struct {
+	ReferenceImageBounds
 	PromptMaxChars        int   `json:"promptMaxChars"`
 	MinImages             int   `json:"minImages"`
 	MaxImages             int   `json:"maxImages"`
@@ -234,9 +247,6 @@ func normalizedChannelModelCapability(channelModel *model.ChannelModel, registri
 		}
 		registry = release.Registry
 	}
-	if channelModel.Capability == "audio" {
-		return nil, nil
-	}
 	config, err := DecodeModelCapabilityConfig(channelModel.CapabilityConfigJSON)
 	if err != nil {
 		return nil, fmt.Errorf("解析渠道模型能力配置失败：%w", err)
@@ -268,7 +278,21 @@ func customMediaCapability(mode string, config providerConfig, registry *protoco
 
 func NormalizeModelCapabilityConfigForModel(capability string, protocol string, modelName string, input *ModelCapabilityConfig, registries ...*protocolcontract.Registry) (*ModelCapabilityConfig, error) {
 	if capability == "audio" {
-		return nil, nil
+		if input == nil || input.Audio == nil {
+			return nil, nil
+		}
+		audio := *input.Audio
+		for name := range audio.Options {
+			if !audioOptionName(name) {
+				return nil, BadAuthRequest("无效的音频参数：" + name)
+			}
+		}
+		spec, err := NormalizeCapabilitySpec(audio.spec())
+		if err != nil {
+			return nil, err
+		}
+		audio.Options = spec.Options
+		return &ModelCapabilityConfig{Version: 1, Audio: &audio}, nil
 	}
 	if capability != "text" && capability != "image" && capability != "video" {
 		return nil, BadAuthRequest("不支持的渠道模型能力：" + capability)
@@ -572,8 +596,10 @@ func applyModelSpecificVideoCapability(profile *VideoCapabilityConfig, protocol 
 // 渠道模型能力参数是唯一事实来源，前台模型供应线路直接引用该规格。
 func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capability string) (CapabilitySpec, error) {
 	spec := CapabilitySpec{Version: 1, Capability: capability, Inputs: map[string]InputConstraint{}, Options: map[string]OptionConstraint{}}
-	// 音频模型当前没有可编辑的渠道能力 JSON，使用空能力规格表示“无额外路由约束”。
 	if capability == "audio" {
+		if config != nil && config.Audio != nil {
+			return config.Audio.spec(), nil
+		}
 		return spec, nil
 	}
 	if config == nil {
@@ -601,6 +627,9 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 		image := config.Image
 		addInputConstraint(spec.Inputs, "image", 0, image.References.MaxImages)
+		if bounds := image.References.ReferenceImageBounds; bounds != (ReferenceImageBounds{}) {
+			spec.ReferenceImageBounds = &bounds
+		}
 		if image.References.MaskSupported {
 			addInputConstraint(spec.Inputs, "mask", 0, 1)
 		}
@@ -641,6 +670,15 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 		video := config.Video
 		spec.Operations = append([]string(nil), video.Operations...)
+		if bounds := video.References.ReferenceImageBounds; bounds != (ReferenceImageBounds{}) {
+			spec.ReferenceImageBounds = &bounds
+		}
+		if len(video.Combinations) > 0 {
+			spec.Combinations = append([]VideoCombination(nil), video.Combinations...)
+			spec.DefaultVideoResolution = video.DefaultResolution
+			spec.DefaultVideoRatio = video.DefaultRatio
+			spec.DefaultVideoMute = video.GenerateAudio.Supported && !video.GenerateAudio.Default
+		}
 		addInputConstraint(spec.Inputs, "image", video.References.MinImages, video.References.MaxImages)
 		addInputConstraint(spec.Inputs, "video", 0, video.References.MaxVideos)
 		addInputConstraint(spec.Inputs, "audio", 0, video.References.MaxAudios)

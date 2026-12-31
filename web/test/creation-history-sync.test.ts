@@ -564,6 +564,42 @@ describe("创作历史离线队列与修订合并", () => {
         expect(payload.resultStorageKeys).toEqual(["resource:r1"]);
     });
 
+    test("跨设备恢复图片参数、视频参考模式和技能身份，排除技能内容与配置快照", async () => {
+        const remote = server();
+        const settings = { ratio: "16:9", quality: "high", count: "1", seconds: "5", videoQuality: "720" };
+        const imageParameters = JSON.stringify({ style: "flat", steps: 30, transparentBackground: false });
+        const skill = { id: "skill:director", nodeId: "skill:director", kind: "skill" as const, label: "导演", title: "导演", active: true, pinned: true };
+        const writer = device(remote);
+        await writer.load();
+        await writer.save([
+            conversation("edits", [
+                { ...message("image"), role: "user", mode: "image", settings: { ...settings, imageResolution: "2K", imageParameters }, references: [{ ...skill, skill: { skillId: "director", content: "private" } as never, previewUrl: "blob:temporary" }] },
+                { ...message("video"), mode: "video", settings: { ...settings, videoReferenceMode: "frames" } },
+            ]),
+        ]);
+        await writer.sync.sync();
+        const reader = device(remote);
+        await reader.load();
+        await reader.sync.sync();
+        const [image, video] = reader.value()[0].messages;
+        expect(image.settings).toEqual({ ...settings, imageResolution: "2K", imageParameters });
+        expect(image.references).toEqual([{ ...skill, mentionToken: "@[skill:director]" }]);
+        expect(video.settings).toEqual({ ...settings, videoReferenceMode: "frames" });
+    });
+
+    test("技能标记只属于技能引用，空图片参数省略，无效参数不会同步", () => {
+        const payload = historyMessagePayload({
+            ...message("m"),
+            settings: { imageParameters: "{}" } as never,
+            references: [{ id: "a", nodeId: "a", label: "图片", title: "图片", kind: "image", active: true, pinned: true }],
+        });
+        expect(payload.settings).toEqual({});
+        expect(payload.references).toEqual([{ id: "a", nodeId: "a", label: "图片", title: "图片", kind: "image", active: true }]);
+        for (const settings of [{ videoReferenceMode: "other" }, { imageParameters: null }, { imageParameters: "[]" }, { imageParameters: '{"apiKey":"test-only"}' }, { imageParameters: '{"options":{"steps":3}}' }, { imageParameters: '{"seed":null}' }]) {
+            expect(() => historyMessagePayload({ ...message("m"), settings: settings as never })).toThrow();
+        }
+    });
+
     test("新同步缓存继续剔除有稳定 key 的临时 resultUrls", async () => {
         const remote = server();
         const a = device(remote);

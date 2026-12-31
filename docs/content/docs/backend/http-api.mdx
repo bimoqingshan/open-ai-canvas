@@ -5,6 +5,22 @@ description: 信封、错误码与 OpenAPI
 
 # HTTP API 合同
 
+## 个人助手形象
+
+- `GET /api/user-data/appearance` 按当前账号返回 `data.assistantAvatar`。从未保存时 `data` 为空对象，客户端保留已有的本机选择。
+- `PATCH /api/user-data/appearance` 提交 `{ assistantAvatar: { choice, customAvatar? } }`，成功返回保存的选择。仅接受一个 JSON 对象，最大 8 KiB，未知字段返回 400，超限返回 413。
+- `choice` 可为 `site`、`classic`、`orb`、`preset:bluefox`、`preset:orangecat`、`preset:robot`、`preset:whitefox` 或 `custom`。选 `custom` 时提供 `customAvatar`，包含 `type` 和 `resourceId`。资源需先上传且归本人所有。`image` 接受最大 10 MiB 的 PNG、JPEG、WebP。`live2d` 使用模型入口 `entry`，`bundle` 可提供动画映射 `clipStates`。
+
+## 图片检测、视频选线与资产表格
+
+- 视频创作手动选择首尾帧时使用 `image_to_video`，`input.metadata.videoStartFrameNodeId` 与可选的 `videoEndFrameNodeId` 对应 `referenceImages` 中的图片 ID。全能参考不写入首尾帧 ID。
+- 音频模型可在 `capabilityConfig.audio` 配置 `promptMaxChars`、`promptLengthUnit`、`instructionsMaxChars`、`lyricsMaxChars`、`requiredOptions` 和 `options`。提示词默认按 Unicode 字符计数，`utf16` 按 UTF-16 单元计数。歌词上限适用于单独传入的 `metadata.audioLyrics`。音色库的托管音色须通过原有的归属和渠道校验。请求会在计费前检查。
+- `GET /api/resources/{id}/image-grid` 读取当前工作区内已就绪的图片，团队空间使用工作区前缀。仅返回裁切计划，不新增资源。成功时 `data.grid` 包含原图 `width`、`height`、`columns` 和按行排列的 `cells`。每格的 `x/y/width/height` 都是原图像素。无法可靠区分四宫格、九宫格时返回 `grid: null`。
+- 图片协议输出可在图片对象或其 `metadata` 内声明 `imageGrid.mode = "detect-panels"`。拆分后 `images[].metadata.imageGrid` 包含行列数、零基序号和原图边界，`metadata.sourceGrid` 与 `sourceImages` 指向保留的原图。未识别时保留原文件，`role = "grid"` 的结果附手动切分提示。原图不计入切片产物数量。
+- 图像和视频的 `references` 支持 `minImageWidth`、`maxImageWidth`、`minImageHeight`、`maxImageHeight`、`minImageAspectRatio`、`maxImageAspectRatio`，宽高比按宽除以高计算，零表示该方向不限制。已登记的原始尺寸优先于请求值。未知尺寸不推测。
+- 视频能力的 `combinations` 为可选数组。每条组合的 `resolutions`、`ratios`、`seconds`、`allowsMute` 和素材数量条件共同生效。`maxImages`、`maxVideos`、`maxAudios` 为零表示该类不可用。未设置组合时沿用通用模型规则，逻辑模型由服务端逐条筛选线路。
+- `POST /api/dramas/{id}/cast/spreadsheet-import` 接收 multipart 表单，`file` 为最大 50 MiB 的 `.xlsx`，单图最大 20 MiB。`dryRun` 和 `replaceExisting` 默认均为 false。预览不存图，响应包含 `totalRows/validRows/errorRows/imported/updated/skipped` 和逐行 `rows`。行操作为 `create/update/skip/error`。写入时仅处理有效且未跳过的行，冲突会停止整批写入。
+
 ## 任务创建、详情与画布分享
 
 - 新建和重试音频任务时，`metadata.resolvedCharacterVersions` 如有值须为数组，兼容画布对象列表和 Agent 字符串列表。`metadata.resolvedCharacterVoiceKey` 如有值须为字符串。类型错误在选价前返回 400，省略或传 `null` 保持原有语义。已入队任务在执行前同样检查。
@@ -259,6 +275,10 @@ linghua drama cast list <dramaId> --kind scene --json
 
 ## 短剧批产流水线
 
+开启作品设置 `safeRewrite`（默认关闭）后，符合条件的审核失败作业可通过 `POST /api/dramas/:id/jobs/:jobId/recover` 申请一次合规润色。动作 `safe_rewrite` 只创建文本任务。`GET /api/dramas/:id/jobs/:jobId` 的 `safeRewrite` 包含 `taskId`、`originalPrompt`、`status`（`pending`、`ready`、`failed`）及可选的 `candidatePrompt` 和 `error`。展示原文和候选后，只有详情提供 `apply_safe_rewrite` 操作且用户再次确认，才用新稿生成媒体。两步必须分别使用当次详情返回的确认标识，费用独立计算。
+
+图片和视频遇到可重试的临时故障时，依次等待 5、15、30、90、180 秒。默认重试三次。文本重试沿用前三级间隔，最多等待 30 秒。
+
 失败作业详情可能返回 `recovery`，包含动作 `action`、源任务 `sourceTaskId`、展示模型 `modelLabel`、预计冻结的微积分 `reservedMicrocredits` 和确认标识 `token`。客户端须先显示模型、冻结金额和计费提示。用户确认后将 `action`、`sourceTaskId`、`token` 和 `confirmCharge: true` 提交到该作业的 `recover` 路由。动作 `repair_json` 仅整理已有输出，`redraw_image` 选择兼容的备用模型重绘画幅不符的参考图。服务端复核当前作业、源结果、模型和预算。收到 409 时刷新详情后重新确认，不自动重试。
 
 制作设置增加两个可选布尔字段，缺省均为关闭。`strictCastReferences` 使依赖生成失败的主角参考图的段等待。`keyframeFirst` 优先生成单独计费的开场图，段预演的 `request.keyframeFirst` 标识本段适用。开场图沿用视频作业 ID，单独建立 `canvas_image` 任务和结算记录，实际视频仍由 `canvas_video` 提交。
@@ -322,6 +342,8 @@ linghua drama cast list <dramaId> --kind scene --json
 
 短信登录与邮箱验证码登录共用 `POST /api/auth/verification` 和 `POST /api/auth/verification/login`。客户端依据 `GET /api/auth/settings` 的有效策略展示入口。微信使用独立授权流程。
 
+允许自动注册时，登录发码请求传 `purpose=login` 和 `autoRegister=true`。新用户确认时必须传 `acceptedTerms=true`，可带 `referralCode`。需要补验时返回 `registrationTicket` 和 `registrationStep`，此时未创建会话。`sms` 或 `email` 需以 `purpose=register_extra` 携带该票据发码，再提交第二份票据、验证码及 `registrationTicket`。`email_address` 只补填邮箱。完成后响应包含 `user` 和 `registered` 并设置会话。关闭注册、未启用相关渠道或首次管理员尚未初始化时，验证码登录不会创建用户。
+
 短信找回密码由 `smsPasswordReset` 控制。先用 `purpose=password_reset`、`method=sms`、`phone` 及当前人机验证证明申请验证码，再向 `POST /api/auth/password-reset` 提交 `phone`、`ticket`、`smsCode`、`password`。服务端在事务中核对手机号归属、更新密码、注销会话并作废剩余重置凭据。邮箱方式继续提交 `email`、`emailCode`、`password`。
 
 ## 微信登录
@@ -351,6 +373,7 @@ linghua drama cast list <dramaId> --kind scene --json
 
 ## 官方素材扩展
 
+- 创建、排序和导入项目的 JSON 请求体上限为 64 KiB，更新素材上限为 1 MiB。超限返回 HTTP 413，格式错误返回 HTTP 400。
 - 管理员通过 `/api/admin/official-assets` 新建素材或更新素材时更换 `resourceId`，只能选择本人资源，或仍由已发布官方素材引用且状态为可用的资源。普通用户上传到平台存储的私有资源仍受此限制。引用不合规时返回 400，更新中的其他字段也不会保存。
 - 编辑时回传原资源 ID 可保留已有授权，仍须匹配媒体类型。用户推荐继续通过审核接口发布。
 
@@ -372,6 +395,7 @@ linghua drama cast list <dramaId> --kind scene --json
 
 ## 创作对话同步
 
+- 消息的 `settings` 可携带 `imageResolution`、扁平标量对象序列化得到的 `imageParameters` 字符串，以及 `videoReferenceMode`（`auto`、`all`、`frames`）。技能引用使用 `skill:<id>`，`pinned` 表示用户单独选择了该技能。历史仅保留引用和展示字段，生成时按当前账号已安装的技能加载内容。
 - `GET /creation-conversations?after=<id>`：当前账号摘要（含永久删除标记），按 ID 升序每页 100 条；`next=""` 表示结束。列表缺项不是删除命令。
 - `GET /creation-conversations/:id`：一致性快照，含整体 revision、metadataRevision、逐条消息的 revision 和 deleted。
 - `POST /creation-conversations/:id/sync`：`{metadata?:{revision,title,canvasId?},messages?:[{id,revision,data?,deleted?}],delete?:boolean}`。成功结果的 conflicts 列出采用云端版本的 metadata 或消息 ID；冲突不阻止不同消息追加，非法字段或越权则整批回滚。
