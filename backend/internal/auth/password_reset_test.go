@@ -312,12 +312,34 @@ func isInvalidPasswordResetError(err error) bool {
 	return errors.As(err, &appErr) && appErr.Status == 400 && appErr.Message == "验证码无效或已过期"
 }
 
-type captureResetSMS struct{ code string }
+type captureResetSMS struct {
+	code    string
+	deliver chan struct{}
+}
 
 func (*captureResetSMS) Available(string) (bool, error) { return true, nil }
 func (c *captureResetSMS) SendCode(_ context.Context, _, _, code string) error {
 	c.code = code
+	if c.deliver != nil {
+		select {
+		case c.deliver <- struct{}{}:
+		default:
+		}
+	}
 	return nil
+}
+
+func awaitResetSMS(t *testing.T, capture *captureResetSMS) string {
+	t.Helper()
+	if capture.deliver == nil {
+		return capture.code
+	}
+	select {
+	case <-capture.deliver:
+	case <-time.After(time.Second):
+		t.Fatal("SMS delivery did not complete")
+	}
+	return capture.code
 }
 
 func TestPhonePasswordRecovery(t *testing.T) {
@@ -340,7 +362,7 @@ func TestPhonePasswordRecovery(t *testing.T) {
 			if err := db.Model(user).Updates(changes).Error; err != nil {
 				t.Fatal(err)
 			}
-			capture := &captureResetSMS{}
+			capture := &captureResetSMS{deliver: make(chan struct{}, 1)}
 			s.SetSMSDelivery(capture)
 			if _, err := s.UpdateVerificationPolicy(user, VerificationPolicy{SMSPasswordReset: true}); err != nil {
 				t.Fatal(err)
@@ -348,6 +370,9 @@ func TestPhonePasswordRecovery(t *testing.T) {
 			ticket, err := s.StartVerification(context.Background(), nil, VerificationRequest{Purpose: "password_reset", Method: "sms", Phone: phone})
 			if err != nil || ticket == nil || ticket.RetryAfter != 60 {
 				t.Fatalf("request: %v %v", ticket, err)
+			}
+			if scenario == "success" || scenario == "phone_changed" {
+				_ = awaitResetSMS(t, capture)
 			}
 			if scenario != "success" && scenario != "phone_changed" {
 				if capture.code != "" {
@@ -388,7 +413,7 @@ func TestPhonePasswordRecovery(t *testing.T) {
 
 func TestSMSRegistrationLoginAndRebinding(t *testing.T) {
 	s, db, admin, _ := newProfileTestService(t)
-	sender := &captureResetSMS{}
+	sender := &captureResetSMS{deliver: make(chan struct{}, 4)}
 	s.SetSMSDelivery(sender)
 	seedRegistrationSetting(t, db, `{"enabled":true,"emailVerificationRequired":true}`)
 	if _, err := s.UpdateVerificationPolicy(admin, VerificationPolicy{SMSLogin: true, SMSRegistration: true, SMSPasswordReset: true}); err != nil {
@@ -403,11 +428,25 @@ func TestSMSRegistrationLoginAndRebinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		sender.code = ""
+		for {
+			select {
+			case <-sender.deliver:
+			default:
+				goto drained
+			}
+		}
+	drained:
 		ticket, err := s.StartVerification(context.Background(), actor, VerificationRequest{Purpose: purpose, Method: "sms", Phone: phone, Password: "phone-password"})
-		if err != nil || len(sender.code) != 6 {
+		if err != nil {
 			t.Fatalf("send %s: %v", purpose, err)
 		}
-		return VerificationConfirm{Ticket: ticket.Ticket, SMSCode: sender.code}
+		if purpose == "login" || purpose == "password_reset" {
+			_ = awaitResetSMS(t, sender)
+		}
+		if len(sender.code) != 6 {
+			t.Fatalf("send %s: %v", purpose, err)
+		}
+		return VerificationConfirm{Ticket: ticket.Ticket, SMSCode: sender.code, AcceptedTerms: purpose == "login"}
 	}
 	reg := code("register", firstPhone, nil)
 	created, err := s.Register(RegisterRequest{Username: "sms-user", Password: "phone-password", AcceptedTerms: true, Phone: firstPhone, Ticket: reg.Ticket, SMSCode: reg.SMSCode})
@@ -449,7 +488,7 @@ func TestConcurrentSMSResetConsumesOneTicket(t *testing.T) {
 	if err := db.Model(user).Updates(map[string]any{"phone": phone, "phone_verified_at": time.Now()}).Error; err != nil {
 		t.Fatal(err)
 	}
-	sender := &captureResetSMS{}
+	sender := &captureResetSMS{deliver: make(chan struct{}, 1)}
 	s.SetSMSDelivery(sender)
 	if _, err := s.UpdateVerificationPolicy(user, VerificationPolicy{SMSPasswordReset: true}); err != nil {
 		t.Fatal(err)
@@ -458,6 +497,7 @@ func TestConcurrentSMSResetConsumesOneTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = awaitResetSMS(t, sender)
 	req := PasswordResetRequest{Phone: phone, Ticket: ticket.Ticket, SMSCode: sender.code, Password: "changed-password"}
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {

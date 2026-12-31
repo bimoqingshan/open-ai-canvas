@@ -5491,7 +5491,7 @@ paths:
       tags: [auth]
       security: []
       summary: 使用短信或邮箱验证码登录或自动注册
-      description: "每次提交均需新的有效人机验证证明。自动注册及补验必须提交 acceptedTerms: true。若自动注册还需补充信息，返回 registrationStep 和 registrationTicket，此时没有登录会话。补充提交携带 registrationTicket 和要求的邮箱或第二份验证码票据。"
+      description: "每次提交均需新的有效人机验证证明和 acceptedTerms: true。若自动注册还需补充信息，返回 registrationStep 和 registrationTicket，此时没有登录会话。补充提交携带 registrationTicket 和要求的邮箱或第二份验证码票据。"
       requestBody:
         required: true
         content:
@@ -5510,7 +5510,7 @@ paths:
                     referralCode: { type: string, description: 仅创建账号时处理 }
                     emailCode: { type: string }
                     smsCode: { type: string }
-                    acceptedTerms: { type: boolean, description: 自动注册及补验必须为 true }
+                    acceptedTerms: { type: boolean, description: 验证码登录、自动注册及补验均必须为 true }
       responses:
         "200": { description: "登录成功返回 data={user,registered} 并设置会话 Cookie；补充注册返回 data={registrationStep,registrationTicket}，步骤为 sms、email 或 email_address。" }
         "400": { $ref: "#/components/responses/Error" }

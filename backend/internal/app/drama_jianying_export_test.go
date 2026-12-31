@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -68,6 +69,39 @@ func jianyingExportFixture(t *testing.T) (*Service, *gorm.DB) {
 		}
 	}
 	return svc, db
+}
+
+func TestDramaDraftCoverDecodeLimits(t *testing.T) {
+	svc, db := jianyingExportFixture(t)
+	raw := testPNG(t, 3, 2)
+	resource := localImageResource("cover", "owner", 3, 2)
+	resource.ObjectKey = "cover.png"
+	resource.Size = int64(len(raw))
+	if err := db.Create(resource).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := svc.resourceObjectPath(resource.ObjectKey)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cover := svc.dramaDraftCover("owner", "cover")
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(cover)); err != nil || cfg.Width != 3 || cfg.Height != 2 {
+		t.Fatalf("cover JPEG config = %v, error = %v", cfg, err)
+	}
+
+	// 保留有效 PNG 和较小的资源记录，确保按实际读取的字节数拒绝超限内容。
+	if err := os.Truncate(path, dramaCoverMaxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.dramaDraftCover("owner", "cover"); got != nil {
+		t.Fatalf("oversized file produced a %d-byte cover", len(got))
+	}
+	if err := os.WriteFile(path, makeMinimalHugePNGHeader(8192, 4097), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.dramaDraftCover("owner", "cover"); got != nil {
+		t.Fatalf("oversized dimensions produced a %d-byte cover", len(got))
+	}
 }
 
 func TestDramaJianyingPreviewAndStreamMatchReviewedMedia(t *testing.T) {

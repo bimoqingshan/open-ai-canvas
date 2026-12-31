@@ -3,7 +3,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -17,6 +16,8 @@ import (
 	// 资源可能以 PNG/WebP 存储；注册解码器供 image.DecodeConfig/Decode 使用。
 	_ "golang.org/x/image/webp"
 	_ "image/png"
+
+	"yingce/backend/internal/imagelimit"
 )
 
 // convertibleSourceSize 限制转码读取的原件大小，与电商导出的字节中转上限保持一致。
@@ -43,21 +44,7 @@ func imageTranscodeEligible(mimeType string, size int64, targetFormat string) bo
 // transcodeImageToJPEG 把 PNG/WebP 图片字节转码为 JPEG（透明像素铺白底）。
 // 先读取受限字节并经 DecodeConfig 校验像素尺寸，防止解压炸弹 OOM。
 func transcodeImageToJPEG(body io.Reader) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(body, convertibleSourceSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > convertibleSourceSize {
-		return nil, errors.New("image source exceeds transcode limit")
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > convertibleMaxPixels {
-		return nil, errors.New("image dimensions exceed transcode pixel limit")
-	}
-	source, _, err := image.Decode(bytes.NewReader(raw))
+	source, _, err := imagelimit.DecodeLimited(body, convertibleSourceSize, convertibleMaxPixels)
 	if err != nil {
 		return nil, err
 	}

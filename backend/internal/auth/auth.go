@@ -205,7 +205,7 @@ func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
 			return nil, err
 		}
 	}
-	// 在获取全局 registrationMu 之前完成高耗时 bcrypt 哈希，避免并发注册在锁内串行阻塞 CPU。
+	// 在获取 registrationMu 之前完成高耗时 bcrypt 哈希，避免并发注册在锁内串行阻塞 CPU。
 	passwordHash := ""
 	if req.Password != "" {
 		var err error

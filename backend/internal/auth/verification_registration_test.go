@@ -38,10 +38,12 @@ func TestVerificationLoginSignup(t *testing.T) {
 			s, db, admin, _ := newProfileTestService(t)
 			host := &verificationSignupHost{signupBonusSpyHost: &signupBonusSpyHost{Host: s.host}}
 			s.host = host
-			sms, mail := &captureResetSMS{}, &captureResetSMS{}
+			sms := &captureResetSMS{deliver: make(chan struct{}, 1)}
+			mail := &captureResetSMS{deliver: make(chan struct{}, 1)}
 			s.SetSMSDelivery(sms)
 			s.SetMailSender(func(_ EmailSettingValue, _, _, body string) error {
 				mail.code = codeFromEmailBody(body)
+				mail.deliver <- struct{}{}
 				return nil
 			})
 			if tc.step == "email_address" {
@@ -71,6 +73,17 @@ func TestVerificationLoginSignup(t *testing.T) {
 				ticket, err := s.StartVerification(t.Context(), nil, req)
 				if err != nil || ticket.LoginOnly {
 					t.Fatalf("start %s: %v", method, err)
+				}
+				if pending == "" {
+					ready := sms.deliver
+					if method == "email" {
+						ready = mail.deliver
+					}
+					select {
+					case <-ready:
+					case <-time.After(time.Second):
+						t.Fatal("verification delivery did not complete")
+					}
 				}
 				confirm := VerificationConfirm{Ticket: ticket.Ticket, RegistrationTicket: pending, AcceptedTerms: true}
 				if method == "sms" {
@@ -149,6 +162,10 @@ func TestVerificationLoginSignup(t *testing.T) {
 			existing.ReferralCode = "OTHER"
 			existing.RegisterPerHour = 1
 			host.block = true
+			if _, err := s.LoginVerification(existing); err == nil || !strings.Contains(err.Error(), "请先同意") {
+				t.Fatalf("existing account login without terms: %v", err)
+			}
+			existing.AcceptedTerms = true
 			login, err := s.LoginVerification(existing)
 			if err != nil || login.Registered || login.User.ID != u.ID || len(host.userIDs) != 1 || host.userIDs[0] != u.ID {
 				t.Fatalf("expected same user and exactly one bonus: %v", err)
@@ -189,7 +206,7 @@ func TestVerificationSignupCannotBootstrapAdmin(t *testing.T) {
 func TestVerificationSignupExtraMustBelongToPrimary(t *testing.T) {
 	s, db, admin, _ := newProfileTestService(t)
 	seedRegistrationSetting(t, db, `{"enabled":true}`)
-	sms := &captureResetSMS{}
+	sms := &captureResetSMS{deliver: make(chan struct{}, 1)}
 	s.SetSMSDelivery(sms)
 	if _, err := s.UpdateVerificationPolicy(admin, VerificationPolicy{SMSLogin: true, SMSAndEmailRegistration: true}); err != nil {
 		t.Fatal(err)
@@ -200,6 +217,7 @@ func TestVerificationSignupExtraMustBelongToPrimary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		_ = awaitResetSMS(t, sms)
 		result, err := s.LoginVerification(VerificationConfirm{Ticket: ticket.Ticket, SMSCode: sms.code, AcceptedTerms: true})
 		if err != nil || result.RegistrationStep != "email" {
 			t.Fatalf("expected pending email verification: %v", err)
@@ -208,10 +226,20 @@ func TestVerificationSignupExtraMustBelongToPrimary(t *testing.T) {
 	}
 	first, second := pending("13900001234"), pending("13900001235")
 	var code string
-	s.SetMailSender(func(_ EmailSettingValue, _, _, body string) error { code = codeFromEmailBody(body); return nil })
+	delivered := make(chan struct{}, 1)
+	s.SetMailSender(func(_ EmailSettingValue, _, _, body string) error {
+		code = codeFromEmailBody(body)
+		delivered <- struct{}{}
+		return nil
+	})
 	extra, err := s.StartVerification(t.Context(), nil, VerificationRequest{Purpose: registrationExtra, Method: "email", Email: "second@example.com", RegistrationTicket: second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("email delivery did not complete")
 	}
 	req := VerificationConfirm{Ticket: extra.Ticket, EmailCode: code, AcceptedTerms: true, RegistrationTicket: first}
 	if _, err := s.LoginVerification(req); err == nil {

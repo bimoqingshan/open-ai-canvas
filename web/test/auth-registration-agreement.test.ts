@@ -15,7 +15,7 @@ describe("注册服务协议", () => {
         expect(agreementIndex).toBeGreaterThan(passwordIndex);
         expect(submitIndex).toBeGreaterThan(agreementIndex);
         expect(source).toContain("[agreementAccepted, setAgreementAccepted] = useState(false)");
-        expect(source).toContain("(Boolean(pending) && !agreementAccepted)");
+        expect(source).toContain("(agreementRequired && !agreementAccepted)");
         expect(source).toMatch(/if \([^\n]*retryCountdown > 0[^\n]*\) return;/);
     });
 
@@ -62,7 +62,7 @@ describe("注册服务协议", () => {
         expect(zhCatalog).toContain("读取注册设置失败，暂时无法确认服务协议名称与条款。");
         expect(login).toContain("onClick={onReloadSettings}");
         // 协议入口只在拿到设置后渲染，读不到配置就不展示协议名。
-        expect(login).toContain("const showAgreement = Boolean(settings && (pending || canRegister || showOIDC));");
+        expect(login).toContain("const showAgreement = Boolean(settings &&");
         expect(login).toContain("{showAgreement ? (");
     });
 

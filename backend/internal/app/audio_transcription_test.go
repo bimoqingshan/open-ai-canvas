@@ -271,3 +271,12 @@ func TestTranscribeAudioPricingModesAndCatalogFilter(t *testing.T) {
 		t.Fatalf("after 2.5s (3s billed) at 1 credit/s: available=%d reserved=%d, want available=%d reserved=0", account.AvailableMicrocredits, account.ReservedMicrocredits, 5*CreditScale)
 	}
 }
+
+func TestPCMWAVDurationMs(t *testing.T) {
+	if got, ok := pcmWAVDurationMs(buildSilentWAVWithDurationMs(2500)); !ok || got != 2500 {
+		t.Fatalf("pcmWAVDurationMs() = (%d, %v), want (2500, true)", got, ok)
+	}
+	if got, ok := pcmWAVDurationMs([]byte("not a wav")); ok || got != 0 {
+		t.Fatalf("pcmWAVDurationMs(invalid) = (%d, %v), want (0, false)", got, ok)
+	}
+}

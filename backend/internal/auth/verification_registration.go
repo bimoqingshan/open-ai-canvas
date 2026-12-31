@@ -83,9 +83,8 @@ func (s *Service) pendingRegistration(ticket string, p VerificationPolicy) (*mod
 
 // 新账号仅使用票据中的已验证联系方式。单独要求填写的邮箱不标记为已验证。
 func (s *Service) registerVerifiedLogin(req VerificationConfirm, primary *model.AuthVerification, event *model.LoginLog) (*VerificationLoginResult, error) {
-	if err := s.requireAcceptedAgreement(req.AcceptedTerms); err != nil {
-		return nil, err
-	}
+	s.registrationMu.Lock()
+	defer s.registrationMu.Unlock()
 	p, err := s.verificationPolicy()
 	if err != nil {
 		return nil, err

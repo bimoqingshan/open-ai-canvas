@@ -9,6 +9,7 @@ import { useState } from "react";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 import { CanvasNodeType } from "@/types/canvas";
 import { InlineReferencePreview } from "./canvas-mention-chips";
+import { reportResourcePreviewFailure } from "./use-resolved-canvas-resource-references";
 import { useReferenceReorder } from "./use-reference-reorder";
 import type { CanvasTheme } from "./canvas-node-prompt-panel";
 
@@ -256,9 +257,11 @@ export function ReferenceThumbnail({ reference }: { reference: CanvasResourceRef
             </span>
         );
     }
-    if (reference.kind === "image" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full object-cover" loading="lazy" decoding="async" />;
-    if (reference.kind === "video" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full bg-black object-cover" loading="lazy" decoding="async" />;
-    if (reference.kind === "character" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-full bg-black/5 object-contain" loading="lazy" decoding="async" />;
+    const { previewUrl, kind } = reference;
+    if (previewUrl && (kind === "image" || kind === "video" || kind === "character")) {
+        const fit = kind === "character" ? "bg-black/5 object-contain" : kind === "video" ? "bg-black object-cover" : "object-cover";
+        return <img src={previewUrl} alt="" className={`size-full ${fit}`} loading="lazy" decoding="async" onError={() => reportResourcePreviewFailure(previewUrl)} />;
+    }
 
     const Icon = reference.sourceType === CanvasNodeType.Drawing ? Pencil : reference.kind === "character" ? UserRound : reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (

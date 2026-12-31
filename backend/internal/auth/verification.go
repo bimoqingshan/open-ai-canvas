@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"gorm.io/gorm"
+	"log/slog"
 	"strings"
 	"time"
 	"yingce/backend/internal/emailtpl"
@@ -232,15 +233,18 @@ func (s *Service) StartVerification(ctx context.Context, actor *model.User, req 
 		return nil, err
 	}
 	ticket := &VerificationTicket{Ticket: v.ID + "." + hex.EncodeToString(secret), ExpiresIn: 600, RetryAfter: 60, LoginOnly: loginOnly}
-	if privateDelivery && userID == "" && !signup {
+	if privateDelivery {
+		if userID == "" && !signup {
+			return ticket, nil
+		}
+		if err := s.repo.SetAuthVerificationReady(v.ID); err != nil {
+			return nil, err
+		}
+		s.dispatchAccountVerificationAsync(ctx, userID, deliveryPurpose, email, emailCode, phone, smsCode)
 		return ticket, nil
 	}
 	if phone != "" {
 		if err := s.sms.SendCode(ctx, deliveryPurpose, phone, smsCode); err != nil {
-			if privateDelivery {
-				// Keep the public response identical to an ineligible account to avoid phone enumeration.
-				return ticket, nil
-			}
 			return nil, err
 		}
 	}
@@ -263,6 +267,45 @@ func (s *Service) StartVerification(ctx context.Context, actor *model.User, req 
 	}
 	return ticket, nil
 }
+
+func (s *Service) dispatchAccountVerificationAsync(ctx context.Context, userID, purpose, email, emailCode, phone, smsCode string) {
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("account verification delivery panic", "purpose", purpose)
+			}
+		}()
+		deliveryCtx, cancel := context.WithTimeout(base, smtpSessionTimeout)
+		defer cancel()
+		if phone != "" && s.sms != nil {
+			if err := s.sms.SendCode(deliveryCtx, purpose, phone, smsCode); err != nil {
+				slog.Error("account verification sms delivery failed", "purpose", purpose)
+			}
+		}
+		if email == "" {
+			return
+		}
+		_, setting, err := s.readEmailSetting()
+		if err != nil {
+			slog.Error("account verification email setting read failed")
+			return
+		}
+		setting = resolveEmailSender(setting, s.host.BrandName())
+		rendered, err := codeMail(emailtpl.CodeEmail{Brand: setting.FromName, Heading: verificationHeading(purpose), Intro: "你正在" + setting.FromName + "进行" + verificationHeading(purpose) + "。请在页面中输入下方验证码完成身份验证。", Code: emailCode, TTLMinutes: 10, Recipient: email})
+		if err != nil {
+			slog.Error("account verification email render failed")
+			return
+		}
+		if err := s.deliverEmail(setting, EmailDelivery{Purpose: EmailPurposeVerification, UserID: userID, Recipient: email, Mail: rendered}); err != nil {
+			slog.Error("account verification email delivery failed")
+		}
+	}()
+}
+
 func (s *Service) contactAvailable(email, phone, ownID string) error {
 	for _, kind := range []string{"email", "sms"} {
 		var user *model.User
@@ -372,6 +415,9 @@ func (s *Service) LoginVerification(req VerificationConfirm) (result *Verificati
 		}
 	}()
 	if err := s.VerifyCaptcha(req.Context, req.CaptchaProof, req.LoginContext.IP); err != nil {
+		return nil, err
+	}
+	if err := s.requireAcceptedAgreement(req.AcceptedTerms); err != nil {
 		return nil, err
 	}
 	if req.RegistrationTicket != "" {

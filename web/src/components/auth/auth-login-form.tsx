@@ -70,7 +70,8 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
     const showLinuxDO = Boolean(settings?.linuxdoEnabled && !settings.smsAndEmailRegistration && onLoginStep);
     const showOIDC = Boolean(settings?.oidcEnabled && onLoginStep);
     const showWechat = Boolean(settings?.wechatEnabled && onLoginStep);
-    const showAgreement = Boolean(settings && (pending || canRegister || showOIDC));
+    const agreementRequired = Boolean(pending || challenge || method !== "password");
+    const showAgreement = Boolean(settings && (agreementRequired || canRegister || showOIDC));
     const verificationRequired = Boolean(settings && (pending?.direct || registrationVerificationRequired(settings)));
     const registerMethods = settings && verificationRequired ? verificationMethods(settings, "register") : [];
     const registerMethod = chosenRegisterMethod && registerMethods.includes(chosenRegisterMethod) ? chosenRegisterMethod : registerMethods[0];
@@ -136,10 +137,6 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
     };
 
     const submitLogin = async () => {
-        if ((offerSignup || challenge) && !agreementAccepted) {
-            message.warning(t("auth.register.agreeFirst", { title: agreement.title }));
-            return;
-        }
         try {
             if (method === "password") await captcha.run((proof) => login({ username: username.trim(), password, autoRegister: canRegister, ...proof }));
             else {
@@ -172,10 +169,6 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
     };
 
     const submitRegistration = async (current: PendingRegistration) => {
-        if (!agreementAccepted) {
-            message.warning(t("auth.register.agreeFirst", { title: agreement.title }));
-            return;
-        }
         if (password !== confirmPassword) throw new Error(t("auth.register.mismatch"));
         if (verificationRequired && !registerVerification.ticket) throw new Error(t("auth.register.needCode"));
         const account = username.trim();
@@ -206,6 +199,10 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
         event.preventDefault();
         if (submissionRef.current) return;
         if (submitting || captcha.busy || retryCountdown > 0) return;
+        if (!createdAccount && agreementRequired && !agreementAccepted) {
+            message.warning(t("auth.register.agreeFirst", { title: agreement.title }));
+            return;
+        }
         submissionRef.current = true;
         setSubmitting(true);
         try {
@@ -426,14 +423,14 @@ export function AuthLoginForm({ settings, settingsFailed, onReloadSettings, next
             {showAgreement ? (
                 <div className="auth-agreement-row" data-accepted={agreementAccepted ? "true" : "false"}>
                     <Checkbox checked={agreementAccepted} onChange={(event) => setAgreementAccepted(event.target.checked)}>
-                        <span className="auth-agreement-label">{pending || challenge || offerSignup ? t("auth.register.agree") : t("auth.login.agreeForSignup")}</span>
+                        <span className="auth-agreement-label">{agreementRequired ? t("auth.register.agree") : t("auth.login.agreeForSignup")}</span>
                     </Checkbox>
                     <button type="button" className="auth-agreement-link" onClick={() => setAgreementOpen(true)}>
                         《{agreement.title}》
                     </button>
                 </div>
             ) : null}
-            <Button type="primary" htmlType="submit" size="large" block loading={submitting} disabled={verificationUnavailable || retryCountdown > 0 || (Boolean(pending) && !agreementAccepted) || captcha.blocked || captcha.busy}>
+            <Button type="primary" htmlType="submit" size="large" block loading={submitting} disabled={verificationUnavailable || retryCountdown > 0 || (agreementRequired && !agreementAccepted) || captcha.blocked || captcha.busy}>
                 {retryCountdown > 0
                     ? t("auth.register.retryIn", { seconds: retryCountdown })
                     : pending || challenge

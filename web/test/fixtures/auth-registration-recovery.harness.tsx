@@ -135,7 +135,7 @@ async function input(label: string, value: string) {
 async function submit() {
     await act(async () => document.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })));
 }
-async function showLogin(overrides: Partial<AuthSettings> = {}) {
+async function mountLogin(overrides: Partial<AuthSettings>) {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -146,6 +146,9 @@ async function showLogin(overrides: Partial<AuthSettings> = {}) {
             </antd.ConfigProvider>,
         );
     });
+}
+async function showLogin(overrides: Partial<AuthSettings> = {}) {
+    await mountLogin(overrides);
     await input("用户名 / 邮箱", "new-user");
     await input("密码", "local-test-only-password");
     await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
@@ -249,6 +252,34 @@ test("短信、邮箱和微信可同时登录，手机号注册使用独立票�
     expect(writes[1].body).toMatchObject({ ticket: "signup-ticket", smsCode: "123456", acceptedTerms: true, username: "phone-user" });
 });
 
+for (const registrationEnabled of [true, false]) {
+    test(`已有账号验证码登录（${registrationEnabled ? "loginOnly 票据" : "关闭注册"}）必须勾选协议`, async () => {
+        const writes: { path: string; body: unknown }[] = [];
+        post.mockImplementation(async (path, body) => {
+            writes.push({ path: String(path), body });
+            if (path === "/auth/verification") return { ticket: "existing", loginOnly: registrationEnabled, retryAfter: 60, expiresIn: 600 };
+            if (path === "/auth/verification/login") return { user, registered: false };
+            throw new Error("Unexpected request: " + path);
+        });
+        await mountLogin({ registrationEnabled, emailLogin: true, emailRegistration: true });
+        await input("邮箱", "existing@example.com");
+        await act(async () => buttonByText("获取验证码").click());
+        expect(writes[0].body).toMatchObject({ purpose: "login", method: "email", autoRegister: registrationEnabled });
+        expect(document.body.textContent).toContain(registrationEnabled ? "此方式仅限已绑定并验证的账号登录" : "当前未开放注册");
+        expect(document.body.textContent).toContain("我已阅读并同意");
+        const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        expect(checkbox.checked).toBe(false);
+        await input("邮件验证码", "123456");
+        await submit();
+        expect(writes).toHaveLength(1);
+        expect(notifications.at(-1)).toEqual({ kind: "warning", message: "请先同意测试服务协议" });
+        await act(async () => checkbox.click());
+        await submit();
+        expect(writes[1]).toMatchObject({ path: "/auth/verification/login", body: { ticket: "existing", emailCode: "123456", acceptedTerms: true } });
+        expect(authenticated).toBe(1);
+    });
+}
+
 for (const step of ["direct", "email", "email_address"] as const) {
     test(`验证码登录自动注册（${step}）仅在完成验证后建立会话，恢复失败不会再次提交`, async () => {
         const writes: { path: string; body: unknown }[] = [];
@@ -262,20 +293,7 @@ for (const step of ["direct", "email", "email_address"] as const) {
         sessionResponse = async () => {
             throw new Error("session unavailable");
         };
-        document.body.innerHTML = "<main></main>";
-        root = createRoot(document.querySelector("main")!);
-        await act(async () =>
-            root!.render(
-                <AuthLoginForm
-                    settings={{ ...settings, smsLogin: true, smsRegistration: true, smsAndEmailRegistration: step === "email", emailRequired: step === "email_address" }}
-                    settingsFailed={false}
-                    onReloadSettings={() => {}}
-                    next="/"
-                    onAuthenticated={() => authenticated++}
-                    onViewChange={() => {}}
-                />,
-            ),
-        );
+        await mountLogin({ smsLogin: true, smsRegistration: true, smsAndEmailRegistration: step === "email", emailRequired: step === "email_address" });
         expect(document.querySelector('input[type="password"]')).toBeNull();
         await input("手机号", "13800138000");
         await act(async () => buttonByText("获取验证码").click());
@@ -294,6 +312,14 @@ for (const step of ["direct", "email", "email_address"] as const) {
                 expect(writes[2].body).toMatchObject({ purpose: "register_extra", method: "email", registrationTicket: "pending" });
                 await input("邮件验证码", "654321");
             }
+            const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+            expect(checkbox.checked).toBe(true);
+            await act(async () => checkbox.click());
+            const beforeSubmit = writes.length;
+            await submit();
+            expect(writes).toHaveLength(beforeSubmit);
+            expect(notifications.at(-1)).toEqual({ kind: "warning", message: "请先同意测试服务协议" });
+            await act(async () => checkbox.click());
             await submit();
             expect(writes.at(-1)?.body).toMatchObject({ acceptedTerms: true, registrationTicket: "pending", email: "new@example.com", ...(step === "email" ? { ticket: "extra", emailCode: "654321" } : {}) });
         }
@@ -618,10 +644,12 @@ test("验证码登录的发码与提交各自验证，取消发码不会启动�
     await input("邮件验证码", "123456");
     const loginChallenge = instances.at(-1)!;
     await act(async () => loginChallenge.callbacks.ready!());
+    await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await submit();
     expect(writes).toHaveLength(1);
     await act(async () => loginChallenge.callbacks.success!());
     expect(writes.map((value) => value.path)).toEqual(["/auth/verification", "/auth/verification/login"]);
+    expect(writes[1].body).toMatchObject({ acceptedTerms: true });
     expect(writes.every((value) => Boolean((value.body as { geetest?: unknown }).geetest))).toBe(true);
     expect(authenticated).toBe(1);
 });
@@ -672,7 +700,9 @@ test("切换登录方式后，旧发码响应不能覆盖当前验证码票据",
     await renderLogin(false);
     await act(async () => finishSend({ ticket: "stale-email-ticket", retryAfter: 60, expiresIn: 600 }));
     await input("手机号", "13800138000");
+    await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await submit();
+    expect(notifications.at(-1)).toEqual({ kind: "error", message: "请先获取本次登录验证码" });
     expect(writes).toEqual(["/auth/verification"]);
     expect(authenticated).toBe(0);
 });

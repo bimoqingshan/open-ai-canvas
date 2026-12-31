@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"yingce/backend/internal/database"
+	"yingce/backend/internal/migrationguard"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 	"yingce/backend/internal/service"
@@ -20,8 +20,9 @@ import (
 // 此命令把“单条系统渠道线路驱动、但尚未绑定来源”的前台模型规范为系统渠道投影。
 // 保留产品名称、排序、说明和旧 ID 映射；能力、默认参数、路由和价格统一从系统模型生成。
 type sourcePlan struct {
-	logicalModel model.LogicalModel
-	source       model.ChannelModel
+	logicalModel   model.LogicalModel
+	source         model.ChannelModel
+	legacyModelIDs []string
 }
 
 func main() {
@@ -71,7 +72,7 @@ func main() {
 			Capability:           plan.source.Capability,
 			Enabled:              plan.logicalModel.Enabled,
 			SortOrder:            plan.logicalModel.SortOrder,
-			LegacyModelIDs:       decodeLegacyModelIDs(plan.logicalModel.LegacyModelIDsJSON),
+			LegacyModelIDs:       plan.legacyModelIDs,
 			SourceChannelModelID: plan.source.ID,
 		}); err != nil {
 			log.Fatalf("刷新前台模型 %s 失败：%v", plan.logicalModel.Code, err)
@@ -115,7 +116,21 @@ func buildPlans(repo *repository.Repository) ([]sourcePlan, error) {
 	sort.Slice(plans, func(i, j int) bool {
 		return plans[i].logicalModel.Code < plans[j].logicalModel.Code
 	})
+	if err := validateLegacyModelIDs(plans); err != nil {
+		return nil, err
+	}
 	return plans, nil
+}
+
+func validateLegacyModelIDs(plans []sourcePlan) error {
+	for index := range plans {
+		ids, err := migrationguard.DecodeLegacyModelIDs(plans[index].logicalModel.LegacyModelIDsJSON)
+		if err != nil {
+			return fmt.Errorf("解析前台模型 %s 的旧模型 ID 映射：%w", plans[index].logicalModel.Code, err)
+		}
+		plans[index].legacyModelIDs = ids
+	}
+	return nil
 }
 
 func ensureNoActiveTasks(db *gorm.DB, plans []sourcePlan) error {
@@ -154,12 +169,4 @@ func migrationAdmin(db *gorm.DB) (*model.User, error) {
 		return nil, fmt.Errorf("需要现有管理员作为迁移审计主体：%w", err)
 	}
 	return &actor, nil
-}
-
-func decodeLegacyModelIDs(raw string) []string {
-	var ids []string
-	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		return []string{}
-	}
-	return ids
 }

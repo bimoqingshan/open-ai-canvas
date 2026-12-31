@@ -310,7 +310,7 @@ func (s *Service) resolveActiveSTTChannelModel(access *userGroupAccess) (*sttUps
 }
 
 // measureAudioBytesDurationMs 核实待转写音频的实际时长（毫秒），供按秒计费预留与结算使用。
-// 按秒扣费和音频生成使用同一解码计量，不能用文件头声明的时长决定扣费。
+// 优先复用 ffmpeg 实际解码帧计量，缺少 ffmpeg 时仅对标准 PCM WAV 使用安全回退。
 func measureAudioBytesDurationMs(raw []byte) (int64, error) {
 	if len(raw) == 0 {
 		return 0, BadAuthRequest("上传的音频内容为空")
@@ -328,7 +328,52 @@ func measureAudioBytesDurationMs(raw []byte) (int64, error) {
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	return measureAudioFile(tmpPath)
+	ms, err := measureAudioFile(tmpPath)
+	if err == nil {
+		return ms, nil
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		if wavMS, ok := pcmWAVDurationMs(raw); ok {
+			return wavMS, nil
+		}
+	}
+	return 0, err
+}
+
+func pcmWAVDurationMs(raw []byte) (int64, bool) {
+	if len(raw) < 44 || string(raw[0:4]) != "RIFF" || string(raw[8:12]) != "WAVE" {
+		return 0, false
+	}
+	var byteRate uint32
+	var dataSize uint32
+	for offset := 12; offset+8 <= len(raw); {
+		chunkID := string(raw[offset : offset+4])
+		chunkSize := binary.LittleEndian.Uint32(raw[offset+4 : offset+8])
+		dataStart := offset + 8
+		if chunkSize > uint32(len(raw)-dataStart) {
+			return 0, false
+		}
+		switch chunkID {
+		case "fmt ":
+			if chunkSize >= 16 && binary.LittleEndian.Uint16(raw[dataStart:dataStart+2]) == 1 {
+				byteRate = binary.LittleEndian.Uint32(raw[dataStart+8 : dataStart+12])
+			}
+		case "data":
+			dataSize = chunkSize
+		}
+		offset = dataStart + int(chunkSize)
+		if chunkSize%2 == 1 {
+			offset++
+		}
+	}
+	if byteRate == 0 || dataSize == 0 {
+		return 0, false
+	}
+	ms := (int64(dataSize)*1000 + int64(byteRate) - 1) / int64(byteRate)
+	if ms <= 0 {
+		return 0, false
+	}
+	return ms, true
 }
 
 func (s *Service) callUpstreamAudioTranscription(
