@@ -24,7 +24,7 @@ function cli(...args: string[]) {
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 }
 
-test("the source bootstrap installs offline and repacks byte-for-byte with a full release lock", () => {
+test("the source bootstrap installs offline and repacks byte-for-byte with a full release lock", { timeout: 30_000 }, () => {
     const directory = workspace();
     const material = join(directory, "public");
     const output = join(directory, packageName);

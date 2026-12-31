@@ -259,7 +259,7 @@ export function EcommerceResultGallery({
     return (
         <>
             <div className="ecommerce-result-grid">
-                {plan.images.map((image,index) => {
+                {plan.images.map((image, index) => {
                     const task = image.taskId ? tasks[image.taskId] : undefined;
                     const assetId = imageResultAsset(task);
                     const working = regeneratingIds.has(image.id) || Boolean(image.taskId && (!task || !["succeeded", "failed", "cancelled"].includes(task.status))) || (!image.taskId && generationPending);

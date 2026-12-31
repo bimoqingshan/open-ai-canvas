@@ -254,13 +254,7 @@ export default function PluginsPage() {
                             {pluginSectionMeta.map((section) => {
                                 const SectionIcon = section.icon;
                                 return (
-                                    <button
-                                        key={section.key}
-                                        type="button"
-                                        className={`plugins-sidebar-item${categoryFilter === section.key ? " is-active" : ""}`}
-                                        aria-pressed={categoryFilter === section.key}
-                                        onClick={() => selectCategory(section.key)}
-                                    >
+                                    <button key={section.key} type="button" className={`plugins-sidebar-item${categoryFilter === section.key ? " is-active" : ""}`} aria-pressed={categoryFilter === section.key} onClick={() => selectCategory(section.key)}>
                                         <span className="plugins-sidebar-item-label">
                                             <SectionIcon className="size-4" />
                                             {section.label}

@@ -200,11 +200,33 @@ function FolderThemeMedia({ source }: { source: string }) {
 
 function FolderNodeMedia({ node }: { node?: CanvasNodeData }) {
     if (node?.type === CanvasNodeType.Image && (node.metadata?.storageKey || node.metadata?.content)) {
-        return <CachedResourceImage storageKey={node.metadata.storageKey} src={node.metadata.previewContent || node.metadata.content} variant="thumbnail" alt="" lazy decoding="async" draggable={false} fallback={<FileText className="canvas-folder-file-icon" />} />;
+        return (
+            <CachedResourceImage
+                storageKey={node.metadata.storageKey}
+                src={node.metadata.previewContent || node.metadata.content}
+                variant="thumbnail"
+                alt=""
+                lazy
+                decoding="async"
+                draggable={false}
+                fallback={<FileText className="canvas-folder-file-icon" />}
+            />
+        );
     }
     if (node?.type === CanvasNodeType.Video) return <CanvasVideoPreviewImage node={node} alt="" loading="lazy" decoding="async" draggable={false} fallback={<Video className="canvas-folder-file-icon" />} />;
     if (node?.type === CanvasNodeType.Drawing && (node.metadata?.drawingPreviewUrl || node.metadata?.storageKey || node.metadata?.content)) {
-        return <CachedResourceImage storageKey={node.metadata.drawingPreviewUrl ? undefined : node.metadata.storageKey} src={node.metadata.drawingPreviewUrl || node.metadata.content} variant="thumbnail" alt="" lazy decoding="async" draggable={false} fallback={<FileText className="canvas-folder-file-icon" />} />;
+        return (
+            <CachedResourceImage
+                storageKey={node.metadata.drawingPreviewUrl ? undefined : node.metadata.storageKey}
+                src={node.metadata.drawingPreviewUrl || node.metadata.content}
+                variant="thumbnail"
+                alt=""
+                lazy
+                decoding="async"
+                draggable={false}
+                fallback={<FileText className="canvas-folder-file-icon" />}
+            />
+        );
     }
     if (node?.type === CanvasNodeType.Audio) return <FileAudio className="canvas-folder-file-icon" />;
     if (node?.type === CanvasNodeType.Skill) return <Blocks className="canvas-folder-file-icon" />;

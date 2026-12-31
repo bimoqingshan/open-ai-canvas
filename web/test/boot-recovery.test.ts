@@ -89,9 +89,7 @@ describe("index.html boot recovery", () => {
         const nginxConf = readFileSync(resolve(import.meta.dir, "../../nginx.conf"), "utf8");
         const cspLines = nginxConf.match(/add_header Content-Security-Policy "([^"]+)"/g) ?? [];
         expect(cspLines.length).toBeGreaterThan(0);
-        const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)]
-            .map((match) => match[1])
-            .filter((content) => content.length > 0);
+        const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map((match) => match[1]).filter((content) => content.length > 0);
         expect(inlineScripts.length).toBe(2);
         const hashes = inlineScripts.map((source) => `'sha256-${createHash("sha256").update(source, "utf8").digest("base64")}'`);
         for (const line of cspLines) {

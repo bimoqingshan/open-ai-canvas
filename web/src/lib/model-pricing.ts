@@ -144,7 +144,12 @@ export function systemModelQuoteRequest(config: AiConfig, value: string, capabil
     const input = requirements?.input;
     const intent: ModelRequestIntent = {
         capability,
-        operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperationForModel(config, value, input, requirements?.videoOperation, requirements?.videoReferenceFallback) : requirements?.videoOperation,
+        operation:
+            capability === "image"
+                ? imagePriceOperation(requirements)
+                : capability === "video" && input
+                  ? resolveVideoOperationForModel(config, value, input, requirements?.videoOperation, requirements?.videoReferenceFallback)
+                  : requirements?.videoOperation,
         inputs: {
             image: (input?.imageCount || 0) + (input?.characterCount || 0),
             video: input?.videoCount || 0,

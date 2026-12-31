@@ -166,7 +166,7 @@ export function useCanvasGenerationExecutor({
                             if (!isGenerationCanceled(error)) message.error(generationErrorMessage(error));
                         } finally {
                             finishGenerationRequest(nodeId, controller);
-                            setRunningNodeId(current => current === nodeId ? null : current);
+                            setRunningNodeId((current) => (current === nodeId ? null : current));
                         }
                         return;
                     }
@@ -180,315 +180,317 @@ export function useCanvasGenerationExecutor({
                     setRunningNodeId(nodeId);
 
                     try {
-                    const resetUnsubmittedNode = (status: CanvasNodeMetadata["status"] = NODE_STATUS_IDLE, patch?: Partial<CanvasNodeMetadata>, nodeIds = [nodeId]) => {
-                        setNodes((current) =>
-                            current.map((node) => {
-                                if (!nodeIds.includes(node.id) || node.metadata?.status !== NODE_STATUS_LOADING || node.metadata?.taskId) return node;
-                                return { ...node, metadata: { ...resetGenerationTaskMetadata(node.metadata, status), ...patch } };
-                            }),
-                        );
-                    };
+                        const resetUnsubmittedNode = (status: CanvasNodeMetadata["status"] = NODE_STATUS_IDLE, patch?: Partial<CanvasNodeMetadata>, nodeIds = [nodeId]) => {
+                            setNodes((current) =>
+                                current.map((node) => {
+                                    if (!nodeIds.includes(node.id) || node.metadata?.status !== NODE_STATUS_LOADING || node.metadata?.taskId) return node;
+                                    return { ...node, metadata: { ...resetGenerationTaskMetadata(node.metadata, status), ...patch } };
+                                }),
+                            );
+                        };
 
-                    let rawGenerationContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
-                    // AutoDL/其他声明式视频协议需要结构化参考素材；只有普通
-                    // 模型视频接口才把提示词视为纯文本输入。
-                    const usesWorkflowProvider = Boolean(mode !== "text" && generationConfig.taskWorkflowProvider && generationConfig.taskWorkflowProvider !== "model");
-                    // 普通视频协议只保留输入框文本（显式 @文本 引用仍会展开为真实内容）；声明式工作流还要保留连接媒体。
-                    const promptOnly = mode === "video" && !usesWorkflowProvider;
-                    try {
-                        const contextPrompt = editingTextNode ? buildTextRewritePrompt(sourceTextContent, prompt) : generationPrompt;
-                        // 批量快照已在入队时解析过引用；其余路径先补齐提示词引用的素材，再用最新列表解析。
-                        const contextAssets = options?.inputSnapshot ? (assets ?? useAssetStore.getState().assets) : await loadPromptMentionedAssets(contextPrompt);
-                        if (preparationController.signal.aborted) {
-                            resetUnsubmittedNode();
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        const baseContext = resolveCanvasBatchInputContext(options?.inputSnapshot, () => buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, contextPrompt, contextAssets, promptOnly));
-                        const requirements = generationModelRequirements(mode, baseContext, sourceNode, generationConfig, true);
-                        generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, requirements, false, referenceImageSize);
-                        const compatibilityError = usesWorkflowProvider ? "" : modelCompatibilityError(generationConfig, generationConfig.model, requirements);
-                        if (compatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: compatibilityError }));
-                        const referenceLimits = usesWorkflowProvider ? undefined : modelGroupReferenceLimits(effectiveConfig, generationConfig.model, mode, requirements);
-                        rawGenerationContext = await hydrateNodeGenerationContext(baseContext, projectId, domainProjectId, mode, mode === "video" && Boolean(referenceLimits?.maxAudios), !promptOnly, referenceLimits, false);
-                        if (preparationController.signal.aborted) {
-                            resetUnsubmittedNode();
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        const hydratedRequirements = generationModelRequirements(mode, rawGenerationContext, sourceNode, generationConfig);
-                        generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, hydratedRequirements, false, referenceImageSize);
-                        const hydratedCompatibilityError = usesWorkflowProvider ? "" : modelCompatibilityError(generationConfig, generationConfig.model, hydratedRequirements);
-                        if (hydratedCompatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: hydratedCompatibilityError }));
-                    } catch (error) {
-                        if (preparationController.signal.aborted) {
-                            resetUnsubmittedNode();
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        const errorDetails = generationErrorMessage(error);
-                        message.error(errorDetails);
-                        resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
-
-                    let skillExecution: Awaited<ReturnType<typeof skillRuntime.prepare<"canvas">>>;
-                    try {
-                        skillExecution = await skillRuntime.prepare({ profile: "canvas", prompt: rawGenerationContext.prompt, skills: addedSkills });
-                    } catch (error) {
-                        if (preparationController.signal.aborted) {
-                            resetUnsubmittedNode();
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        message.error(error instanceof Error ? error.message : translate("canvasPage.generation.skillContextFailed"));
-                        resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
-                    if (preparationController.signal.aborted) {
-                        resetUnsubmittedNode();
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
-                    let effectivePrompt = skillExecution.prompt.trim();
-                    let styleMetadata = {};
-                    if (mode === "image") {
+                        let rawGenerationContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
+                        // AutoDL/其他声明式视频协议需要结构化参考素材；只有普通
+                        // 模型视频接口才把提示词视为纯文本输入。
+                        const usesWorkflowProvider = Boolean(mode !== "text" && generationConfig.taskWorkflowProvider && generationConfig.taskWorkflowProvider !== "model");
+                        // 普通视频协议只保留输入框文本（显式 @文本 引用仍会展开为真实内容）；声明式工作流还要保留连接媒体。
+                        const promptOnly = mode === "video" && !usesWorkflowProvider;
                         try {
-                            const styleRuntime = resolveCanvasStyleExecution(nodesRef.current, sourceNode, effectivePrompt, generationConfig, mode);
-                            if (styleRuntime) {
-                                effectivePrompt = styleRuntime.prompt;
-                                styleMetadata = { styleProfileJson: styleRuntime.profileJson, styleExecutionPlan: styleRuntime.plan };
+                            const contextPrompt = editingTextNode ? buildTextRewritePrompt(sourceTextContent, prompt) : generationPrompt;
+                            // 批量快照已在入队时解析过引用；其余路径先补齐提示词引用的素材，再用最新列表解析。
+                            const contextAssets = options?.inputSnapshot ? (assets ?? useAssetStore.getState().assets) : await loadPromptMentionedAssets(contextPrompt);
+                            if (preparationController.signal.aborted) {
+                                resetUnsubmittedNode();
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
                             }
+                            const baseContext = resolveCanvasBatchInputContext(options?.inputSnapshot, () => buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, contextPrompt, contextAssets, promptOnly));
+                            const requirements = generationModelRequirements(mode, baseContext, sourceNode, generationConfig, true);
+                            generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, requirements, false, referenceImageSize);
+                            const compatibilityError = usesWorkflowProvider ? "" : modelCompatibilityError(generationConfig, generationConfig.model, requirements);
+                            if (compatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: compatibilityError }));
+                            const referenceLimits = usesWorkflowProvider ? undefined : modelGroupReferenceLimits(effectiveConfig, generationConfig.model, mode, requirements);
+                            rawGenerationContext = await hydrateNodeGenerationContext(baseContext, projectId, domainProjectId, mode, mode === "video" && Boolean(referenceLimits?.maxAudios), !promptOnly, referenceLimits, false);
+                            if (preparationController.signal.aborted) {
+                                resetUnsubmittedNode();
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                            const hydratedRequirements = generationModelRequirements(mode, rawGenerationContext, sourceNode, generationConfig);
+                            generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, hydratedRequirements, false, referenceImageSize);
+                            const hydratedCompatibilityError = usesWorkflowProvider ? "" : modelCompatibilityError(generationConfig, generationConfig.model, hydratedRequirements);
+                            if (hydratedCompatibilityError) throw new Error(translate("canvasPage.generation.modelIncompatible", { error: hydratedCompatibilityError }));
                         } catch (error) {
+                            if (preparationController.signal.aborted) {
+                                resetUnsubmittedNode();
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
                             const errorDetails = generationErrorMessage(error);
                             message.error(errorDetails);
                             resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
                             finishGenerationRequest(nodeId, preparationController);
                             return;
                         }
-                    }
-                    const promptLengthError = mode === "video" ? modelPromptLengthError(generationConfig, generationConfig.model, mode, effectivePrompt) : "";
-                    if (promptLengthError) {
-                        message.error(promptLengthError);
-                        resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error(promptLengthError), prompt));
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
-                    const generationContext = { ...rawGenerationContext, prompt: effectivePrompt };
-                    // 图生视频模型（references.minImages > 0）没有连线参考图时提前拦截：
-                    // 否则任务进入队列后才被上游拒绝，积分冻结再退回，用户只看到笼统报错。
-                    if (mode === "video") {
-                        const minReferenceImages = modelCapabilityConfigFor(generationConfig, generationConfig.model).video?.references.minImages ?? 0;
-                        const referenceImageCount = generationContext.referenceImages?.length ?? 0;
-                        if (referenceImageCount < minReferenceImages) {
-                            message.error(translate("canvasPage.generation.videoRequiresReferenceImages", { count: minReferenceImages }));
-                            resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("缺少视频参考图片"), prompt));
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                    }
-                    if (mode === "audio" && generationContext.characterReferences.length) {
-                        if (generationContext.characterReferences.length !== 1) {
-                            message.error(translate("canvasPage.generation.voiceOneCharacter"));
-                            resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("音频生成需要一个角色参考"), prompt));
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        const voice = generationContext.resolvedCharacterVoices[0];
-                        if (!voice) {
-                            message.error(translate("canvasPage.generation.voiceNotBound"));
-                            resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("角色未绑定音色"), prompt));
-                            finishGenerationRequest(nodeId, preparationController);
-                            return;
-                        }
-                        generationConfig = { ...generationConfig, audioVoice: voice.voiceKey, audioInstructions: [voice.instructions, generationConfig.audioInstructions].filter(Boolean).join("；") };
-                    }
-                    if (!effectivePrompt && (mode === "text" || mode === "audio")) {
-                        resetUnsubmittedNode();
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
 
-                    const requestFingerprint = canvasGenerationRequestFingerprint({
-                        nodeId,
-                        mode,
-                        prompt: effectivePrompt,
-                        model: generationConfig.model,
-                        options: { ...modelRequestOptions(generationConfig, mode), ...(generationConfig.videoDraftMode ? { draft: true } : {}) },
-                        workflow:
-                            generationConfig.taskWorkflowProvider && generationConfig.taskWorkflowProvider !== "model"
-                                ? {
-                                      provider: generationConfig.taskWorkflowProvider,
-                                      workflowId: generationConfig.runningHub.workflowId,
-                                      workflowKind: generationConfig.runningHub.selectedKind,
-                                      parameters: sourceNode?.metadata?.workflowParameters,
-                                  }
-                                : undefined,
-                        operation: mode === "video" ? canvasVideoOperation(sourceNode, { ...generationContext, characterCount: generationContext.characterReferences.length }) : undefined,
-                        videoStartFrameNodeId: mode === "video" ? sourceNode?.metadata?.videoStartFrameNodeId : undefined,
-                        videoEndFrameNodeId: mode === "video" ? sourceNode?.metadata?.videoEndFrameNodeId : undefined,
-                        audioInstructions: generationConfig.audioInstructions,
-                        instrumental: generationConfig.audioInstrumental,
-                        audioEmotionControlMethod: generationConfig.audioEmotionControlMethod,
-                        audioEmotionRandom: generationConfig.audioEmotionRandom,
-                        audioEmotionHappy: generationConfig.audioEmotionHappy,
-                        audioEmotionAngry: generationConfig.audioEmotionAngry,
-                        audioEmotionSad: generationConfig.audioEmotionSad,
-                        audioEmotionAfraid: generationConfig.audioEmotionAfraid,
-                        audioEmotionDisgusted: generationConfig.audioEmotionDisgusted,
-                        audioEmotionMelancholic: generationConfig.audioEmotionMelancholic,
-                        audioEmotionSurprised: generationConfig.audioEmotionSurprised,
-                        audioEmotionCalm: generationConfig.audioEmotionCalm,
-                        promptTemplateOperation: sourceNode?.metadata?.promptTemplateOperation,
-                        promptTemplateVariables: sourceNode?.metadata?.promptTemplateVariables,
-                        context: generationContext,
-                    });
-                    const duplicateConfirmationRequired = !generationConfig.videoDraftMode && !options?.skipDuplicateConfirmation && !options?.retryContext && sourceNode?.metadata?.lastGenerationRequestFingerprint === requestFingerprint;
-                    if (duplicateConfirmationRequired && !(await confirmDuplicateSubmission())) {
-                        resetUnsubmittedNode();
-                        finishGenerationRequest(nodeId, preparationController);
-                        return;
-                    }
+                        let skillExecution: Awaited<ReturnType<typeof skillRuntime.prepare<"canvas">>>;
+                        try {
+                            skillExecution = await skillRuntime.prepare({ profile: "canvas", prompt: rawGenerationContext.prompt, skills: addedSkills });
+                        } catch (error) {
+                            if (preparationController.signal.aborted) {
+                                resetUnsubmittedNode();
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                            message.error(error instanceof Error ? error.message : translate("canvasPage.generation.skillContextFailed"));
+                            resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
+                            finishGenerationRequest(nodeId, preparationController);
+                            return;
+                        }
+                        if (preparationController.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            return;
+                        }
+                        let effectivePrompt = skillExecution.prompt.trim();
+                        let styleMetadata = {};
+                        if (mode === "image") {
+                            try {
+                                const styleRuntime = resolveCanvasStyleExecution(nodesRef.current, sourceNode, effectivePrompt, generationConfig, mode);
+                                if (styleRuntime) {
+                                    effectivePrompt = styleRuntime.prompt;
+                                    styleMetadata = { styleProfileJson: styleRuntime.profileJson, styleExecutionPlan: styleRuntime.plan };
+                                }
+                            } catch (error) {
+                                const errorDetails = generationErrorMessage(error);
+                                message.error(errorDetails);
+                                resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(error, prompt));
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                        }
+                        const promptLengthError = mode === "video" ? modelPromptLengthError(generationConfig, generationConfig.model, mode, effectivePrompt) : "";
+                        if (promptLengthError) {
+                            message.error(promptLengthError);
+                            resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error(promptLengthError), prompt));
+                            finishGenerationRequest(nodeId, preparationController);
+                            return;
+                        }
+                        const generationContext = { ...rawGenerationContext, prompt: effectivePrompt };
+                        // 图生视频模型（references.minImages > 0）没有连线参考图时提前拦截：
+                        // 否则任务进入队列后才被上游拒绝，积分冻结再退回，用户只看到笼统报错。
+                        if (mode === "video") {
+                            const minReferenceImages = modelCapabilityConfigFor(generationConfig, generationConfig.model).video?.references.minImages ?? 0;
+                            const referenceImageCount = generationContext.referenceImages?.length ?? 0;
+                            if (referenceImageCount < minReferenceImages) {
+                                message.error(translate("canvasPage.generation.videoRequiresReferenceImages", { count: minReferenceImages }));
+                                resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("缺少视频参考图片"), prompt));
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                        }
+                        if (mode === "audio" && generationContext.characterReferences.length) {
+                            if (generationContext.characterReferences.length !== 1) {
+                                message.error(translate("canvasPage.generation.voiceOneCharacter"));
+                                resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("音频生成需要一个角色参考"), prompt));
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                            const voice = generationContext.resolvedCharacterVoices[0];
+                            if (!voice) {
+                                message.error(translate("canvasPage.generation.voiceNotBound"));
+                                resetUnsubmittedNode(NODE_STATUS_ERROR, generationFailureMetadata(new Error("角色未绑定音色"), prompt));
+                                finishGenerationRequest(nodeId, preparationController);
+                                return;
+                            }
+                            generationConfig = { ...generationConfig, audioVoice: voice.voiceKey, audioInstructions: [voice.instructions, generationConfig.audioInstructions].filter(Boolean).join("；") };
+                        }
+                        if (!effectivePrompt && (mode === "text" || mode === "audio")) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
+                            return;
+                        }
 
-                    const controller = preparationController;
-                    if (controller.signal.aborted) {
-                        resetUnsubmittedNode();
-                        finishGenerationRequest(nodeId, controller);
-                        return;
-                    }
-                    if (isPreparingEmptyImage) {
-                        setNodes((current) =>
-                            current.map((node) =>
-                                node.id === nodeId
+                        const requestFingerprint = canvasGenerationRequestFingerprint({
+                            nodeId,
+                            mode,
+                            prompt: effectivePrompt,
+                            model: generationConfig.model,
+                            options: { ...modelRequestOptions(generationConfig, mode), ...(generationConfig.videoDraftMode ? { draft: true } : {}) },
+                            workflow:
+                                generationConfig.taskWorkflowProvider && generationConfig.taskWorkflowProvider !== "model"
                                     ? {
-                                          ...node,
-                                          metadata: {
-                                              ...node.metadata,
-                                              prompt,
-                                              composerContent: prompt,
-                                              status: NODE_STATUS_LOADING,
-                                              taskStage: "正在准备生成任务",
-                                              taskProgress: 0,
-                                              taskCreatedAt: new Date().toISOString(),
-                                              errorDetails: undefined,
-                                              generationErrorCode: undefined,
-                                              resourceReloadAvailable: undefined,
-                                              failedPromptFingerprint: undefined,
-                                          },
+                                          provider: generationConfig.taskWorkflowProvider,
+                                          workflowId: generationConfig.runningHub.workflowId,
+                                          workflowKind: generationConfig.runningHub.selectedKind,
+                                          parameters: sourceNode?.metadata?.workflowParameters,
                                       }
-                                    : node,
-                            ),
-                        );
-                    }
-
-                    // 已有内容节点只是本次生成的来源；任务状态归新目标所有，不能覆盖已成功结果。
-                    const statusPrompt = sourceNode?.type === CanvasNodeType.Config ? effectivePrompt : prompt;
-                    if (markSourceStatus)
-                        setNodes((current) =>
-                            current.map((node) =>
-                                node.id === nodeId
-                                    ? {
-                                          ...node,
-                                          metadata: {
-                                              ...node.metadata,
-                                              ...canvasGenerationPromptMetadata(prompt, statusPrompt),
-                                              status: NODE_STATUS_LOADING,
-                                              errorDetails: undefined,
-                                              generationErrorCode: undefined,
-                                              resourceReloadAvailable: undefined,
-                                              failedPromptFingerprint: undefined,
-                                          },
-                                      }
-                                    : node,
-                            ),
-                        );
-
-                    let pendingNodeIds: string[] = [];
-                    const latestSourceNode = nodesRef.current.find((node) => node.id === nodeId);
-                    if (!latestSourceNode) {
-                        finishGenerationRequest(nodeId, controller);
-                        return;
-                    }
-                    const execution = {
-                        projectId,
-                        nodeId,
-                        sourceNode: latestSourceNode,
-                        canvasNodes: nodesRef.current,
-                        canvasConnections: connectionsRef.current,
-                        prompt,
-                        effectivePrompt,
-                        generationConfig,
-                        generationContext,
-                        controller,
-                        editingTextNode,
-                        styleMetadata,
-                        skillMetadata: skillExecution.metadata,
-                        taskContext: options?.context,
-                        retryContext: options?.retryContext,
-                        setNodes,
-                        setConnections,
-                        setSelectedNodeIds,
-                        setSelectedConnectionId,
-                        setDialogNodeId,
-                        startGenerationRequest,
-                        finishGenerationRequest,
-                        bindGenerationTask: (targetNodeId: string, task: GenerationTask) => {
-                            bindGenerationTask(targetNodeId, task);
-                            setNodes((current) => {
-                                const source = current.find((node) => node.id === nodeId);
-                                if (!source || source.metadata?.lastGenerationRequestFingerprint === requestFingerprint) return current;
-                                return current.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, lastGenerationRequestFingerprint: requestFingerprint } } : node));
-                            });
-                            options?.onTaskUpdate?.(task);
-                        },
-                        applyGenerationTaskResult,
-                        showError: (content: string) => message.error(content),
-                        registerPendingNodeIds: (nodeIds: string[]) => {
-                            pendingNodeIds = nodeIds;
-                        },
-                    };
-
-                    try {
-                        if (mode === "image") await executeImageGeneration(execution);
-                        else if (mode === "video") await executeVideoGeneration(execution);
-                        else if (mode === "audio") await executeAudioGeneration(execution);
-                        else await executeTextGeneration(execution);
-                        resetUnsubmittedNode();
-                    } catch (error) {
-                        if (isGenerationCanceled(error)) {
-                            resetUnsubmittedNode(NODE_STATUS_IDLE, undefined, [nodeId, ...pendingNodeIds]);
+                                    : undefined,
+                            operation: mode === "video" ? canvasVideoOperation(sourceNode, { ...generationContext, characterCount: generationContext.characterReferences.length }) : undefined,
+                            videoStartFrameNodeId: mode === "video" ? sourceNode?.metadata?.videoStartFrameNodeId : undefined,
+                            videoEndFrameNodeId: mode === "video" ? sourceNode?.metadata?.videoEndFrameNodeId : undefined,
+                            audioInstructions: generationConfig.audioInstructions,
+                            instrumental: generationConfig.audioInstrumental,
+                            audioEmotionControlMethod: generationConfig.audioEmotionControlMethod,
+                            audioEmotionRandom: generationConfig.audioEmotionRandom,
+                            audioEmotionHappy: generationConfig.audioEmotionHappy,
+                            audioEmotionAngry: generationConfig.audioEmotionAngry,
+                            audioEmotionSad: generationConfig.audioEmotionSad,
+                            audioEmotionAfraid: generationConfig.audioEmotionAfraid,
+                            audioEmotionDisgusted: generationConfig.audioEmotionDisgusted,
+                            audioEmotionMelancholic: generationConfig.audioEmotionMelancholic,
+                            audioEmotionSurprised: generationConfig.audioEmotionSurprised,
+                            audioEmotionCalm: generationConfig.audioEmotionCalm,
+                            promptTemplateOperation: sourceNode?.metadata?.promptTemplateOperation,
+                            promptTemplateVariables: sourceNode?.metadata?.promptTemplateVariables,
+                            context: generationContext,
+                        });
+                        const duplicateConfirmationRequired = !generationConfig.videoDraftMode && !options?.skipDuplicateConfirmation && !options?.retryContext && sourceNode?.metadata?.lastGenerationRequestFingerprint === requestFingerprint;
+                        if (duplicateConfirmationRequired && !(await confirmDuplicateSubmission())) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, preparationController);
                             return;
                         }
-                        const failure = generationFailureMetadata(error, prompt);
-                        if (options?.waitForTaskCapacity && isGenerationTaskCapacityError(error)) {
+
+                        const controller = preparationController;
+                        if (controller.signal.aborted) {
+                            resetUnsubmittedNode();
+                            finishGenerationRequest(nodeId, controller);
+                            return;
+                        }
+                        if (isPreparingEmptyImage) {
                             setNodes((current) =>
-                                current.map((node) => {
-                                    if (node.id !== nodeId && !pendingNodeIds.includes(node.id)) return node;
-                                    const metadata = { ...(node.metadata || {}), status: NODE_STATUS_IDLE, errorDetails: undefined };
-                                    delete metadata.taskId;
-                                    delete metadata.taskStatus;
-                                    delete metadata.taskProgress;
-                                    delete metadata.taskStage;
-                                    delete metadata.taskCreatedAt;
-                                    delete metadata.taskUpdatedAt;
-                                    delete metadata.taskStartedAt;
-                                    delete metadata.taskCompletedAt;
-                                    delete metadata.taskDurationMs;
-                                    return { ...node, metadata };
-                                }),
+                                current.map((node) =>
+                                    node.id === nodeId
+                                        ? {
+                                              ...node,
+                                              metadata: {
+                                                  ...node.metadata,
+                                                  prompt,
+                                                  composerContent: prompt,
+                                                  status: NODE_STATUS_LOADING,
+                                                  taskStage: "正在准备生成任务",
+                                                  taskProgress: 0,
+                                                  taskCreatedAt: new Date().toISOString(),
+                                                  errorDetails: undefined,
+                                                  generationErrorCode: undefined,
+                                                  resourceReloadAvailable: undefined,
+                                                  failedPromptFingerprint: undefined,
+                                              },
+                                          }
+                                        : node,
+                                ),
                             );
+                        }
+
+                        // 已有内容节点只是本次生成的来源；任务状态归新目标所有，不能覆盖已成功结果。
+                        const statusPrompt = sourceNode?.type === CanvasNodeType.Config ? effectivePrompt : prompt;
+                        if (markSourceStatus)
+                            setNodes((current) =>
+                                current.map((node) =>
+                                    node.id === nodeId
+                                        ? {
+                                              ...node,
+                                              metadata: {
+                                                  ...node.metadata,
+                                                  ...canvasGenerationPromptMetadata(prompt, statusPrompt),
+                                                  status: NODE_STATUS_LOADING,
+                                                  errorDetails: undefined,
+                                                  generationErrorCode: undefined,
+                                                  resourceReloadAvailable: undefined,
+                                                  failedPromptFingerprint: undefined,
+                                              },
+                                          }
+                                        : node,
+                                ),
+                            );
+
+                        let pendingNodeIds: string[] = [];
+                        const latestSourceNode = nodesRef.current.find((node) => node.id === nodeId);
+                        if (!latestSourceNode) {
+                            finishGenerationRequest(nodeId, controller);
                             return;
                         }
-                        message.error(failure.errorDetails);
-                        setNodes((current) =>
-                            current.map((node) => (node.id === nodeId || pendingNodeIds.includes(node.id) ? (node.id === nodeId && !markSourceStatus ? node : { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, ...failure } }) : node)),
-                        );
+                        const execution = {
+                            projectId,
+                            nodeId,
+                            sourceNode: latestSourceNode,
+                            canvasNodes: nodesRef.current,
+                            canvasConnections: connectionsRef.current,
+                            prompt,
+                            effectivePrompt,
+                            generationConfig,
+                            generationContext,
+                            controller,
+                            editingTextNode,
+                            styleMetadata,
+                            skillMetadata: skillExecution.metadata,
+                            taskContext: options?.context,
+                            retryContext: options?.retryContext,
+                            setNodes,
+                            setConnections,
+                            setSelectedNodeIds,
+                            setSelectedConnectionId,
+                            setDialogNodeId,
+                            startGenerationRequest,
+                            finishGenerationRequest,
+                            bindGenerationTask: (targetNodeId: string, task: GenerationTask) => {
+                                bindGenerationTask(targetNodeId, task);
+                                setNodes((current) => {
+                                    const source = current.find((node) => node.id === nodeId);
+                                    if (!source || source.metadata?.lastGenerationRequestFingerprint === requestFingerprint) return current;
+                                    return current.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, lastGenerationRequestFingerprint: requestFingerprint } } : node));
+                                });
+                                options?.onTaskUpdate?.(task);
+                            },
+                            applyGenerationTaskResult,
+                            showError: (content: string) => message.error(content),
+                            registerPendingNodeIds: (nodeIds: string[]) => {
+                                pendingNodeIds = nodeIds;
+                            },
+                        };
+
+                        try {
+                            if (mode === "image") await executeImageGeneration(execution);
+                            else if (mode === "video") await executeVideoGeneration(execution);
+                            else if (mode === "audio") await executeAudioGeneration(execution);
+                            else await executeTextGeneration(execution);
+                            resetUnsubmittedNode();
+                        } catch (error) {
+                            if (isGenerationCanceled(error)) {
+                                resetUnsubmittedNode(NODE_STATUS_IDLE, undefined, [nodeId, ...pendingNodeIds]);
+                                return;
+                            }
+                            const failure = generationFailureMetadata(error, prompt);
+                            if (options?.waitForTaskCapacity && isGenerationTaskCapacityError(error)) {
+                                setNodes((current) =>
+                                    current.map((node) => {
+                                        if (node.id !== nodeId && !pendingNodeIds.includes(node.id)) return node;
+                                        const metadata = { ...(node.metadata || {}), status: NODE_STATUS_IDLE, errorDetails: undefined };
+                                        delete metadata.taskId;
+                                        delete metadata.taskStatus;
+                                        delete metadata.taskProgress;
+                                        delete metadata.taskStage;
+                                        delete metadata.taskCreatedAt;
+                                        delete metadata.taskUpdatedAt;
+                                        delete metadata.taskStartedAt;
+                                        delete metadata.taskCompletedAt;
+                                        delete metadata.taskDurationMs;
+                                        return { ...node, metadata };
+                                    }),
+                                );
+                                return;
+                            }
+                            message.error(failure.errorDetails);
+                            setNodes((current) =>
+                                current.map((node) => (node.id === nodeId || pendingNodeIds.includes(node.id) ? (node.id === nodeId && !markSourceStatus ? node : { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, ...failure } }) : node)),
+                            );
+                        } finally {
+                            finishGenerationRequest(nodeId, controller);
+                        }
                     } finally {
-                        finishGenerationRequest(nodeId, controller);
+                        setRunningNodeId((current) => (current === nodeId ? null : current));
                     }
-                    } finally { setRunningNodeId(current => current === nodeId ? null : current); }
                 },
                 () => message.info({ key: `canvas-generation-submission-${nodeId}`, content: translate("canvasPage.generation.submissionInProgress") }),
             ),

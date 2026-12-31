@@ -210,14 +210,14 @@ test("renewal is throttled and stops after input stops even if save fails", asyn
 
 test("yield preserves an unsaved draft and a slow save keeps renewing", async () => {
     const f = fixture();
-    f.client.input("canvas","node");
+    f.client.input("canvas", "node");
     await settle();
     await f.client.yield("canvas");
-    const finish = f.client.beginSave("canvas",await f.client.proofs("canvas", new Set(["node"])));
+    const finish = f.client.beginSave("canvas", await f.client.proofs("canvas", new Set(["node"])));
     f.time(11000);
     await f.client.tick("canvas");
     finish();
-    expect(f.calls).toEqual(["acquire","renew"]);
+    expect(f.calls).toEqual(["acquire", "renew"]);
 });
 
 test("saving an older input version cannot release a newer draft", async () => {

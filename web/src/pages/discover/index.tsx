@@ -97,9 +97,7 @@ export function DiscoverHall() {
                 prev
                     ? {
                           ...prev,
-                          items: prev.items.map((current) =>
-                              current.id === item.id ? { ...current, liked: res.liked, likeCount: res.likeCount } : current,
-                          ),
+                          items: prev.items.map((current) => (current.id === item.id ? { ...current, liked: res.liked, likeCount: res.likeCount } : current)),
                       }
                     : prev,
             );

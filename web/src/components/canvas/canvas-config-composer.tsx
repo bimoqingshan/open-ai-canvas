@@ -66,10 +66,7 @@ export function CanvasConfigComposer({ nodeId, canvasId, value, inputs, skillRef
     };
     const frameOptions = references.filter((ref) => ref.kind === "image" && ref.previewUrl).map((ref) => ({ nodeId: ref.nodeId, label: ref.label, title: ref.title, previewUrl: ref.previewUrl }));
     const configFrameIds = [metadata?.videoStartFrameNodeId, metadata?.videoEndFrameNodeId].filter((id): id is string => Boolean(id));
-    const ignoredFrameReferenceCount =
-        !workflow && configFrameIds.length > 0
-            ? inputs.filter((input) => input.type !== "text" && !(input.type === "image" && configFrameIds.includes(input.nodeId))).length
-            : 0;
+    const ignoredFrameReferenceCount = !workflow && configFrameIds.length > 0 ? inputs.filter((input) => input.type !== "text" && !(input.type === "image" && configFrameIds.includes(input.nodeId))).length : 0;
     const handleVideoFrameChange = (patch: Partial<CanvasNodeMetadata>) => {
         if (!onMetadataChange) return;
         const nextStart = "videoStartFrameNodeId" in patch ? patch.videoStartFrameNodeId : metadata?.videoStartFrameNodeId;

@@ -126,6 +126,8 @@ describe("画布视频提示词模式与实际任务", () => {
         expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start"), image("extra")], referenceVideos: [], referenceAudios: [] }, config)).toThrow("仅允许提交首尾帧图片");
         expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start")], referenceVideos: [video], referenceAudios: [] }, config)).toThrow("仅允许提交首尾帧图片");
         expect(() => buildVideoGenerationMetadata(source, { referenceImages: [image("start")], referenceVideos: [], referenceAudios: [audio] }, config)).toThrow("仅允许提交首尾帧图片");
-        expect(() => buildVideoGenerationMetadata(videoNode({ videoReferenceMode: "frames", videoStartFrameNodeId: "same", videoEndFrameNodeId: "same" }), { referenceImages: [image("same")], referenceVideos: [], referenceAudios: [] }, config)).toThrow("同一张");
+        expect(() => buildVideoGenerationMetadata(videoNode({ videoReferenceMode: "frames", videoStartFrameNodeId: "same", videoEndFrameNodeId: "same" }), { referenceImages: [image("same")], referenceVideos: [], referenceAudios: [] }, config)).toThrow(
+            "同一张",
+        );
     });
 });

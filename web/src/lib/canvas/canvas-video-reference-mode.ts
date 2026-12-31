@@ -3,9 +3,7 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Canv
 import { isCanvasWorkflowProvider } from "./canvas-workflow";
 
 export function canvasVideoReferenceMode(node: CanvasNodeData | undefined, hasMedia: boolean): CanvasVideoReferenceMode | undefined {
-    const isVideoTarget =
-        node?.type === CanvasNodeType.Video ||
-        (node?.type === CanvasNodeType.Config && node.metadata?.generationMode === "video");
+    const isVideoTarget = node?.type === CanvasNodeType.Video || (node?.type === CanvasNodeType.Config && node.metadata?.generationMode === "video");
     if (!isVideoTarget || isCanvasWorkflowProvider(node.metadata)) return undefined;
     const { videoReferenceMode, videoEditOperation, videoStartFrameNodeId, videoEndFrameNodeId } = node.metadata ?? {};
     if (videoEditOperation && !["text_to_video", "reference_to_video", "image_to_video", "audio_to_video"].includes(videoEditOperation)) return undefined;

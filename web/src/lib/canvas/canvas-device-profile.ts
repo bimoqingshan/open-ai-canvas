@@ -35,18 +35,12 @@ export function isMobileCanvasEnvironment(env: CanvasDeviceEnvironment = readCan
     return false;
 }
 
-export function effectiveCanvasImageDpr(
-    dpr = typeof globalThis !== "undefined" ? globalThis.devicePixelRatio || 1 : 1,
-    mobile = isMobileCanvasEnvironment(),
-): number {
+export function effectiveCanvasImageDpr(dpr = typeof globalThis !== "undefined" ? globalThis.devicePixelRatio || 1 : 1, mobile = isMobileCanvasEnvironment()): number {
     if (mobile) return 1;
     return Math.max(1, Number.isFinite(dpr) ? dpr : 1);
 }
 
-export function canvasGraphicsPixelRatio(
-    dpr = typeof globalThis !== "undefined" ? globalThis.devicePixelRatio || 1 : 1,
-    mobile = isMobileCanvasEnvironment(),
-): number {
+export function canvasGraphicsPixelRatio(dpr = typeof globalThis !== "undefined" ? globalThis.devicePixelRatio || 1 : 1, mobile = isMobileCanvasEnvironment()): number {
     const cap = mobile ? 2 : 3;
     return Math.min(cap, Math.max(1, Number.isFinite(dpr) ? dpr : 1));
 }

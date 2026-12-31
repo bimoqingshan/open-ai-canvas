@@ -2,13 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
-import {
-    canvasGraphicsPixelRatio,
-    canvasImageLoaderLimits,
-    effectiveCanvasImageDpr,
-    isIOSWebKitEnvironment,
-    isMobileCanvasEnvironment,
-} from "../src/lib/canvas/canvas-device-profile";
+import { canvasGraphicsPixelRatio, canvasImageLoaderLimits, effectiveCanvasImageDpr, isIOSWebKitEnvironment, isMobileCanvasEnvironment } from "../src/lib/canvas/canvas-device-profile";
 import { canvasImagePreviewVariant } from "../src/lib/canvas/canvas-media-preview";
 import { canvasImageObserverRootMargin, canvasNodeRenderBudget, canvasNodeRenderPadding } from "../src/lib/canvas/canvas-render-budget";
 
